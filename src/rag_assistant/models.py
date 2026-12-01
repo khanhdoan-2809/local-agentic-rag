@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+@dataclass(slots=True)
+class RawDocument:
+    source: str
+    text: str
+    page: int = 0
+    title: str = ""
+
+@dataclass(slots=True)
+class Chunk:
+    chunk_id: str
+    text: str
+    source: str
+    page: int
+    chunk_index: int
+    title: str
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "page": self.page,
+            "chunk_index": self.chunk_index,
+            "tile": self.tile,
+        }
+
+@dataclass(slots=True)
+class RetrievedChunk:
+    chunk_id: str
+    text: str
+    source: str
+    page: int
+    score: float
+    title: str = ""
+
+    def citation_label(self) -> str:
+        location = f", page {self.page}" if self.page > 0 else ""
+        return f"{self.source}{location}"
+
+@dataclass(slots=True)
+class Activity:
+    action: str
+    query: str = ""
+    result_count: int = 0
+    detail: str = ""
+
+@dataclass(slots=True)
+class AgentResult:
+    answer: str
+    session_id: str
+    activities: list[Activity] = field(default_factory=list)
+    sources: list[RetrievedChunk] = field(default_factory=list)

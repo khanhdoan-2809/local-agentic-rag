@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-agentic-rag"
+version = "0.1.0"
+description = "A local-first Agentic RAG project"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "chromadb>=0.5.23,<2.0",
+  "fastapi>=0.115,<1.0",
+  "numpy>=1.26,<3.0",
+  "openai>=1.55,<3.0",
+  "pydantic>=2.9,<3.0",
+  "python-docx>=1.1,<2.0",
+  "python-dotenv>=1.0,<2.0",
+  "pymupdf>=1.24,<2.0",
+  "sentence-transformers>=3.3,<6.0",
+  "uvicorn[standard]>=0.32,<1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0,<10.0",
+  "pytest-cov>=6.0,<8.0",
+  "ruff>=0.8,<1.0",
+]
+
+[project.scripts]
+local-rag = "rag_assistant.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501"]
