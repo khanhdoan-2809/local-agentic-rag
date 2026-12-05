@@ -1,17 +1,14 @@
 from __future__ import annotations
 
+import json
+import urllib.request
 from functools import lru_cache
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .application import Application
-
-import json
-import urllib.request
-
-from fastapi.responses import JSONResponse
-
 
 app = FastAPI(
     title="Local Agentic RAG API",

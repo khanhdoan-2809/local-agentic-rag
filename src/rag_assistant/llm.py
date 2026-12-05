@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .config import Settings
 
+
 class OllamaChatClient:
     """OpenAI-compatible client pointed at the local Ollama server."""
 

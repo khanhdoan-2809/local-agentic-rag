@@ -29,7 +29,7 @@ services:
   redis:
     image: redis:7.4-alpine
     command: >
-      redis -server
+      redis-server
       --maxmemory 256mb
       --maxmemory-policy allkeys-lru
       --save 60 1

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+
 class LocalEmbedder:
     """Lazy-loaded SentenceTransformer embedding provider running on CPU."""
 

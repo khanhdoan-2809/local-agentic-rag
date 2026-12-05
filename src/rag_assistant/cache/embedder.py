@@ -6,6 +6,7 @@ import numpy as np
 
 from .backends import Cache, make_key
 
+
 class CachedEmbedder:
     def __init__(self, embedder: Any, cache: Cache) -> None:
         self.embedder = embedder
