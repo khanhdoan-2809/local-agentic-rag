@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from .agent import AgenticRAG
 from .cache import (
     CachedEmbedder,
@@ -17,7 +19,10 @@ from .llm import OllamaChatClient
 from .loaders import DocumentLoader
 from .reranking import CrossEncoderReranker
 from .retrieval import HybridRetriever
+from .security import parse_api_keys
 from .store import ChromaStore
+
+logger = logging.getLogger(__name__)
 
 
 class Application:
@@ -110,6 +115,15 @@ class Application:
             store=self.store,
             retriever=self.retriever,
         )
+
+        # Security: parsed once at startup, so a bad API_KEYS value fails fast.
+        self.api_keys = parse_api_keys(self.settings.api_keys)
+
+        if not self.api_keys:
+            logger.warning(
+                "API_KEYS is empty: authentication is DISABLED. "
+                "Use this only for local development."
+            )
 
         self.agent = AgenticRAG(
             settings=self.settings,

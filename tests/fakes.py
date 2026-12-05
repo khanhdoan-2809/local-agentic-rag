@@ -23,6 +23,7 @@ from rag_assistant.ingestion import IngestionPipeline
 from rag_assistant.loaders import DocumentLoader
 from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import HybridRetriever, tokenize
+from rag_assistant.security import parse_api_keys
 from rag_assistant.store import ChromaStore
 
 FAKE_DIMENSION = 64
@@ -249,4 +250,5 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         retriever=retriever,
         ingestion=ingestion,
         agent=agent,
+        api_keys=parse_api_keys(settings.api_keys),
     )

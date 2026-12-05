@@ -55,12 +55,15 @@ class Settings:
     max_history_messages: int
     llm_timeout_seconds: int
 
-    # Cachinf
+    # Cache. Empty redis_url = in-memory caches (tests, quick local runs).
     redis_url: str = ""
     embedding_cache_size: int = 2048
     embedding_cache_ttl_seconds: int = 7 * 24 * 3600
     answer_cache_size: int = 256
     answer_cache_ttl_seconds: int = 3600
+
+    # Security. Empty api_keys = authentication OFF (local development only).
+    api_keys: str = ""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -100,4 +103,5 @@ class Settings:
             # 0 turns the answer cache off.
             answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
             answer_cache_ttl_seconds=_int_from_env("ANSWER_CACHE_TTL_SECONDS", 3600, minimum=0),
+            api_keys=os.getenv("API_KEYS", ""),
         )

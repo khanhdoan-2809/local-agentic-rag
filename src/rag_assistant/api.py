@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 import urllib.request
+import uuid
 from functools import lru_cache
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 from .application import Application
+from .security import identify_client
 
 app = FastAPI(
     title="Local Agentic RAG API",
@@ -24,6 +28,48 @@ app = FastAPI(
 def get_application() -> Application:
 
     return Application()
+
+
+# Adds an "Authorize" button to /docs, and reads the X-API-Key header.
+# auto_error=False: we raise our own 401 so the message is consistent.
+api_key_header = APIKeyHeader(
+    name="X-API-Key",
+    auto_error=False,
+    description="API key from the API_KEYS setting",
+)
+
+
+def require_client(
+    api_key: str | None = Security(api_key_header),
+) -> str:
+    """
+    Authenticate the caller.
+
+    Returns the client name (used to scope chat sessions).
+    Runs before the endpoint, like middleware for selected routes.
+    """
+
+    application = get_application()
+
+    if application.api_keys:
+
+        client = identify_client(application.api_keys, api_key)
+
+        if client is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Missing or invalid API key",
+                headers={"WWW-Authenticate": "ApiKey"},
+            )
+
+    else:
+        # Authentication is off (API_KEYS empty): local development only.
+        client = "anonymous"
+
+    return client
+
+
+Client = Annotated[str, Depends(require_client)]
 
 
 class ChatRequest(BaseModel):
@@ -66,7 +112,8 @@ def health() -> dict:
 
 @app.post("/api/ingest")
 def ingest(
-    request: IngestRequest
+    request: IngestRequest,
+    client: Client,
 ) -> dict:
 
     application = get_application()
@@ -114,22 +161,27 @@ def ingest(
 
 @app.post("/api/chat")
 def chat(
-    request: ChatRequest
+    request: ChatRequest,
+    client: Client,
 ) -> dict:
 
     application = get_application()
+
+    # Sessions are scoped to the client: another API key that guesses or
+    # steals this session_id still cannot read this conversation.
+    session_id = request.session_id or str(uuid.uuid4())
 
     try:
 
         result = application.agent.run(
             request.message,
-            request.session_id
+            f"{client}:{session_id}"
         )
 
         return {
             "answer": result.answer,
 
-            "session_id": result.session_id,
+            "session_id": session_id,
 
             "activities": [
                 {
@@ -165,6 +217,7 @@ def chat(
             status_code=502,
             detail=f"Local RAG request failed: {exc}"
         ) from exc
+
 
 @app.get("/ready")
 def ready() -> JSONResponse:
