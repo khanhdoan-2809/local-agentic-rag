@@ -7,6 +7,11 @@ from pydantic import BaseModel, Field
 
 from .application import Application
 
+import json
+import urllib.request
+
+from fastapi.responses import JSONResponse
+
 
 app = FastAPI(
     title="Local Agentic RAG API",
@@ -163,3 +168,33 @@ def chat(
             status_code=502,
             detail=f"Local RAG request failed: {exc}"
         ) from exc
+
+@app.get("/ready")
+def ready() -> JSONResponse:
+    application = get_application()
+    settings = application.settings
+    checks: dict = {}
+
+    try:
+        checks["indexed_chunks"] = application.store.count()
+        checks["vector_store"] = "ok"
+    except Exception as exc:
+        checks["vector_store"] = f"error: {exc}"
+
+    try:
+        url = f"{settings.ollama_base_url.rstrip('/')}/models"
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            names = [m["id"] for m in json.load(resp).get("data", [])]
+        checks["llm"] = (
+            "ok" if settings.ollama_model in names
+            else f"model {settings.ollama_model!r} not pulled"
+        )
+    except Exception as exc:
+        checks["llm"] = f"unreachable: {exc}"
+
+    ok = (
+        checks["vector_store"] == "ok"
+        and checks["llm"] == "ok"
+        and checks.get("indexed_chunks", 0) > 0
+    )
+    return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, **checks})

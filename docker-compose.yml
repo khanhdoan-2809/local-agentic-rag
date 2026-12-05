@@ -1,0 +1,39 @@
+services:
+  api:
+    build: .
+    image: local-agentic-rag:dev
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment: # these override values in .env
+      CHROMA_PATH: /app/data/chroma
+      DOCUMENTS_PATH: /app/data/documents
+      HF_HOME: /models/hf
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+    volumes:
+      - ./data/documents:/app/data/documents:ro
+      - ./data/evaluation:/app/data/evaluation:ro
+      - chroma-data:/app/data/chroma
+      - hf-cache:/models/hf
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  ollama: # optional: only starts with --profile ollama
+    image: ollama/ollama
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+
+volumes:
+  chroma-data:
+  hf-cache:
+  ollama-models:
