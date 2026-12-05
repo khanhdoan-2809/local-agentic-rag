@@ -5,11 +5,11 @@ import re
 import uuid
 from typing import Any
 
+from .cache import Cache, make_key
 from .config import Settings
+from .llm import OllamaChatClient, SessionMemory
 from .models import Activity, AgentResult, RetrievedChunk
 from .retrieval import HybridRetriever
-from .llm import OllamaChatClient, SessionMemory
-
 
 SYSTEM_PROMPT = """You are a careful assistant for a user's LOCAL document collection.
 
@@ -68,6 +68,26 @@ CITATION_RE = re.compile(
 BRACKET_RE = re.compile(
     r"\[\[([^\[\]]*)\]\]"
 )
+
+
+NO_RESPONSE_MESSAGE = (
+    "I could not produce a response. "
+    "Please try again."
+)
+
+
+NO_VALID_CITATION_MESSAGE = (
+    "I found document material, but I could not "
+    "produce an answer with valid source citations. "
+    "Please try a more specific question."
+)
+
+
+def _normalize_question(question: str) -> str:
+
+    return " ".join(
+        question.casefold().split()
+    )
 
 
 def _message_dict(message: Any) -> dict:
@@ -197,12 +217,7 @@ def _validate_citations(
 
             return answer.strip(), []
 
-        return (
-            "I found document material, but I could not "
-            "produce an answer with valid source citations. "
-            "Please try a more specific question.",
-            [],
-        )
+        return NO_VALID_CITATION_MESSAGE, []
 
     # Remove fabricated citation IDs.
     # Keep only citations referring to retrieved chunks.
@@ -232,6 +247,7 @@ class AgenticRAG:
         retriever: HybridRetriever,
         llm: OllamaChatClient,
         memory: SessionMemory | None = None,
+        answer_cache: Cache | None = None,
     ) -> None:
 
         self.settings = settings
@@ -243,6 +259,23 @@ class AgenticRAG:
             or SessionMemory(
                 settings.max_history_messages
             )
+        )
+
+        # None = answer caching is off.
+        self.answer_cache = answer_cache
+
+    def _answer_cache_key(
+        self,
+        question: str
+    ) -> str:
+
+        # Anything that can change the answer must be in the key:
+        # the question, the indexed content, the model and the prompt.
+        return make_key(
+            _normalize_question(question),
+            getattr(self.retriever, "index_version", ""),
+            self.settings.ollama_model,
+            SYSTEM_PROMPT,
         )
 
     def run(
@@ -269,12 +302,48 @@ class AgenticRAG:
             session_id or str(uuid.uuid4())
         )
 
+        history = self.memory.get(session_id)
+
+        # Only cache questions without chat history. With history,
+        # "what about the second one?" means something different every time.
+        cache_key = (
+            self._answer_cache_key(question)
+            if self.answer_cache is not None and not history
+            else None
+        )
+
+        if cache_key is not None:
+
+            cached = self.answer_cache.get(cache_key)
+
+            if cached is not None:
+
+                answer, cited_sources = cached
+
+                self.memory.append_turn(
+                    session_id,
+                    question,
+                    answer
+                )
+
+                return AgentResult(
+                    answer=answer,
+                    session_id=session_id,
+                    activities=[
+                        Activity(
+                            action="answer_cache_hit",
+                            detail="Returned a cached answer; no LLM or search calls",
+                        )
+                    ],
+                    sources=list(cited_sources),
+                )
+
         messages: list[dict] = [
             {
                 "role": "system",
                 "content": SYSTEM_PROMPT
             },
-            *self.memory.get(session_id),
+            *history,
             {
                 "role": "user",
                 "content": question
@@ -482,16 +551,24 @@ class AgenticRAG:
 
         if not final_text:
 
-            final_text = (
-                "I could not produce a response. "
-                "Please try again."
-            )
+            final_text = NO_RESPONSE_MESSAGE
 
         # Check citations against actual retrieved chunks.
         answer, cited_sources = _validate_citations(
             final_text,
             evidence
         )
+
+        # Never cache failures: the next try may work.
+        if (
+            cache_key is not None
+            and answer not in (NO_RESPONSE_MESSAGE, NO_VALID_CITATION_MESSAGE)
+        ):
+
+            self.answer_cache.set(
+                cache_key,
+                (answer, tuple(cited_sources))
+            )
 
         # Store this turn in the current session.
         self.memory.append_turn(

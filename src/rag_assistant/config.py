@@ -9,9 +9,11 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
+
 def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
 
 def _int_from_env(name: str, default: int, minimum: int = 1) -> int:
     raw = os.getenv(name)
@@ -53,6 +55,13 @@ class Settings:
     max_history_messages: int
     llm_timeout_seconds: int
 
+    # Cachinf
+    redis_url: str = ""
+    embedding_cache_size: int = 2048
+    embedding_cache_ttl_seconds: int = 7 * 24 * 3600
+    answer_cache_size: int = 256
+    answer_cache_ttl_seconds: int = 3600
+
     @classmethod
     def from_env(cls) -> Settings:
         chunk_words = _int_from_env("CHUNK_WORDS", 180)
@@ -83,5 +92,12 @@ class Settings:
             max_agent_tool_calls=_int_from_env("MAX_AGENT_TOOL_CALLS", 3),
             max_history_messages=_int_from_env("MAX_HISTORY_MESSAGES", 10),
             llm_timeout_seconds=_int_from_env("LLM_TIMEOUT_SECONDS", 120),
+            redis_url=os.getenv("REDIS_URL", ""),
+            embedding_cache_size=_int_from_env("EMBEDDING_CACHE_SIZE", 2048),
+            embedding_cache_ttl_seconds=_int_from_env(
+                "EMBEDDING_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
+            ),
+            # 0 turns the answer cache off.
+            answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
+            answer_cache_ttl_seconds=_int_from_env("ANSWER_CACHE_TTL_SECONDS", 3600, minimum=0),
         )
-

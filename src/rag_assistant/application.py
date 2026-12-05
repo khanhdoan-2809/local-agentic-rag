@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 from .agent import AgenticRAG
+from .cache import (
+    CachedEmbedder,
+    create_cache,
+    create_redis_client,
+    dump_answer,
+    dump_vector,
+    load_answer,
+    load_vector,
+)
 from .config import Settings
 from .embeddings import LocalEmbedder
 from .ingestion import IngestionPipeline
@@ -29,14 +38,40 @@ class Application:
             exist_ok=True
         )
 
-        self.embedder = LocalEmbedder(
-            self.settings.embedding_model,
-            expected_dimension=(
-                self.settings.embedding_dimension
+        # Cache
+        self.redis = create_redis_client(self.settings.redis_url)
+
+        self.embedder = CachedEmbedder(
+            LocalEmbedder(
+                self.settings.embedding_model,
+                expected_dimension=(
+                    self.settings.embedding_dimension
+                ),
+                batch_size=(
+                    self.settings.embedding_batch_size
+                ),
             ),
-            batch_size=(
-                self.settings.embedding_batch_size
+            cache=create_cache(
+                self.redis,
+                namespace="rag:embedding",
+                max_size=self.settings.embedding_cache_size,
+                ttl_seconds=self.settings.embedding_cache_ttl_seconds,
+                dumps=dump_vector,
+                loads=load_vector,
             ),
+        )
+
+        self.answer_cache = (
+            create_cache(
+                self.redis,
+                namespace="rag:answer",
+                max_size=self.settings.answer_cache_size,
+                ttl_seconds=self.settings.answer_cache_ttl_seconds,
+                dumps=dump_answer,
+                loads=load_answer,
+            )
+            if self.settings.answer_cache_size > 0
+            else None
         )
 
         self.store = ChromaStore(
@@ -80,4 +115,5 @@ class Application:
             settings=self.settings,
             retriever=self.retriever,
             llm=OllamaChatClient(self.settings),
+            answer_cache=self.answer_cache,
         )

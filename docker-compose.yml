@@ -10,6 +10,7 @@ services:
       DOCUMENTS_PATH: /app/data/documents
       HF_HOME: /models/hf
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./data/documents:/app/data/documents:ro
       - ./data/evaluation:/app/data/evaluation:ro
@@ -25,6 +26,24 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  redis:
+    image: redis:7.4-alpine
+    command: >
+      redis -server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save 60 1
+    ports:
+      - "127.0.0.1:6379:6379" # only this machine, for running the API outside Docker
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   ollama: # optional: only starts with --profile ollama
     image: ollama/ollama
     profiles: ["ollama"]
@@ -37,3 +56,4 @@ volumes:
   chroma-data:
   hf-cache:
   ollama-models:
+  redis_data:
