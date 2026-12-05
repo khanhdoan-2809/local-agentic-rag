@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
 
@@ -77,6 +78,10 @@ class HybridRetriever:
         self._records: list[dict] = []
         self._bm25: BM25Index | None = None
 
+        # Changes whenever the indexed content changes.
+        # Answer-cache keys include it, so re-ingesting invalidates old answers.
+        self.index_version = ""
+
         self.refresh()
 
     def refresh(self) -> None:
@@ -93,6 +98,14 @@ class HybridRetriever:
             if tokenized and any(tokenized)
             else None
         )
+
+        # Chunk IDs are hashes of source + text, so hashing the sorted IDs
+        # gives a fingerprint of the whole index content.
+        self.index_version = hashlib.sha256(
+            "|".join(
+                sorted(item["id"] for item in self._records)
+            ).encode("utf-8")
+        ).hexdigest()[:16]
 
     def _sparse_search(
         self,
