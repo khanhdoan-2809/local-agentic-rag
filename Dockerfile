@@ -4,8 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/models/hf
 
-# uv binary (pin to the version you use locally: `uv --version`)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# uv binary, pinned to the same version used locally
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ WORKDIR /app
 RUN uv pip install --system --no-cache \
     torch --index-url https://download.pytorch.org/whl/cpu
 
-#  Layer 2: dependencies only, cached until pyproject.toml changes
+# Layer 2: dependencies only, cached until pyproject.toml changes
 COPY pyproject.toml README.md ./
 RUN uv pip install --system --no-cache -r pyproject.toml
 

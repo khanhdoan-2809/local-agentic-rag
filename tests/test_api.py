@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import pytest
+from fakes import ScriptedLLM, cite_first_evidence, search_call
+from fastapi.testclient import TestClient
+
+from rag_assistant import api
+
+
+@pytest.fixture
+def client(monkeypatch, indexed_app):
+    """API client whose endpoints use the fake-wired app instead of real models."""
+    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    return TestClient(api.app)
+
+
+def test_health_reports_indexed_chunks(client, indexed_app):
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["indexed_chunks"] == indexed_app.store.count()
+
+
+def test_ready_is_503_when_the_llm_is_unreachable(client):
+    response = client.get("/ready")
+
+    body = response.json()
+    assert response.status_code == 503
+    assert body["ready"] is False
+    assert body["vector_store"] == "ok"
+    assert body["llm"].startswith("unreachable")
+
+
+def test_ingest_rejects_path_traversal(client):
+    response = client.post("/api/ingest", json={"relative_path": "../"})
+
+    assert response.status_code == 400
+
+
+def test_ingest_missing_path_is_404(client):
+    response = client.post("/api/ingest", json={"relative_path": "missing.md"})
+
+    assert response.status_code == 404
+
+
+def test_chat_returns_an_answer_with_sources(client, indexed_app):
+    indexed_app.agent.llm = ScriptedLLM(
+        [search_call("loan-to-value"), cite_first_evidence("80% [[{chunk_id}]]")]
+    )
+
+    response = client.post("/api/chat", json={"message": "What is the max LTV?"})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["session_id"]
+    assert body["sources"][0]["source"] == "loan_policy.md"
+
+
+def test_chat_rejects_an_empty_message(client):
+    response = client.post("/api/chat", json={"message": ""})
+
+    assert response.status_code == 422
+
+
+def test_chat_returns_502_when_the_llm_fails(client, indexed_app):
+    indexed_app.agent.llm = ScriptedLLM([])  # raises on the first call
+
+    response = client.post("/api/chat", json={"message": "What is the max LTV?"})
+
+    assert response.status_code == 502

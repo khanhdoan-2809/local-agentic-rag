@@ -6,11 +6,24 @@ from pathlib import Path
 from .chunking import chunk_documents
 from .config import Settings
 from .embeddings import LocalEmbedder
-from .loaders import DocumentLoader, SUPPORTED_EXTENSIONS
+from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
 from .retrieval import HybridRetriever
 from .store import ChromaStore
 
 logger = logging.getLogger(__name__)
+
+
+def _in_scope(source: str, scope: str | None) -> bool:
+    """
+    True when an indexed source lives inside the ingested folder.
+
+    scope=None means the whole documents folder was ingested.
+    """
+
+    if scope is None:
+        return True
+
+    return source == scope or source.startswith(scope + "/")
 
 
 class IngestionPipeline:
@@ -144,27 +157,16 @@ class IngestionPipeline:
         # Remove stale entries for deleted or renamed files.
         if target.is_dir():
 
-            if target == root:
-
-                in_scope = lambda source: True
-
-            else:
-
-                scope = (
-                    target.relative_to(root)
-                    .as_posix()
-                    .rstrip("/")
-                )
-
-                in_scope = lambda source: (
-                    source == scope
-                    or source.startswith(scope + "/")
-                )
+            scope = (
+                None
+                if target == root
+                else target.relative_to(root).as_posix().rstrip("/")
+            )
 
             for stale_source in existing_sources:
 
                 if (
-                    in_scope(stale_source)
+                    _in_scope(stale_source, scope)
                     and stale_source not in current_sources
                 ):
 
