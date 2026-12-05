@@ -6,42 +6,42 @@ on:
   pull_request:
   workflow_dispatch:
 
-  concurrency:
-    group: ci-${{ github.ref }}
-    cancel-in-progress: true
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-  jobs:
-    lint:
-      name: Lint (ruff)
-      runs-on: ubuntu-latest
-      steps:
-        - uses: actions/checkout@v4
-        - uses: actions/setup-python@v5
-          with:
-            python-version: "3.11"
-        - name: Install ruff
-          run: pip install "ruff>=0.8,<1.0"
-        - name: Ruff
-          run: ruff check --output-format github .
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install ruff
+        run: pip install "ruff>=0.8,<1.0"
+      - name: Ruff
+        run: ruff check --output-format github .
 
-    test:
-      name: Tests (pytest)
-      runs-on: ubuntu-latest
-      env:
-        ANONYMIZED_TELEMETRY: "False"
-      steps:
-        - uses: actions/checkout@v4
-        - uses: actions/setup-python@v5
-          with:
-            python-version: "3.11"
-        - name: Install uv
-          run: pip install "uv==0.13.7"
-        - name: Install CPU-only torch
-          run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
-        - name: Install project and dev tools
-          run: uv pip install --system -e ".[dev]"
-        - name: Run tests
-          run: pytest --cov=rag_assistant --cov-report=term-missing
+  test:
+    name: Tests (pytest)
+    runs-on: ubuntu-latest
+    env:
+      ANONYMIZED_TELEMETRY: "False"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install uv
+        run: pip install "uv==0.13.7"
+      - name: Install CPU-only torch
+        run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install project and dev tools
+        run: uv pip install --system -e ".[dev]"
+      - name: Run tests
+        run: pytest --cov=rag_assistant --cov-report=term-missing
 
   docker:
     name: Docker build
