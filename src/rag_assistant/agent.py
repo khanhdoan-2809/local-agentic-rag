@@ -64,6 +64,12 @@ CITATION_RE = re.compile(
 )
 
 
+# Any [[...]] marker, including malformed IDs the model mistyped.
+BRACKET_RE = re.compile(
+    r"\[\[([^\[\]]*)\]\]"
+)
+
+
 def _message_dict(message: Any) -> dict:
 
     if hasattr(message, "model_dump"):
@@ -201,7 +207,7 @@ def _validate_citations(
     # Remove fabricated citation IDs.
     # Keep only citations referring to retrieved chunks.
 
-    cleaned = CITATION_RE.sub(
+    cleaned = BRACKET_RE.sub(
         lambda match: (
             match.group(0)
             if match.group(1) in evidence

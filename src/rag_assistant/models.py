@@ -24,7 +24,7 @@ class Chunk:
             "source": self.source,
             "page": self.page,
             "chunk_index": self.chunk_index,
-            "tile": self.tile,
+            "title": self.title,
         }
 
 @dataclass(slots=True)

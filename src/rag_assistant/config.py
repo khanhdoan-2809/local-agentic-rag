@@ -13,7 +13,7 @@ def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
 
-def _init_from_env(name: str, default: str, minimum: int = 1) -> int:
+def _int_from_env(name: str, default: int, minimum: int = 1) -> int:
     raw = os.getenv(name)
 
     try:
@@ -23,8 +23,65 @@ def _init_from_env(name: str, default: str, minimum: int = 1) -> int:
             f"{name} must be an integer; received {raw!r}"
         ) from exc
 
-        if value < minimum:
-            raise ValueError(f"{name} must be >= {minimum}")
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
 
-        return value
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Application configuration, read from environment variables / .env."""
+
+    ollama_base_url: str
+    ollama_api_key: str
+    ollama_model: str
+    embedding_model: str
+    embedding_dimension: int
+    embedding_batch_size: int
+    reranker_model: str
+    chroma_path: Path
+    chroma_collection: str
+    documents_path: Path
+    chunk_words: int
+    chunk_overlap_words: int
+    dense_top_k: int
+    bm25_top_k: int
+    rerank_candidates: int
+    final_top_k: int
+    max_agent_tool_calls: int
+    max_history_messages: int
+    llm_timeout_seconds: int
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        chunk_words = _int_from_env("CHUNK_WORDS", 180)
+        chunk_overlap_words = _int_from_env("CHUNK_OVERLAP_WORDS", 35, minimum=0)
+
+        if chunk_overlap_words >= chunk_words:
+            raise ValueError("CHUNK_OVERLAP_WORDS must be smaller than CHUNK_WORDS")
+
+        return cls(
+            ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
+            ollama_api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
+            ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
+            embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
+            embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 384),
+            embedding_batch_size=_int_from_env("EMBEDDING_BATCH_SIZE", 32),
+            reranker_model=os.getenv(
+                "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+            ),
+            chroma_path=_path_from_env("CHROMA_PATH", "data/chroma"),
+            chroma_collection=os.getenv("CHROMA_COLLECTION", "knowledge_base"),
+            documents_path=_path_from_env("DOCUMENTS_PATH", "data/documents"),
+            chunk_words=chunk_words,
+            chunk_overlap_words=chunk_overlap_words,
+            dense_top_k=_int_from_env("DENSE_TOP_K", 20),
+            bm25_top_k=_int_from_env("BM25_TOP_K", 20),
+            rerank_candidates=_int_from_env("RERANK_CANDIDATES", 30),
+            final_top_k=_int_from_env("FINAL_TOP_K", 6),
+            max_agent_tool_calls=_int_from_env("MAX_AGENT_TOOL_CALLS", 3),
+            max_history_messages=_int_from_env("MAX_HISTORY_MESSAGES", 10),
+            llm_timeout_seconds=_int_from_env("LLM_TIMEOUT_SECONDS", 120),
+        )
 
