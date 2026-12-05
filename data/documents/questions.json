@@ -1,0 +1,26 @@
+[
+  {
+    "question": "What documents are required for a standard loan application?",
+    "expected_sources": [
+      "sample_loan_policy.md"
+    ]
+  },
+  {
+    "question": "What is the sample maximum loan-to-value ratio?",
+    "expected_sources": [
+      "sample_loan_policy.md"
+    ]
+  },
+  {
+    "question": "How should downstream service timeouts and retries be handled?",
+    "expected_sources": [
+      "sample_api_standard.md"
+    ]
+  },
+  {
+    "question": "What information must not be written to application logs?",
+    "expected_sources": [
+      "sample_api_standard.md"
+    ]
+  }
+]
