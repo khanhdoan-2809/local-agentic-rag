@@ -86,7 +86,7 @@ Open `http://127.0.0.1:8000/docs`.
 | `POST /api/ingest` | Yes | Index files in `data/documents` |
 | `POST /api/chat` | Yes | Ask a question |
 
-Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504.
+Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
 
 ## Run with Docker
 
@@ -100,6 +100,50 @@ The Chroma database in Docker starts empty, so index the sample documents once:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{ "X-API-Key" = "<your key>" } -ContentType "application/json" -Body '{}'
+```
+
+## Rate limiting
+
+Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/chat` and `/api/ingest` together. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
+
+```mermaid
+flowchart TD
+    A["Request<br/>POST /api/chat or /api/ingest"] --> B{"Valid X-API-Key?"}
+    B -->|no| R1["401 Unauthorized<br/>not counted"]
+    B -->|"yes: client = demo"| C["Count this request<br/>Redis INCR, one key per minute"]
+    C <--> S[("Redis<br/>key expires after 60 s")]
+    C --> D{"Count over<br/>RATE_LIMIT_PER_MINUTE?"}
+    D -->|yes| R2["429 Too Many Requests<br/>Retry-After: seconds left"]
+    D -->|no| E["Chat or ingest runs"]
+```
+
+It uses a **fixed window**: one counter per client per clock minute, which starts again at 0 when the minute changes.
+
+```text
+RATE_LIMIT_PER_MINUTE=3, client "demo"
+
+10:41  ✓ ✓ ✓ ✗ ✗     4th and 5th request → 429, Retry-After = seconds until 10:42
+10:42  ✓ ...         new minute, new counter
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RATE_LIMIT_PER_MINUTE` | `0` | Requests per client per minute. `0` turns it off |
+
+- **Where it counts:** in Redis when `REDIS_URL` is set (shared by all workers), in memory otherwise.
+- **Redis down:** requests are allowed (fail open) and one WARNING is logged, so an outage never blocks chat.
+- **Not limited:** `/health`, `/ready` and `/metrics`. A request with a bad key gets 401 before it is counted.
+- **Visible in Grafana:** 429s are counted in `rag_http_requests_total{status="429"}`, and each one logs `Rate limit exceeded` with the client name (never the key).
+
+Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without calling the model, but still counts:
+
+```powershell
+$h = @{ "X-API-Key" = "<your key>" }
+1..4 | ForEach-Object {
+  try { Invoke-WebRequest -Method Post -Uri http://localhost:8000/api/chat -Headers $h -ContentType "application/json" -Body '{"message":""}' | Out-Null }
+  catch { "$($_.Exception.Response.StatusCode.value__) Retry-After=$($_.Exception.Response.Headers['Retry-After'])" }
+}
+# 422, 422, 422, 429 Retry-After=37
 ```
 
 ## Monitoring
@@ -135,7 +179,7 @@ src/rag_assistant/
 ├── retrieval.py    # Hybrid search + rerank
 ├── cache/          # Redis / in-memory caching
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
-└── security/       # API key auth
+└── security/       # API key auth, rate limiting
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
