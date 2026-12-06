@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from .config import Settings
-from .observability import timed
+from .observability import DeadlineExceeded, remaining_seconds, timed
+
+# Don't start an LLM call with less time than this left: it cannot finish.
+MIN_LLM_CALL_SECONDS = 1.0
 
 
 class OllamaChatClient:
@@ -12,23 +15,54 @@ class OllamaChatClient:
         from openai import OpenAI
 
         self.model = settings.ollama_model
+        self.timeout_seconds = float(settings.llm_timeout_seconds)
 
         self.client = OpenAI(
             base_url=settings.ollama_base_url,
             api_key=settings.ollama_api_key,
-            timeout=settings.llm_timeout_seconds,
-            max_retries=1,
+            timeout=self.timeout_seconds,
+            # No automatic retries: a retry doubles the worst case, and a local
+            # model that timed out once will usually time out again.
+            max_retries=0,
         )
+
+    def _call_timeout(self) -> tuple[float, bool]:
+        """
+        The smaller of LLM_TIMEOUT_SECONDS and the time left in the request.
+
+        Also returns True when the request deadline is the tighter limit,
+        so a timeout can be reported as the right kind.
+        """
+
+        remaining = remaining_seconds()
+
+        if remaining is None:
+            return self.timeout_seconds, False
+
+        if remaining < MIN_LLM_CALL_SECONDS:
+            raise DeadlineExceeded(
+                "Request deadline reached before the next LLM call"
+            )
+
+        if remaining < self.timeout_seconds:
+            return remaining, True
+
+        return self.timeout_seconds, False
 
     def complete(
             self,
             messages: list[dict],
             tools: list[dict] | None = None
     ):
+        from openai import APITimeoutError
+
+        timeout, limited_by_deadline = self._call_timeout()
+
         kwargs = {
             "model": self.model,
             "messages": messages,
-            "temperature": 0.1
+            "temperature": 0.1,
+            "timeout": timeout,
         }
 
         if tools:
@@ -38,7 +72,18 @@ class OllamaChatClient:
 
         # One chat can call the LLM several times; the times add up under "llm".
         with timed("llm"):
-            return self.client.chat.completions.create(**kwargs)
+            try:
+                return self.client.chat.completions.create(**kwargs)
+
+            except APITimeoutError as exc:
+                if limited_by_deadline:
+                    raise DeadlineExceeded(
+                        "Request deadline reached during an LLM call"
+                    ) from exc
+
+                raise TimeoutError(
+                    f"LLM call took longer than {timeout:.0f} s"
+                ) from exc
 
 class SessionMemory:
     """Small in-memory conversation history, isolated by session ID."""

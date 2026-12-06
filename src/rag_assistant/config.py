@@ -68,6 +68,9 @@ class Settings:
     max_history_messages: int
     llm_timeout_seconds: int
 
+    # Whole-request time budget for /api/chat (all LLM calls together).
+    request_timeout_seconds: int = 180
+
     # Cache. Empty redis_url = in-memory caches (tests, quick local runs).
     redis_url: str = ""
     embedding_cache_size: int = 2048
@@ -111,6 +114,7 @@ class Settings:
             max_agent_tool_calls=_int_from_env("MAX_AGENT_TOOL_CALLS", 3),
             max_history_messages=_int_from_env("MAX_HISTORY_MESSAGES", 10),
             llm_timeout_seconds=_int_from_env("LLM_TIMEOUT_SECONDS", 120),
+            request_timeout_seconds=_int_from_env("REQUEST_TIMEOUT_SECONDS", 180),
             redis_url=os.getenv("REDIS_URL", ""),
             embedding_cache_size=_int_from_env("EMBEDDING_CACHE_SIZE", 2048),
             embedding_cache_ttl_seconds=_int_from_env(

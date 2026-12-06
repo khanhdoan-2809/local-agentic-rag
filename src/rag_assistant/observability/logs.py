@@ -12,11 +12,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .context import get_request_id
-from .. import config
 
 
 def log_fields(**fields: Any) -> dict[str, dict[str, Any]]:
     return {"fields": fields}
+
 
 class JsonFormatter(logging.Formatter):
 
@@ -47,7 +47,7 @@ class JsonFormatter(logging.Formatter):
 
         return json.dumps(payload, ensure_ascii=False, default=str)
 
-config
+
 def setup_logging(level: str = "INFO") -> None:
     """Send every log line (ours and uvicorn's) to stdout as JSON."""
 

@@ -17,7 +17,9 @@ from pydantic import BaseModel, Field
 from .application import Application
 from .config import Settings
 from .observability import (
+    DeadlineExceeded,
     clean_request_id,
+    deadline,
     end_request,
     get_request_id,
     get_timings,
@@ -29,6 +31,7 @@ from .security import identify_client
 
 logger = logging.getLogger("rag_assistant.api")
 
+# Health checks run every 30 s; log them only at DEBUG to keep the logs readable.
 QUIET_PATHS = {"/health"}
 
 
@@ -276,12 +279,38 @@ def chat(
     # steals this session_id still cannot read this conversation.
     session_id = request.session_id or str(uuid.uuid4())
 
+    timeout_seconds = application.settings.request_timeout_seconds
+
     try:
 
-        result = application.agent.run(
-            request.message,
-            f"{client}:{session_id}"
+        with deadline(timeout_seconds):
+            result = application.agent.run(
+                request.message,
+                f"{client}:{session_id}"
+            )
+
+    except TimeoutError as exc:
+        reason = (
+            "request_deadline"
+            if isinstance(exc, DeadlineExceeded)
+            else "llm_timeout"
         )
+
+        logger.warning(
+            "Chat timed out",
+            extra=log_fields(
+                client=client,
+                reason=reason,
+                timeout_seconds=timeout_seconds,
+                question_chars=len(request.message),
+                timings_ms=get_timings(),
+            ),
+        )
+
+        raise HTTPException(
+            status_code=504,
+            detail=f"Request timed out: {reason} (request_id={get_request_id()})"
+        ) from exc
 
     except ValueError as exc:
 
