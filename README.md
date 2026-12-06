@@ -7,6 +7,9 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Vector database:** ChromaDB
 - **Cache:** Redis (or in-memory)
 - **API:** FastAPI
+- **Monitoring:** Prometheus, Loki, Alloy and Grafana (optional)
+
+![Grafana dashboard for the RAG API](docs/images/grafana-dashboard.png)
 
 ## How it works
 
@@ -79,10 +82,11 @@ Open `http://127.0.0.1:8000/docs`.
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
 | `GET /ready` | No | Checks vector store and Ollama model |
+| `GET /metrics` | No | Prometheus metrics (counts and timings only) |
 | `POST /api/ingest` | Yes | Index files in `data/documents` |
 | `POST /api/chat` | Yes | Ask a question |
 
-Send the key in the `X-API-Key` header.
+Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504.
 
 ## Run with Docker
 
@@ -91,6 +95,33 @@ docker compose up --build
 ```
 
 This starts the API and Redis. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+
+The Chroma database in Docker starts empty, so index the sample documents once:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{ "X-API-Key" = "<your key>" } -ContentType "application/json" -Body '{}'
+```
+
+## Monitoring
+
+```powershell
+docker compose --profile monitoring up -d --build
+```
+
+| Tool | URL | Role |
+|---|---|---|
+| Grafana | http://localhost:3000/d/rag-api/rag-api | Dashboard (view without login) |
+| Prometheus | http://localhost:9090/targets | Scrapes `api:8000/metrics` every 15 s |
+| Loki | via Grafana | Stores the API's JSON logs |
+| Alloy | http://localhost:12345 | Ships container logs to Loki |
+
+The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`llm`, `embed`, `dense`, `bm25`, `rerank`), and the API logs.
+
+Every log line is one JSON object with a `request_id`. Type a request ID in the `request_id` box to see only that request's lines:
+
+![Logs filtered by one request ID](docs/images/grafana-request-id.png)
+
+Logs hold IDs, counts, lengths and timings, never question or answer text, keys or headers. Metric labels have a small fixed set of values: unknown URLs are counted as `other`, and request IDs are never labels.
 
 ## Project structure
 
@@ -103,11 +134,14 @@ src/rag_assistant/
 ├── ingestion.py    # Load, chunk, embed, store
 ├── retrieval.py    # Hybrid search + rerank
 ├── cache/          # Redis / in-memory caching
+├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
 └── chroma/         # Local vector database
+monitoring/         # Prometheus, Loki, Alloy and Grafana configs + dashboard
+docs/images/        # Screenshots for this README
 ```
 
 ## Good to know
