@@ -7,7 +7,7 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Vector database:** ChromaDB
 - **Cache:** Redis (or in-memory)
 - **API:** FastAPI
-- **Monitoring:** Prometheus, Loki, Alloy and Grafana (optional)
+- **Monitoring:** Prometheus, Loki, Alloy and Grafana
 
 ![Grafana dashboard for the RAG API](docs/images/grafana-dashboard.png)
 

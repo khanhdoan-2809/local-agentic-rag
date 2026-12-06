@@ -1,9 +1,10 @@
 """Security for the API.
 
-api_keys.py - parse API_KEYS and identify the client from the X-API-Key header
-(rate limiting will live here later, e.g. rate_limit.py)
+api_keys.py   - parse API_KEYS and identify the client from the X-API-Key header
+rate_limit.py - limit requests per client per minute (RATE_LIMIT_PER_MINUTE)
 """
 
 from .api_keys import identify_client, parse_api_keys
+from .rate_limit import RateLimiter, RateLimitResult
 
-__all__ = ["identify_client", "parse_api_keys"]
+__all__ = ["RateLimitResult", "RateLimiter", "identify_client", "parse_api_keys"]

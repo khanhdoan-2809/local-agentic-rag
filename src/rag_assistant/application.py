@@ -19,7 +19,7 @@ from .llm import OllamaChatClient
 from .loaders import DocumentLoader
 from .reranking import CrossEncoderReranker
 from .retrieval import HybridRetriever
-from .security import parse_api_keys
+from .security import RateLimiter, parse_api_keys
 from .store import ChromaStore
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,11 @@ class Application:
                 "API_KEYS is empty: authentication is DISABLED. "
                 "Use this only for local development."
             )
+
+        self.rate_limiter = RateLimiter(
+            self.settings.rate_limit_per_minute,
+            redis=self.redis,
+        )
 
         self.agent = AgenticRAG(
             settings=self.settings,

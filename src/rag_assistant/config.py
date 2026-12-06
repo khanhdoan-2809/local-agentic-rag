@@ -81,6 +81,8 @@ class Settings:
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
 
+    rate_limit_per_minute: int = 0
+
     # Observability.
     log_level: str = "INFO"
 
@@ -124,5 +126,6 @@ class Settings:
             answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
             answer_cache_ttl_seconds=_int_from_env("ANSWER_CACHE_TTL_SECONDS", 3600, minimum=0),
             api_keys=os.getenv("API_KEYS", ""),
+            rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             log_level=_log_level_from_env(),
         )

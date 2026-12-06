@@ -52,7 +52,11 @@ async def lifespan(app: FastAPI):
 
     logger.info(
         "API starting",
-        extra=log_fields(log_level=settings.log_level, chat_model=settings.ollama_model),
+        extra=log_fields(
+            log_level=settings.log_level,
+            chat_model=settings.ollama_model,
+            rate_limit_per_minute=settings.rate_limit_per_minute,
+        ),
     )
 
     yield
@@ -164,10 +168,11 @@ def require_client(
     api_key: str | None = Security(api_key_header),
 ) -> str:
     """
-    Authenticate the caller.
+    Authenticate the caller, then apply the per-client rate limit.
 
     Returns the client name (used to scope chat sessions).
-    Runs before the endpoint, like middleware for selected routes.
+    Runs before the endpoint, like middleware for selected routes:
+    /health, /ready and /metrics never reach it, so they are never limited.
     """
 
     application = get_application()
@@ -186,6 +191,21 @@ def require_client(
     else:
         # Authentication is off (API_KEYS empty): local development only.
         client = "anonymous"
+
+    # After auth: bad keys get a 401 and are never counted.
+    limit = application.rate_limiter.check(client)
+
+    if not limit.allowed:
+        logger.info(
+            "Rate limit exceeded",
+            extra=log_fields(client=client, limit=limit.limit, retry_after=limit.retry_after),
+        )
+
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded: {limit.limit} requests per minute",
+            headers={"Retry-After": str(limit.retry_after)},
+        )
 
     return client
 
