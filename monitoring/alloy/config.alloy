@@ -1,0 +1,51 @@
+// Alloy reads the API container's stdout from Docker and ships it to Loki.
+// Pipeline: find containers -> keep the api service -> parse JSON -> push.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "api_only" {
+  targets = []
+
+  // Keep only the compose service called "api".
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "api"
+    action        = "keep"
+  }
+
+  // Label every line with its service name: {service="api"}.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "api" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.api_only.rules
+  forward_to    = [loki.process.json_logs.receiver]
+}
+
+loki.process "json_logs" {
+  forward_to = [loki.write.local.receiver]
+
+  // Our logs are one JSON object per line: read the "level" field.
+  stage.json {
+    expressions = { level = "level" }
+  }
+
+  // level has 5 possible values, so it is safe as a label.
+  // request_id is NOT a label (unbounded): search it with | json in LogQL.
+  stage.labels {
+    values = { level = "" }
+  }
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

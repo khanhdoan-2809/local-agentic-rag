@@ -1,0 +1,49 @@
+# Run Loki in single-process mode.
+auth_enabled: false
+server:
+  http_listen_port: 3100
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks  # Directory where compressed log chunks are stored.
+                                      # Chunks contain the actual log entries.
+      rules_directory: /loki/rules  # Directory where Loki stores rule files,
+                                   # such as recording and alerting rules.
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory  # Store ring membership information in memory.
+                       # The ring tracks Loki instances and their responsibilities.
+                       # Data is lost when Loki restarts.
+                       # Suitable for single-instance deployment.
+
+schema_config:
+  configs:
+    - from: 2024-01-01  # Date when this storage schema configuration becomes active.
+                        # Dates are used to select the appropriate schema for log data.
+      store: tsdb  # Use TSDB (Time Series Database) for the index.
+                   # The index helps Loki find logs efficiently.
+      object_store: filesystem  # Store log chunks in the local filesystem.
+                                # Must match the filesystem storage configuration.
+      schema: v13
+      index:
+        prefix: index_  # Prefix added to generated index table/file names.
+                        # Helps organize index files.
+        period: 24h  # Create a new index period every 24 hours.
+                     # Daily index periods make log data easier to manage.
+limits_config:
+  retention_period: 168h  # Keep logs for 168 hours (7 days).
+compactor:
+  working_directory: /loki/compactor  # Directory used by the compactor
+                                      # for temporary files and processing.
+  retention_enabled: true  # Enable automatic log retention.
+                           # The compactor identifies expired log data
+                           # and removes it according to retention_period.
+  delete_request_store: filesystem  # Store log deletion requests on the local filesystem.
+                                    # Used by Loki's deletion mechanism.
+analytics:
+  reporting_enabled: false  # Disable anonymous usage and analytics reporting
+                            # from Loki to Grafana Labs.

@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s # collects metrics
+  evaluation_interval: 15s # evaluates configured alerting rules
+
+scrape_configs:
+  - job_name: rag-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]

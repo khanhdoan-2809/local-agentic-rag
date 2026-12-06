@@ -1,0 +1,174 @@
+{
+  "uid": "rag-api",
+  "title": "RAG API",
+  "tags": ["rag"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "request_id",
+        "label": "request_id",
+        "type": "textbox",
+        "query": ".*",
+        "current": {"text": ".*", "value": ".*"},
+        "description": "Paste a request ID to see only its log lines. .* = all lines."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Chats",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_chats_total[$__range]))",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Successful chats in the selected time range.",
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Answer cache hit ratio",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_chats_total{cache_hit=\"true\"}[$__range])) / clamp_min(sum(increase(rag_chats_total[$__range])), 1)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Share of successful chats answered from the answer cache.",
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Chat failures",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_chat_failures_total[$__range]))",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Chats that ended in 400, 502 or 504.",
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "LLM calls per chat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_step_duration_seconds_count{step=\"llm\"}[$__range])) / clamp_min(sum(increase(rag_chats_total[$__range])), 1)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Average LLM calls per successful chat. Cache hits make 0 calls.",
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Requests per second",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "sum by (route, status) (rate(rag_http_requests_total[$__rate_interval]))",
+          "legendFormat": "{{route}} {{status}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "p95 request latency",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(rag_http_request_duration_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{route}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "95 % of requests were faster than this.",
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "p95 step latency",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, step) (rate(rag_step_duration_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{step}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "One LLM call, one embedding, one rerank... llm is usually the slowest.",
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Chat failures by reason",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "sum by (reason) (increase(rag_chat_failures_total[$__rate_interval]))",
+          "legendFormat": "{{reason}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "API logs (filter with the request_id box above)",
+      "datasource": {"type": "loki", "uid": "loki"},
+      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 12},
+      "targets": [
+        {
+          "expr": "{service=\"api\"} | json | request_id=~\"$request_id\"",
+          "datasource": {"type": "loki", "uid": "loki"},
+          "refId": "A"
+        }
+      ],
+      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"}
+    }
+  ]
+}

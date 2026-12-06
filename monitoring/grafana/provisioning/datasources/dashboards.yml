@@ -1,0 +1,10 @@
+# Load every dashboard JSON file from /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: rag
+    folder: RAG
+    type: file
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards

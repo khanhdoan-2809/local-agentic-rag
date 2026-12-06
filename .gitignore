@@ -16,3 +16,8 @@ data/models/
 *.egg-info/
 build/
 dist/
+
+.serena
+.claude
+AGENTS.md
+CLAUDE.md

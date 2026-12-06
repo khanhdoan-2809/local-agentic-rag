@@ -6,11 +6,11 @@ import time
 import urllib.request
 import uuid
 from contextlib import asynccontextmanager
-from functools import lru_cache
+from functools import cache, lru_cache
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
@@ -18,12 +18,18 @@ from .application import Application
 from .config import Settings
 from .observability import (
     DeadlineExceeded,
+    bounded_method,
+    bounded_route,
     clean_request_id,
     deadline,
     end_request,
     get_request_id,
     get_timings,
     log_fields,
+    record_chat,
+    record_chat_failure,
+    record_http_request,
+    render_metrics,
     setup_logging,
     start_request,
 )
@@ -31,8 +37,12 @@ from .security import identify_client
 
 logger = logging.getLogger("rag_assistant.api")
 
-# Health checks run every 30 s; log them only at DEBUG to keep the logs readable.
-QUIET_PATHS = {"/health"}
+# Docker checks /health every 30 s and Prometheus scrapes /metrics every 15 s:
+# log them only at DEBUG to keep the logs readable.
+QUIET_PATHS = {"/health", "/metrics"}
+
+# Not counted in the HTTP metrics: scrapes would drown out real traffic.
+UNMEASURED_PATHS = {"/metrics"}
 
 
 @asynccontextmanager
@@ -72,6 +82,28 @@ def _elapsed_ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 1)
 
 
+@cache
+def _known_routes() -> frozenset[str]:
+    return frozenset(
+        route.path for route in app.routes if hasattr(route, "path")
+    )
+
+
+def _record_metrics(request: Request, status: int, started: float) -> None:
+
+    path = request.url.path
+
+    if path in UNMEASURED_PATHS:
+        return
+
+    record_http_request(
+        method=bounded_method(request.method),
+        route=bounded_route(path, _known_routes()),
+        status=status,
+        seconds=time.perf_counter() - started,
+    )
+
+
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     request_id = clean_request_id(request.headers.get("X-Request-ID"))
@@ -82,6 +114,8 @@ async def log_requests(request: Request, call_next):
         response = await call_next(request)
 
     except Exception:
+        _record_metrics(request, 500, started)
+
         logger.exception(
             "Request crashed",
             extra=log_fields(
@@ -94,6 +128,8 @@ async def log_requests(request: Request, call_next):
 
     else:
         response.headers["X-Request-ID"] = request_id
+
+        _record_metrics(request, response.status_code, started)
 
         level = logging.DEBUG if request.url.path in QUIET_PATHS else logging.INFO
 
@@ -193,6 +229,13 @@ def health() -> dict:
             application.settings.ollama_model
         ),
     }
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    body, content_type = render_metrics()
+
+    return Response(content=body, media_type=content_type)
 
 
 @app.post("/api/ingest")
@@ -296,6 +339,8 @@ def chat(
             else "llm_timeout"
         )
 
+        record_chat_failure(reason)
+
         logger.warning(
             "Chat timed out",
             extra=log_fields(
@@ -314,6 +359,8 @@ def chat(
 
     except ValueError as exc:
 
+        record_chat_failure("rejected")
+
         logger.warning(
             "Chat rejected",
             extra=log_fields(
@@ -329,6 +376,8 @@ def chat(
         ) from exc
 
     except Exception as exc:
+
+        record_chat_failure("error")
 
         logger.error(
             "Chat failed",
@@ -348,6 +397,9 @@ def chat(
         ) from exc
 
     actions = [item.action for item in result.activities]
+    cache_hit = "answer_cache_hit" in actions
+
+    record_chat(cache_hit)
 
     # Lengths and counts only: never the question or answer text.
     logger.info(
@@ -359,7 +411,7 @@ def chat(
             answer_chars=len(result.answer),
             searches=actions.count("search_documents"),
             sources=len(result.sources),
-            cache_hit="answer_cache_hit" in actions,
+            cache_hit=cache_hit,
             timings_ms=get_timings(),
         ),
     )
