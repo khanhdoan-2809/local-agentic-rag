@@ -1,5 +1,7 @@
 # Local Agentic RAG
 
+[![CI](https://github.com/khanhdoan-2809/local-agentic-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/khanhdoan-2809/local-agentic-rag/actions/workflows/ci.yml)
+
 Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your machine.
 
 - **Chat model:** Ollama + Qwen 2.5 7B
@@ -206,16 +208,45 @@ Every log line is one JSON object with a `request_id`. Type a request ID in the 
 
 Logs hold IDs, counts, lengths and timings, never question or answer text, keys or headers. Metric labels have a small fixed set of values: unknown URLs are counted as `other`, and request IDs are never labels.
 
+## CI
+
+GitHub Actions runs on every push to `master` and every pull request.
+
+```mermaid
+flowchart TD
+    A["Push or pull request"] --> L["Lint<br/>ruff, compose config, Trivy repo scan"]
+    A --> T["Tests<br/>pytest with locked dependencies"]
+    L --> D["Docker build<br/>api and ui images, in parallel"]
+    T --> D
+    D --> S["Trivy image scan<br/>each image"]
+```
+
+| Job | What it checks |
+|---|---|
+| **Lint** | `ruff`, `docker compose config` (all profiles), and a Trivy scan of the repo |
+| **Tests** | `pytest` with the exact versions from `uv.lock` |
+| **Docker build** | Builds the `api` and `ui` images, then a Trivy scan of each one |
+
+- **Locked versions:** CI installs from `uv.lock`, so it tests the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI installs the same torch version, CPU-only.
+- **Trivy** looks for known vulnerabilities (CVEs) in dependencies and images, committed secrets, and risky Dockerfile settings. It only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. It does not fail CI yet (`exit-code: "0"`). To make findings fail CI, change it to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
+- **Fast reruns:** uv downloads and Docker layers are cached between runs.
+- **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
+
+The chat model does not run in CI (no GPU): tests use a fake LLM.
+
 ## Project structure
 
 ```text
 src/rag_assistant/
-├── agent.py        # Agent loop and tool calling
 ├── api.py          # FastAPI endpoints
 ├── cli.py          # local-rag commands
+├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
-├── ingestion.py    # Load, chunk, embed, store
-├── retrieval.py    # Hybrid search + rerank
+├── models.py       # Shared data types (chunks, sources, results)
+├── evaluation.py   # Retrieval eval (Hit@K, MRR)
+├── ingestion/      # Load files, chunk, embed, store
+├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search
+├── agent/          # Agent loop, tool calling, Ollama client, chat memory
 ├── cache/          # Redis / in-memory caching
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting
@@ -235,4 +266,4 @@ docs/images/        # Screenshots for this README
 - BM25 index and chat history are in memory and reset on restart.
 - `local-rag eval` measures retrieval (Hit@K, MRR), not answer correctness.
 - The sample loan and API documents are fictional.
-- CI (GitHub Actions) runs ruff, pytest, and a Docker build.
+- CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).

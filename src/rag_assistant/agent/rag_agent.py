@@ -5,11 +5,11 @@ import re
 import uuid
 from typing import Any
 
-from .cache import Cache, make_key
-from .config import Settings
+from ..cache import Cache, make_key
+from ..config import Settings
+from ..models import Activity, AgentResult, RetrievedChunk
+from ..retrieval import HybridRetriever
 from .llm import OllamaChatClient, SessionMemory
-from .models import Activity, AgentResult, RetrievedChunk
-from .retrieval import HybridRetriever
 
 SYSTEM_PROMPT = """You are a careful assistant for a user's LOCAL document collection.
 

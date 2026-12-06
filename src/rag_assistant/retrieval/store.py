@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from .models import Chunk
+from ..models import Chunk
 
 
 class ChromaStore:

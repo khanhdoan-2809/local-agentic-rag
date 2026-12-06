@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from rag_assistant.bm25 import BM25Index
-from rag_assistant.retrieval import reciprocal_rank_fusion, tokenize
+from rag_assistant.retrieval import BM25Index, reciprocal_rank_fusion, tokenize
 
 
 def test_tokenize_lowercases_and_keeps_hyphens_and_apostrophes():

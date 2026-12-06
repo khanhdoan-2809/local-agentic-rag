@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from rag_assistant.chunking import chunk_documents
+from rag_assistant.ingestion import chunk_documents
 from rag_assistant.models import RawDocument
 
 

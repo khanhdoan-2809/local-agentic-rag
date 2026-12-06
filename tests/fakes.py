@@ -19,12 +19,10 @@ import numpy as np
 
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
-from rag_assistant.ingestion import IngestionPipeline
-from rag_assistant.loaders import DocumentLoader
+from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
 from rag_assistant.models import RetrievedChunk
-from rag_assistant.retrieval import HybridRetriever, tokenize
+from rag_assistant.retrieval import ChromaStore, HybridRetriever, tokenize
 from rag_assistant.security import RateLimiter, parse_api_keys
-from rag_assistant.store import ChromaStore
 
 FAKE_DIMENSION = 64
 EVIDENCE_ID_RE = re.compile(r'<evidence id="([a-f0-9]{24})"')

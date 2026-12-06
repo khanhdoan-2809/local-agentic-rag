@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .models import RetrievedChunk
+from ..models import RetrievedChunk
 
 
 class CrossEncoderReranker:

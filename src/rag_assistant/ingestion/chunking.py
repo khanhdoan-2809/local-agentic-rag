@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable
 
-from .models import Chunk, RawDocument
+from ..models import Chunk, RawDocument
 
 HEADING_RE = re.compile(
     r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$"

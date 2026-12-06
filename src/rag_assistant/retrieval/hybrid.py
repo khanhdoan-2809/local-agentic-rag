@@ -4,10 +4,10 @@ import hashlib
 import re
 from collections import defaultdict
 
+from ..models import RetrievedChunk
+from ..observability import timed
 from .bm25 import BM25Index
 from .embeddings import LocalEmbedder
-from .models import RetrievedChunk
-from .observability import timed
 from .reranking import CrossEncoderReranker
 from .store import ChromaStore
 

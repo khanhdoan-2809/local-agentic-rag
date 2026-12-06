@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from .config import Settings
-from .observability import DeadlineExceeded, remaining_seconds, timed
+from ..config import Settings
+from ..observability import DeadlineExceeded, remaining_seconds, timed
 
 # Don't start an LLM call with less time than this left: it cannot finish.
 MIN_LLM_CALL_SECONDS = 1.0

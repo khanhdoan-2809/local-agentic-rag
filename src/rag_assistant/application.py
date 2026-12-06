@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from .agent import AgenticRAG
+from .agent import AgenticRAG, OllamaChatClient
 from .cache import (
     CachedEmbedder,
     create_cache,
@@ -13,14 +13,9 @@ from .cache import (
     load_vector,
 )
 from .config import Settings
-from .embeddings import LocalEmbedder
-from .ingestion import IngestionPipeline
-from .llm import OllamaChatClient
-from .loaders import DocumentLoader
-from .reranking import CrossEncoderReranker
-from .retrieval import HybridRetriever
+from .ingestion import DocumentLoader, IngestionPipeline
+from .retrieval import ChromaStore, CrossEncoderReranker, HybridRetriever, LocalEmbedder
 from .security import RateLimiter, parse_api_keys
-from .store import ChromaStore
 
 logger = logging.getLogger(__name__)
 

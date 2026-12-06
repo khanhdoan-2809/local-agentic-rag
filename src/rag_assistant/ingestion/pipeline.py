@@ -3,12 +3,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from ..config import Settings
+from ..retrieval import ChromaStore, HybridRetriever, LocalEmbedder
 from .chunking import chunk_documents
-from .config import Settings
-from .embeddings import LocalEmbedder
 from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
-from .retrieval import HybridRetriever
-from .store import ChromaStore
 
 logger = logging.getLogger(__name__)
 
