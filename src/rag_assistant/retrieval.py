@@ -7,6 +7,7 @@ from collections import defaultdict
 from .bm25 import BM25Index
 from .embeddings import LocalEmbedder
 from .models import RetrievedChunk
+from .observability import timed
 from .reranking import CrossEncoderReranker
 from .store import ChromaStore
 
@@ -153,16 +154,18 @@ class HybridRetriever:
         if not self._records:
             return []
 
-        # Step 1: Query embedding
-        query_vector = self.embedder.embed(
-            [query]
-        )[0]
+        # Step 1: Query embedding (fast when the embedding cache hits)
+        with timed("embed"):
+            query_vector = self.embedder.embed(
+                [query]
+            )[0]
 
         # Step 2: Dense retrieval
-        dense_records = self.store.dense_search(
-            query_vector,
-            self.dense_top_k
-        )
+        with timed("dense"):
+            dense_records = self.store.dense_search(
+                query_vector,
+                self.dense_top_k
+            )
 
         dense_ids = [
             item["id"]
@@ -170,7 +173,8 @@ class HybridRetriever:
         ]
 
         # Step 3: Sparse retrieval
-        sparse_ids = self._sparse_search(query)
+        with timed("bm25"):
+            sparse_ids = self._sparse_search(query)
 
         # Step 4: Reciprocal Rank Fusion
         fused = reciprocal_rank_fusion(
@@ -214,10 +218,11 @@ class HybridRetriever:
             )
 
         # Step 5: Cross-encoder reranking
-        reranked = self.reranker.rerank(
-            query,
-            candidates
-        )
+        with timed("rerank"):
+            reranked = self.reranker.rerank(
+                query,
+                candidates
+            )
 
         # Step 6: Return top results
         return reranked[:self.final_top_k]

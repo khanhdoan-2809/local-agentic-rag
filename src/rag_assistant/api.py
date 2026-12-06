@@ -1,18 +1,51 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 import urllib.request
 import uuid
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 from .application import Application
+from .config import Settings
+from .observability import (
+    clean_request_id,
+    end_request,
+    get_request_id,
+    get_timings,
+    log_fields,
+    setup_logging,
+    start_request,
+)
 from .security import identify_client
+
+logger = logging.getLogger("rag_assistant.api")
+
+QUIET_PATHS = {"/health"}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = Settings.from_env()
+    setup_logging(settings.log_level)
+
+    logger.info(
+        "API starting",
+        extra=log_fields(log_level=settings.log_level, chat_model=settings.ollama_model),
+    )
+
+    yield
+
+    logger.info("API stopping")
+
 
 app = FastAPI(
     title="Local Agentic RAG API",
@@ -21,6 +54,7 @@ app = FastAPI(
         "powered by Ollama."
     ),
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -28,6 +62,54 @@ app = FastAPI(
 def get_application() -> Application:
 
     return Application()
+
+
+def _elapsed_ms(started: float) -> float:
+
+    return round((time.perf_counter() - started) * 1000, 1)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    request_id = clean_request_id(request.headers.get("X-Request-ID"))
+    tokens = start_request(request_id)
+    started = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+
+    except Exception:
+        logger.exception(
+            "Request crashed",
+            extra=log_fields(
+                method=request.method,
+                path=request.url.path,
+                duration_ms=_elapsed_ms(started),
+            ),
+        )
+        raise
+
+    else:
+        response.headers["X-Request-ID"] = request_id
+
+        level = logging.DEBUG if request.url.path in QUIET_PATHS else logging.INFO
+
+        logger.log(
+            level,
+            "Request completed",
+            extra=log_fields(
+                method=request.method,
+                path=request.url.path,
+                status=response.status_code,
+                duration_ms=_elapsed_ms(started),
+                timings_ms=get_timings(),
+            ),
+        )
+
+        return response
+
+    finally:
+        end_request(tokens)
 
 
 # Adds an "Authorize" button to /docs, and reads the X-API-Key header.
@@ -137,14 +219,12 @@ def ingest(
             target
         )
 
-        return {
-            **summary,
-            "indexed_chunks_total": (
-                application.store.count()
-            )
-        }
-
     except FileNotFoundError as exc:
+
+        logger.warning(
+            "Ingest path not found",
+            extra=log_fields(client=client),
+        )
 
         raise HTTPException(
             status_code=404,
@@ -153,10 +233,35 @@ def ingest(
 
     except Exception as exc:
 
+        logger.error(
+            "Ingest failed",
+            exc_info=True,
+            extra=log_fields(client=client, error_type=type(exc).__name__),
+        )
+
+        # The details are in the log; the caller gets the request ID to find them.
         raise HTTPException(
             status_code=500,
-            detail=str(exc)
+            detail=f"Ingest failed (request_id={get_request_id()})"
         ) from exc
+
+    indexed_chunks_total = application.store.count()
+
+    logger.info(
+        "Ingest completed",
+        extra=log_fields(
+            client=client,
+            files=summary["files"],
+            chunks=summary["chunks"],
+            skipped=summary["skipped"],
+            indexed_chunks_total=indexed_chunks_total,
+        ),
+    )
+
+    return {
+        **summary,
+        "indexed_chunks_total": indexed_chunks_total,
+    }
 
 
 @app.post("/api/chat")
@@ -178,33 +283,16 @@ def chat(
             f"{client}:{session_id}"
         )
 
-        return {
-            "answer": result.answer,
-
-            "session_id": session_id,
-
-            "activities": [
-                {
-                    "action": item.action,
-                    "query": item.query,
-                    "result_count": item.result_count,
-                    "detail": item.detail,
-                }
-                for item in result.activities
-            ],
-
-            "sources": [
-                {
-                    "chunk_id": item.chunk_id,
-                    "source": item.source,
-                    "page": item.page,
-                    "score": item.score,
-                }
-                for item in result.sources
-            ],
-        }
-
     except ValueError as exc:
+
+        logger.warning(
+            "Chat rejected",
+            extra=log_fields(
+                client=client,
+                error_type=type(exc).__name__,
+                question_chars=len(request.message),
+            ),
+        )
 
         raise HTTPException(
             status_code=400,
@@ -213,10 +301,65 @@ def chat(
 
     except Exception as exc:
 
+        logger.error(
+            "Chat failed",
+            exc_info=True,
+            extra=log_fields(
+                client=client,
+                error_type=type(exc).__name__,
+                question_chars=len(request.message),
+                timings_ms=get_timings(),
+            ),
+        )
+
+        # The details are in the log; the caller gets the request ID to find them.
         raise HTTPException(
             status_code=502,
-            detail=f"Local RAG request failed: {exc}"
+            detail=f"Local RAG request failed (request_id={get_request_id()})"
         ) from exc
+
+    actions = [item.action for item in result.activities]
+
+    # Lengths and counts only: never the question or answer text.
+    logger.info(
+        "Chat completed",
+        extra=log_fields(
+            client=client,
+            session_id=session_id,
+            question_chars=len(request.message),
+            answer_chars=len(result.answer),
+            searches=actions.count("search_documents"),
+            sources=len(result.sources),
+            cache_hit="answer_cache_hit" in actions,
+            timings_ms=get_timings(),
+        ),
+    )
+
+    return {
+        "answer": result.answer,
+
+        "session_id": session_id,
+
+        "activities": [
+            {
+                "action": item.action,
+                "query": item.query,
+                "result_count": item.result_count,
+                "detail": item.detail,
+            }
+            for item in result.activities
+        ],
+
+        "sources": [
+            {
+                "chunk_id": item.chunk_id,
+                "source": item.source,
+                "page": item.page,
+                "score": item.score,
+            }
+            for item in result.sources
+        ],
+    }
 
 
 @app.get("/ready")

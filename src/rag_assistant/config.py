@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
@@ -27,6 +29,17 @@ def _int_from_env(name: str, default: int, minimum: int = 1) -> int:
 
     if value < minimum:
         raise ValueError(f"{name} must be >= {minimum}")
+
+    return value
+
+
+def _log_level_from_env(default: str = "INFO") -> str:
+    value = os.getenv("LOG_LEVEL", default).strip().upper()
+
+    if value not in LOG_LEVELS:
+        raise ValueError(
+            f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; received {value!r}"
+        )
 
     return value
 
@@ -64,6 +77,9 @@ class Settings:
 
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
+
+    # Observability.
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -104,4 +120,5 @@ class Settings:
             answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
             answer_cache_ttl_seconds=_int_from_env("ANSWER_CACHE_TTL_SECONDS", 3600, minimum=0),
             api_keys=os.getenv("API_KEYS", ""),
+            log_level=_log_level_from_env(),
         )

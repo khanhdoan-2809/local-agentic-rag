@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .config import Settings
+from .observability import timed
 
 
 class OllamaChatClient:
@@ -35,7 +36,9 @@ class OllamaChatClient:
             # but this implementation does not send tool_choice.
             kwargs["tools"] = tools
 
-        return self.client.chat.completions.create(**kwargs)
+        # One chat can call the LLM several times; the times add up under "llm".
+        with timed("llm"):
+            return self.client.chat.completions.create(**kwargs)
 
 class SessionMemory:
     """Small in-memory conversation history, isolated by session ID."""
