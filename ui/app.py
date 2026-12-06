@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 
@@ -13,6 +14,9 @@ API_KEY = os.getenv("UI_API_KEY", "")
 # A bit longer than the API's REQUEST_TIMEOUT_SECONDS (180), so the UI shows
 # the API's own 504 instead of giving up first.
 TIMEOUT_SECONDS = int(os.getenv("UI_TIMEOUT_SECONDS", "200"))
+
+# The agent cites chunks as [[chunk_id]]; the page shows them as [1], [2], ...
+CITATION = re.compile(r"\[\[([A-Za-z0-9_-]+)\]\]")
 
 ERROR_MESSAGES = {
     401: "The API rejected the UI's key. Check UI_API_KEY matches a key in API_KEYS.",
@@ -98,6 +102,18 @@ def _detail(response: requests.Response) -> str:
         return response.text[:200]
 
 
+def number_citations(answer: str, sources: list[dict]) -> str:
+    """Replace [[chunk_id]] with [n], where n is the source's place in the Sources list."""
+
+    numbers = {source["chunk_id"]: number for number, source in enumerate(sources, start=1)}
+
+    def replace(match: re.Match) -> str:
+        number = numbers.get(match.group(1))
+        return f"[{number}]" if number else match.group(0)
+
+    return CITATION.sub(replace, answer)
+
+
 def show_answer(message: dict) -> None:
     """Draw one assistant message: answer, badges, sources, activities."""
 
@@ -110,7 +126,7 @@ def show_answer(message: dict) -> None:
     actions = [item["action"] for item in data["activities"]]
     cache_hit = "answer_cache_hit" in actions
 
-    st.markdown(data["answer"])
+    st.markdown(number_citations(data["answer"], data["sources"]))
 
     badges = [
         "Cache hit" if cache_hit else "Fresh answer",
@@ -122,9 +138,9 @@ def show_answer(message: dict) -> None:
 
     if data["sources"]:
         with st.expander(f"Sources ({len(data['sources'])})"):
-            for source in data["sources"]:
+            for number, source in enumerate(data["sources"], start=1):
                 page = f", page {source['page']}" if source.get("page") else ""
-                st.markdown(f"- **{source['source']}**{page} (score {source['score']:.3f})")
+                st.markdown(f"[{number}] **{source['source']}**{page} (score {source['score']:.3f})")
 
     with st.expander("Activities"):
         for item in data["activities"]:

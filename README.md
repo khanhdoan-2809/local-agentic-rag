@@ -7,6 +7,7 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Vector database:** ChromaDB
 - **Cache:** Redis (or in-memory)
 - **API:** FastAPI
+- **Chat UI:** Streamlit
 - **Monitoring:** Prometheus, Loki, Alloy and Grafana
 
 ![Grafana dashboard for the RAG API](docs/images/grafana-dashboard.png)
@@ -94,12 +95,50 @@ Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header t
 docker compose up --build
 ```
 
-This starts the API and Redis. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, Redis and the chat UI. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
 The Chroma database in Docker starts empty, so index the sample documents once:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{ "X-API-Key" = "<your key>" } -ContentType "application/json" -Body '{}'
+```
+
+## Chat UI
+
+Open `http://localhost:8501` to chat with your documents in the browser.
+
+![Streamlit chat UI with an answer, numbered citations and sources](docs/images/streamlit-ui.jpg)
+
+Each answer shows:
+- the answer, with citations numbered `[1]`, `[2]`... that match the **Sources** list;
+- a status line: **Fresh answer** or **Cache hit**, time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
+- **Activities**: what the agent did (searches and their queries).
+
+The sidebar shows whether the API is up and how many chunks are indexed, and has **Ingest documents** and **New conversation** buttons.
+
+```mermaid
+flowchart LR
+    B["Browser"] --> U["Streamlit server<br/>ui, port 8501"]
+    U -->|"X-API-Key: UI_API_KEY<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
+```
+
+The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API with its own key. **The key stays on the server and never reaches the browser.** Give the UI its own client in `.env`:
+
+```dotenv
+API_KEYS=demo:<key1>,ui:<key2>
+UI_API_KEY=<key2>
+```
+
+Because it is its own client, the UI has its own rate limit and shows up as `client=ui` in the logs. All browser users share that one client.
+
+- An answer is cached only for a question **without chat history**. To see a cache hit, click **New conversation** and ask the same question again.
+- Errors are shown as plain messages: a wrong key (401), too many requests with the wait time (429), or a timeout (504).
+
+To run the UI without Docker, against the API on your machine:
+
+```powershell
+pip install -e ".[ui]"
+$env:UI_API_KEY = "<key2>"; streamlit run ui/app.py
 ```
 
 ## Rate limiting
@@ -180,6 +219,7 @@ src/rag_assistant/
 ├── cache/          # Redis / in-memory caching
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting
+ui/                 # Streamlit chat page (own Dockerfile)
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
