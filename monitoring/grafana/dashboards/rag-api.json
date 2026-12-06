@@ -29,13 +29,13 @@
       "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
       "targets": [
         {
-          "expr": "sum(increase(rag_chats_total[$__range]))",
+          "expr": "round(sum(increase(rag_chats_total[$__range])))",
           "instant": true,
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "refId": "A"
         }
       ],
-      "description": "Successful chats in the selected time range.",
+      "description": "Successful chats in the selected time range (rounded: increase() estimates).",
       "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
     },
     {
@@ -63,7 +63,7 @@
       "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
       "targets": [
         {
-          "expr": "sum(increase(rag_chat_failures_total[$__range]))",
+          "expr": "round(sum(increase(rag_chat_failures_total[$__range])))",
           "instant": true,
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "refId": "A"
@@ -168,7 +168,7 @@
           "refId": "A"
         }
       ],
-      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"}
+      "options": {"showTime": true, "wrapLogMessage": false, "prettifyLogMessage": false, "sortOrder": "Descending"}
     }
   ]
 }

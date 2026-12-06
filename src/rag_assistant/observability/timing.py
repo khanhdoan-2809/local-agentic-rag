@@ -5,12 +5,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from .context import add_timing
+from .metrics import record_step
 
 
 @contextmanager
 def timed(step: str) -> Iterator[None]:
     """
-    Measure a block and add it to the current request's timings.
+    Measure a block: add it to the current request's timings (logs)
+    and to the step latency histogram (metrics).
 
         with timed("rerank"):
             reranked = reranker.rerank(query, candidates)
@@ -23,4 +25,6 @@ def timed(step: str) -> Iterator[None]:
     try:
         yield
     finally:
-        add_timing(step, (time.perf_counter() - started) * 1000)
+        elapsed = time.perf_counter() - started
+        add_timing(step, elapsed * 1000)
+        record_step(step, elapsed)
