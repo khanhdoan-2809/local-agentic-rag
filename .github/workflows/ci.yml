@@ -10,50 +10,79 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  UV_VERSION: "0.13.7"
+
 jobs:
   lint:
-    name: Lint (ruff)
+    name: Lint (ruff, compose)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
-          python-version: "3.11"
-      - name: Install ruff
-        run: pip install "ruff>=0.8,<1.0"
-      - name: Ruff
-        run: ruff check --output-format github .
+          version: ${{ env.UV_VERSION }}
+      - name: Ruff (version from uv.lock)
+        run: |
+          RUFF=$(uv export --locked --extra dev --no-hashes --no-annotate | sed -n 's/^ruff==\([^ ;]*\).*/\1/p')
+          uvx "ruff==${RUFF}" check --output-format github .
+      - name: Docker Compose config
+        run: |
+          cp .env.example .env
+          docker compose --profile monitoring --profile ollama config --quiet
 
   test:
     name: Tests (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       ANONYMIZED_TELEMETRY: "False"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
-      - name: Install uv
-        run: pip install "uv==0.13.7"
-      - name: Install CPU-only torch
-        run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Install project and dev tools
-        run: uv pip install --system -e ".[dev]"
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install locked dependencies (CPU torch)
+        run: |
+          uv export --locked --extra dev --no-emit-project --no-hashes --no-annotate \
+            | grep -vE '^(torch|triton|nvidia-|cuda-)' > /tmp/requirements-ci.txt
+          TORCH=$(uv export --locked --no-hashes --no-annotate | sed -n 's/^torch==\([^ ;]*\).*/\1/p')
+          uv pip install --system "torch==${TORCH}" --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --system --no-deps -r /tmp/requirements-ci.txt
+          uv pip install --system --no-deps -e .
       - name: Run tests
         run: pytest --cov=rag_assistant --cov-report=term-missing
 
   docker:
-    name: Docker build
-    needs: [ lint, test ]
+    name: Docker build (${{ matrix.image }})
+    needs: [lint, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+          - image: ui
+            context: ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ matrix.context }}
           push: false
-          tags: local-agentic-rag:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: local-agentic-rag-${{ matrix.image }}:ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
