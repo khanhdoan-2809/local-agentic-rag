@@ -210,7 +210,7 @@ Logs hold IDs, counts, lengths and timings, never question or answer text, keys 
 
 ## CI
 
-GitHub Actions runs on every push to `master` and every pull request.
+GitHub Actions runs on every push to `master` and every pull request. The [release workflow](#releases) runs the same CI before it publishes anything.
 
 ```mermaid
 flowchart TD
@@ -233,6 +233,70 @@ flowchart TD
 - **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
 
 The chat model does not run in CI (no GPU): tests use a fake LLM.
+
+## Releases
+
+Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images and creates a GitHub Release, but only if the code passes CI.
+
+```mermaid
+flowchart TD
+    A["Push tag v0.2.0"] --> C["CI<br/>same lint, tests and Docker build"]
+    A --> V["Version check<br/>tag matches pyproject.toml"]
+    C --> P["Publish images<br/>api and ui to GHCR"]
+    V --> P
+    P --> R["GitHub Release<br/>notes from commits and PRs"]
+```
+
+| Job | What it does |
+|---|---|
+| **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
+| **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
+| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
+| **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
+
+### Make a release
+
+Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`. Bump the version, commit, then push a tag:
+
+```powershell
+uv version 0.3.0
+git add pyproject.toml uv.lock
+git commit -m "chore: release v0.3.0"
+git push
+git tag -a v0.3.0 -m "v0.3.0"
+git push origin v0.3.0
+```
+
+- **`uv version`** updates `pyproject.toml` and `uv.lock` together. If you edit `pyproject.toml` by hand, run `uv lock` too: `uv.lock` also stores the project version, and CI fails with `The lockfile at uv.lock needs to be updated`.
+- **Pre-releases:** a tag with a dash (`v0.3.0-rc.1`) is marked as a pre-release.
+- **No secrets to set up:** the workflow uses the built-in `GITHUB_TOKEN`. Only the jobs that publish get write access.
+- **A release failed?** Nothing is published until CI and the version check pass. Fix the problem, then move the tag:
+
+  ```powershell
+  git push --delete origin v0.3.0
+  git tag -d v0.3.0
+  git tag -a v0.3.0 -m "v0.3.0"
+  git push origin v0.3.0
+  ```
+
+  Only do this for a release that failed. Once images are published, never reuse a version: release `v0.3.1` instead.
+
+### Docker images
+
+Each release pushes two images, each with two tags:
+
+| Image | Tags |
+|---|---|
+| `ghcr.io/khanhdoan-2809/local-agentic-rag-api` | `v0.3.0`, `latest` |
+| `ghcr.io/khanhdoan-2809/local-agentic-rag-ui` | `v0.3.0`, `latest` |
+
+```powershell
+docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
+```
+
+- **Use the version tag to deploy, not `latest`.** A version tag always points to the same image, so you know what is running, and a rollback just means using the previous tag. `latest` moves with every release.
+- **Visibility:** a new GHCR package can start out private. If `docker pull` says `denied`, open the package on GitHub (profile → **Packages**) → **Package settings** and change its visibility. This is needed once per image.
+- The images do not include the Hugging Face models: they download on first start into the `hf-cache` volume.
 
 ## Project structure
 
@@ -267,3 +331,4 @@ docs/images/        # Screenshots for this README
 - `local-rag eval` measures retrieval (Hit@K, MRR), not answer correctness.
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).
+- A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).
