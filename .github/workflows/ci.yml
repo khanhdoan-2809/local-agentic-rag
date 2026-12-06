@@ -19,7 +19,7 @@ env:
 
 jobs:
   lint:
-    name: Lint (ruff, compose)
+    name: Lint (ruff, compose, trivy)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -35,6 +35,15 @@ jobs:
         run: |
           cp .env.example .env
           docker compose --profile monitoring --profile ollama config --quiet
+      - name: Trivy repo scan
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
 
   test:
     name: Tests (pytest)
@@ -83,6 +92,16 @@ jobs:
         with:
           context: ${{ matrix.context }}
           push: false
+          load: true # keep the image locally so Trivy can scan it
           tags: local-agentic-rag-${{ matrix.image }}:ci
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: local-agentic-rag-${{ matrix.image }}:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          timeout: 15m
