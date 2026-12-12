@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from .agent import AgenticRAG, OllamaChatClient
 from .cache import (
@@ -14,6 +15,8 @@ from .cache import (
 )
 from .config import Settings
 from .ingestion import DocumentLoader, IngestionPipeline
+from .models import RetrievedChunk
+from .observability import log_fields
 from .retrieval import ChromaStore, CrossEncoderReranker, HybridRetriever, LocalEmbedder
 from .security import RateLimiter, parse_api_keys
 
@@ -131,4 +134,60 @@ class Application:
             retriever=self.retriever,
             llm=OllamaChatClient(self.settings),
             answer_cache=self.answer_cache,
+        )
+
+        # off | pending | running | done | failed. /ready waits while pending or running.
+        self.warmup_status = (
+            "pending" if self.settings.warmup_on_startup else "off"
+        )
+
+    def warm_up(self) -> None:
+        """
+        Load every model now, so the first user request does not pay for it.
+
+        A failed step is logged and skipped: the API still starts, and
+        /ready reports what is wrong (for example, Ollama not running).
+        """
+
+        self.warmup_status = "running"
+
+        warm_up_chunk = RetrievedChunk(
+            chunk_id="warm-up", text="warm-up", source="warm-up", page=0, score=0.0
+        )
+
+        steps = {
+            # Load the chat model and cache the system prompt in Ollama.
+            "llm": self.agent.warm_up,
+            # The inner embedder, not the cached one: a cache hit would skip loading the model.
+            "embedder": lambda: self.embedder.embedder.embed(["warm-up"]),
+            "reranker": lambda: self.reranker.rerank("warm-up", [warm_up_chunk]),
+        }
+
+        timings_ms: dict[str, float] = {}
+        failed: list[str] = []
+
+        for name, step in steps.items():
+            started = time.perf_counter()
+
+            try:
+                step()
+            except Exception:
+                failed.append(name)
+                logger.warning(
+                    "Warm-up step failed",
+                    exc_info=True,
+                    extra=log_fields(step=name),
+                )
+
+            timings_ms[name] = round((time.perf_counter() - started) * 1000, 1)
+
+        self.warmup_status = "failed" if failed else "done"
+
+        logger.info(
+            "Warm-up finished",
+            extra=log_fields(
+                status=self.warmup_status,
+                failed_steps=failed,
+                timings_ms=timings_ms,
+            ),
         )

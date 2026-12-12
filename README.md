@@ -84,12 +84,14 @@ Open `http://127.0.0.1:8000/docs`.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store and Ollama model |
+| `GET /ready` | No | Checks vector store, Ollama model and model warm-up |
 | `GET /metrics` | No | Prometheus metrics (counts and timings only) |
 | `POST /api/ingest` | Yes | Index files in `data/documents` |
 | `POST /api/chat` | Yes | Ask a question |
 
 Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
+
+When it starts, the API loads the chat, embedding and reranker models in the background (`WARMUP_ON_STARTUP`), and `/ready` returns 503 until they are loaded. Every LLM call asks Ollama to keep the model in memory (`LLM_KEEP_ALIVE`, default `-1` = forever). Without it, Ollama unloads the model after 5 idle minutes and the next question waits about 15 s to load it again.
 
 ## Run with Docker
 

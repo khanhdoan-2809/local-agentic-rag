@@ -274,6 +274,28 @@ class AgenticRAG:
         # None = answer caching is off.
         self.answer_cache = answer_cache
 
+    def warm_up(self) -> None:
+        """
+        One throwaway LLM call with the real system prompt and tool.
+
+        Ollama loads the model and caches this prompt prefix, so the first
+        user question skips both. Uses no session memory and no answer cache.
+        """
+
+        self.llm.complete(
+            [
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                },
+                {
+                    "role": "user",
+                    "content": "hi"
+                },
+            ],
+            tools=[SEARCH_TOOL]
+        )
+
     def _answer_cache_key(
         self,
         question: str
