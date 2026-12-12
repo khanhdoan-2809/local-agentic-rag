@@ -116,6 +116,12 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{
 
 On the first start, the API downloads about 3 GB of models into the `hf-cache` volume while it warms up. This can take a long time (about 25 minutes in one test); later starts take about 35–40 s. Follow it with `docker compose logs -f api` and wait for `Warm-up finished`.
 
+The `local-rag` command is not installed in the API image. To run the CLI inside the container, use `python -m rag_assistant.cli`:
+
+```powershell
+docker compose exec api python -m rag_assistant.cli eval
+```
+
 ## Response time
 
 The models run on the CPU, and loading them is the slowest step. The API loads them ahead of time, so a question never has to wait for that:
@@ -380,7 +386,8 @@ The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/
 
 - **Locked versions:** CI and the API image install from `uv.lock`, so they use the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI and the image install the same torch version, CPU-only.
 - **Trivy** looks for known vulnerabilities (CVEs) in dependencies and images, committed secrets, and risky Dockerfile settings. It only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. It does not fail CI yet (`exit-code: "0"`). To make findings fail CI, change it to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
-- **Fast reruns:** uv downloads and Docker layers are cached between runs. The [Dockerfile](Dockerfile) installs dependencies before copying `README.md` and the code, so their layers are rebuilt only when the locked versions change.
+- **Fast reruns:** uv downloads and Docker layers are cached between runs. In the [Dockerfile](Dockerfile), torch and the other dependencies are rebuilt only when their locked versions change. The code is the last layer, copied with `COPY --link` and found through `PYTHONPATH` (no `pip install -e .`). Docker can then build it without downloading the 1.5 GB of dependency layers from the cache, so a code change rebuilds in seconds.
+- **Smaller API image:** uv is mounted only while installing, so it isn't shipped (42 MB), and torch's C++ test programs (`torch/test`, 109 MB) are removed. The compressed image went from 477 MB to 418 MB.
 - **Skipped Docker builds:** [`docker-changed.sh`](.github/scripts/docker-changed.sh) compares the push or pull request with its base commit. The images are built only if one of these changed: `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, `src/`, `ui/`, `ci.yml` or the script itself. A push that changes only docs, `README.md`, tests or monitoring files skips the build, and the job log shows a notice saying so. When there is no base commit to compare with (a manual run, a new tag, a force push), the images are always built. If you add a folder that the Dockerfile copies, add it to the script too.
 - **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
 

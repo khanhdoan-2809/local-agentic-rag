@@ -21,26 +21,33 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/models/hf
 
-# uv binary, pinned to the same version used locally
-COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
-
 WORKDIR /app
 
+# uv (pinned to the version used locally) is mounted only while installing,
+# so it is not shipped in the image (42 MB).
+
 # Layer 1: CPU-only torch at the uv.lock version (avoids ~3 GB of CUDA wheels).
-# Rebuilt only when the torch version changes.
+# Rebuilt only when the torch version changes. torch/test is 109 MB of C++
+# test programs that torch never loads, so it is removed in the same step.
 COPY --from=lock /lock/torch-version /tmp/torch-version
-RUN uv pip install --system --no-cache "torch==$(cat /tmp/torch-version)" \
-    --index-url https://download.pytorch.org/whl/cpu
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
+    uv pip install --system --no-cache "torch==$(cat /tmp/torch-version)" \
+      --index-url https://download.pytorch.org/whl/cpu \
+ && rm -rf /usr/local/lib/python3.*/site-packages/torch/test
 
 # Layer 2: every other dependency at the uv.lock version, the same versions CI
 # tests. Rebuilt only when that list changes.
 COPY --from=lock /lock/requirements.txt /tmp/requirements.txt
-RUN uv pip install --system --no-cache --no-deps -r /tmp/requirements.txt
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
+    uv pip install --system --no-cache --no-deps -r /tmp/requirements.txt
 
-# Layer 3: your code (changes often, so it goes last)
-COPY pyproject.toml README.md ./
-COPY src ./src
-RUN uv pip install --system --no-cache --no-deps -e .
+# Layer 3: your code (changes often, so it goes last). Python finds it through
+# PYTHONPATH instead of `pip install -e .`. With --link and no RUN after it,
+# Docker builds this layer without unpacking the 1.5 GB of layers above, so a
+# code change rebuilds in seconds (in CI they are not even downloaded).
+# The CLI runs as `python -m rag_assistant.cli` inside the container.
+ENV PYTHONPATH=/app/src
+COPY --link src ./src
 
 EXPOSE 8000
 CMD ["uvicorn", "rag_assistant.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
