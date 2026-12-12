@@ -85,6 +85,12 @@ class HybridRetriever:
 
         self.refresh()
 
+    @property
+    def chunk_count(self) -> int:
+        """Number of indexed chunks. 0 means no documents were ingested yet."""
+
+        return len(self._records)
+
     def refresh(self) -> None:
 
         self._records = self.store.get_all()

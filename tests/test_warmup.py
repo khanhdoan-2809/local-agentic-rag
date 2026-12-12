@@ -15,6 +15,7 @@ from rag_assistant import api
 from rag_assistant.agent import AgenticRAG, OllamaChatClient
 from rag_assistant.application import Application
 from rag_assistant.config import _bool_from_env, _keep_alive_from_env
+from rag_assistant.models import RetrievedChunk
 
 # ---------- Settings ----------
 
@@ -83,7 +84,10 @@ def test_empty_keep_alive_leaves_the_ollama_default(tmp_path):
 
 def test_agent_warm_up_uses_the_same_prompt_prefix_as_a_real_question(tmp_path):
     llm = ScriptedLLM([answer("Xin chào!"), answer("Xin chào!")])
-    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([]), llm=llm)
+    chunk = RetrievedChunk(
+        chunk_id="0123456789abcdef01234567", text="Hello.", source="a.md", page=0, score=1.0
+    )
+    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([chunk]), llm=llm)
 
     agent.warm_up()
     agent.run("How are you today?")  # not small talk, so it reaches the LLM

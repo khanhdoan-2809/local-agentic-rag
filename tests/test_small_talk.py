@@ -18,6 +18,16 @@ from rag_assistant.agent.small_talk import (
     normalize,
     small_talk_reply,
 )
+from rag_assistant.models import RetrievedChunk
+
+# The agent searches before every LLM call, so the fake index needs a chunk.
+CHUNK = RetrievedChunk(
+    chunk_id="0123456789abcdef01234567",
+    text="Pets are not covered by this policy.",
+    source="policy.md",
+    page=0,
+    score=1.0,
+)
 
 
 @pytest.mark.parametrize(
@@ -82,7 +92,7 @@ def test_system_prompt_gives_the_assistant_its_name():
 
 def test_small_talk_turn_is_kept_in_the_conversation(tmp_path):
     llm = ScriptedLLM([answer("Không tìm thấy thông tin này trong tài liệu.")])
-    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([]), llm=llm)
+    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([CHUNK]), llm=llm)
 
     first = agent.run("xin chào")
     agent.run("What is the pet policy?", session_id=first.session_id)

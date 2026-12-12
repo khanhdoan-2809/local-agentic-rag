@@ -32,15 +32,19 @@ flowchart TD
 flowchart TD
     A["Question"] --> S{"Small talk?<br/>exact match only"}
     S -->|yes| R["Fixed reply<br/>no LLM, a few ms"]
-    S -->|no| B["Agent<br/>Qwen 2.5"]
-    B -->|needs documents| C["Hybrid search<br/>Dense + BM25 → RRF"]
-    C --> D["Rerank<br/>Cross-encoder"]
-    D --> B
-    B --> E["Answer + cited sources"]
+    S -->|no| C["Search with the question<br/>Dense + BM25 → RRF → rerank"]
+    C --> B["Agent<br/>Qwen 2.5"]
+    B -->|needs more| C2["Search again<br/>with its own query"]
+    C2 --> B
+    B --> V{"Cites a passage<br/>it was given?"}
+    V -->|yes| E["Answer + cited sources"]
+    V -->|no| F["Fixed reply<br/>not the model's text"]
 ```
 
 - Small talk ("hi", "tên bạn là gì", "cảm ơn") gets a fixed reply without the LLM. Only an exact whole-message match counts, so "chào bạn, lãi suất vay là bao nhiêu?" still goes to the agent.
-- The agent decides if it needs to search, and can search up to 3 times.
+- Every other question is searched first, by the code, with the question itself. The model never decides whether to look at the documents; it can only search again with its own query (up to 3 searches in total, `MAX_AGENT_TOOL_CALLS`).
+- An answer is shown only if it cites a passage that was actually retrieved. Otherwise the user gets a fixed message, such as "Không tìm thấy thông tin này trong tài liệu.", and the model's own words are dropped, so it can't add a guess from general knowledge. Fixed messages are not kept in the chat history, because a small model that sees an earlier "not found" tends to repeat it.
+- With no documents ingested, the reply says so and asks you to click **Nạp tài liệu**, without calling the LLM.
 - Hybrid search finds passages by meaning (dense) and by exact words (BM25).
 - The reranker puts the best passages first.
 - Embeddings and answers are cached, so repeated work is fast.
@@ -127,10 +131,12 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU):
 | Request | Before | Now |
 |---|---|---|
 | "hi" after 5+ idle minutes | 18 s (the model reloads) | a few ms (small talk) |
-| A question the LLM answers without searching | 18 s after idle time, about 2 s otherwise | about 1.5–2 s |
 | First document question after a restart | 30–70 s extra to load the embedding and reranker models | no extra wait |
+| A document question | 79 s (one LLM call to decide to search, one to answer) | 37–74 s (searched first in code, so one LLM call) |
 
-A document question still takes more than a minute on the CPU (79 s in one test). Almost all of that (77 s) is the LLM, which reads the retrieved passages and writes the answer at about 10 tokens per second.
+Almost all of a document question's time is the LLM, which reads the retrieved passages (6 by default, `FINAL_TOP_K`) and writes the answer at about 10 tokens per second. Every question that isn't small talk is searched, so a chat question such as "Bạn khỏe không?" also takes this long.
+
+Long chats get slower, because earlier answers are sent to the LLM too. In one test, the 5th question in the same chat hit `LLM_TIMEOUT_SECONDS` (120 s) and the API returned 504; the same question in a new chat took 53 s.
 
 - **Memory:** a loaded `qwen2.5:7b` uses about 5 GB of RAM. To free it when idle, set `LLM_KEEP_ALIVE=30m` (unload after 30 idle minutes).
 - **Logs:** `Chat completed` has `small_talk: true` for fixed replies, and `timings_ms.llm` shows how long the LLM took. `Warm-up finished` shows how long each model took to load.
