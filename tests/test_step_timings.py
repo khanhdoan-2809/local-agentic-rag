@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 
 from fakes import ScriptedLLM, cite_first_evidence
@@ -20,14 +21,22 @@ def test_steps_are_listed_in_request_order():
     assert STEPS == ("embed", "dense", "bm25", "rerank", "context", "llm")
 
 
-def test_chat_response_has_time_per_step_in_order(monkeypatch, indexed_app):
+def test_chat_log_has_time_per_step_in_order(monkeypatch, caplog, indexed_app):
     indexed_app.agent.llm = ScriptedLLM([cite_first_evidence("80% [[{chunk_id}]]")])
     monkeypatch.setattr(api, "get_application", lambda: indexed_app)
 
-    body = TestClient(api.app).post("/api/chat", json={"message": LTV}).json()
+    with caplog.at_level(logging.INFO, logger="rag_assistant.api"):
+        body = TestClient(api.app).post("/api/chat", json={"message": LTV}).json()
 
-    assert list(body["timings_ms"]) == RETRIEVAL_AND_CONTEXT
-    assert all(ms >= 0 for ms in body["timings_ms"].values())
+    [timings] = [
+        record.fields["timings_ms"]
+        for record in caplog.records
+        if record.getMessage() == "Chat completed"
+    ]
+    assert list(timings) == RETRIEVAL_AND_CONTEXT
+    assert all(ms >= 0 for ms in timings.values())
+    # Timings are for logs, metrics and the CLI; chat users don't see them.
+    assert "timings_ms" not in body
 
 
 def _context_count(metrics_text: str) -> float:

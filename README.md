@@ -160,13 +160,11 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU), each question in a new chat, ans
 - **Reranking is next, at about 1.4 s.** The cross-encoder scores up to 30 found chunks (`RERANK_CANDIDATES`). A lower number is faster, but the right chunk may then be dropped before it is scored.
 - **Search and context take milliseconds.** Embedding is about 0.2 s, or about 0.1 ms when the question's vector is already in the [embedding cache](#caching).
 
-Where to see the times:
+Where to see the times (for developers; the chat UI and the `/api/chat` response don't show them):
 
-- **Chat UI:** open **Thời gian từng bước** under an answer. It lists each step, its share of the total, and "Khác" for the rest (network, cache lookups, citation checks).
-- **API:** the `/api/chat` response has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
+- **Logs:** the `Chat completed` line has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
 - **CLI:** `local-rag ask "..."` prints a `Timings:` list and the total. The first question after the CLI starts also includes loading the models.
-- **Logs:** the `Chat completed` line has the same `timings_ms`.
-- **Grafana:** the p95 latency per step panel (see [Monitoring](#monitoring)).
+- **Grafana:** **Average time per step** lists the steps slowest first, over the selected time range. **p95 step latency** shows them over time (see [Monitoring](#monitoring)). Startup warm-up adds one `llm` call, and a question asked while the models are still loading makes `embed` and `rerank` look slow.
 
 ### Long chats
 
@@ -349,7 +347,9 @@ docker compose --profile monitoring up -d --build
 | Loki | via Grafana | Stores the API's JSON logs |
 | Alloy | http://localhost:12345 | Ships container logs to Loki |
 
-The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), and the API logs.
+The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), and the API logs.
+
+Grafana loads the dashboard from `monitoring/grafana/dashboards/` when it starts. After editing that file, run `docker compose restart grafana` to see the change.
 
 Every log line is one JSON object with a `request_id`. Type a request ID in the `request_id` box to see only that request's lines:
 

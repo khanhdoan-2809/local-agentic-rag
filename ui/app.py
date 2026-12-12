@@ -37,25 +37,6 @@ ACTIVITY_LABELS = {
 }
 
 
-# The steps of one RAG request, in order, as named in the API's timings_ms.
-STEP_LABELS = {
-    "embed": "1. Tạo vector cho câu hỏi",
-    "dense": "2a. Tìm theo ngữ nghĩa (ChromaDB)",
-    "bm25": "2b. Tìm theo từ khóa (BM25)",
-    "rerank": "3. Xếp hạng lại (reranker)",
-    "context": "4. Tạo ngữ cảnh cho LLM",
-    "llm": "5. LLM viết câu trả lời",
-}
-
-
-def format_ms(ms: float) -> str:
-    if ms < 0.1:
-        return "< 0.1 ms"
-    if ms < 1000:
-        return f"{ms:.1f} ms"
-    return f"{ms / 1000:.1f} giây"
-
-
 def call_api(method: str, path: str, json: dict | None = None) -> dict:
     """
     Call the API and return a small result dict for the page:
@@ -187,35 +168,6 @@ def show_answer(message: dict) -> None:
                 else ""
             )
             st.markdown(f"- {label}{query}{count}")
-
-    show_timings(data.get("timings_ms") or {}, message["seconds"] * 1000)
-
-
-def show_timings(timings: dict[str, float], total_ms: float) -> None:
-    """Time per RAG step, so you can see which step is slow."""
-
-    with st.expander("Thời gian từng bước"):
-        if not timings:
-            st.markdown("Không chạy bước nào (trả lời từ bộ nhớ đệm hoặc câu chào).")
-            return
-
-        rows = [
-            (label, timings[step])
-            for step, label in STEP_LABELS.items()
-            if step in timings
-        ]
-        # Network, cache lookups, citation checks...: total minus the measured steps.
-        other_ms = total_ms - sum(timings.values())
-        if other_ms > 0:
-            rows.append(("Khác (mạng, kiểm tra trích dẫn, ...)", other_ms))
-
-        lines = ["| Bước | Thời gian | % tổng |", "|---|---:|---:|"]
-        for label, ms in rows:
-            share = ms / total_ms * 100 if total_ms else 0
-            lines.append(f"| {label} | {format_ms(ms)} | {share:.1f}% |")
-        lines.append(f"| **Tổng** | **{format_ms(total_ms)}** | 100% |")
-
-        st.markdown("\n".join(lines))
 
 
 def sidebar() -> None:

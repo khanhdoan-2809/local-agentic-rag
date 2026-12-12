@@ -476,10 +476,6 @@ def chat(
             }
             for item in result.sources
         ],
-
-        # Milliseconds per step (embed, dense, bm25, rerank, context, llm),
-        # so a client can see where the time went. Repeated steps add up.
-        "timings_ms": get_timings(),
     }
 
 
