@@ -47,7 +47,7 @@ flowchart TD
 - With no documents ingested, the reply says so and asks you to click **Nạp tài liệu**, without calling the LLM.
 - Hybrid search finds passages by meaning (dense) and by exact words (BM25).
 - The reranker puts the best passages first.
-- Embeddings and answers are cached, so repeated work is fast (see [Chat UI](#chat-ui) for when a repeated question is a cache hit).
+- Embeddings and answers are cached, so repeated work is fast (see [Caching](#caching)).
 
 ## Quick start
 
@@ -78,7 +78,7 @@ local-rag eval                                     # check retrieval quality
 pytest                                             # run tests
 ```
 
-Redis is optional. Without `REDIS_URL`, caches live in memory.
+Redis is optional. Without `REDIS_URL`, caches live in memory (see [Caching](#caching)).
 
 ## Run the API
 
@@ -143,6 +143,71 @@ Long chats get slower, because earlier answers are sent to the LLM too. In one t
 - **Assistant name:** the assistant calls itself "Trợ lý tài liệu" ("Document Assistant"). To rename it, change `ASSISTANT_NAME_VI` and `ASSISTANT_NAME_EN` in `small_talk.py`; the system prompt uses them too.
 - **Windows without Docker:** use `http://127.0.0.1:11434/v1` for `OLLAMA_BASE_URL`. `localhost` can add up to about 2 s per new connection on Windows.
 
+## Caching
+
+A cache keeps the result of work the app has already done, so the same work is not done twice. Caching makes **repeated** work fast. It does not make a new question faster: that time is the LLM (see [Response time](#response-time)).
+
+| Cache | Stores | Used for | Saves |
+|---|---|---|---|
+| **Answer cache** | question → answer and its sources | Asking the same question again | The whole request, with no search and no LLM: 37–110 s becomes a few ms |
+| **Embedding cache** | text → vector | The vector of each question, and the chunk vectors when a file is ingested | About 0.2–0.4 s per repeated question. When you edit a file, chunks whose text did not change are not embedded again |
+| **Ollama prompt cache** (inside Ollama, not this app) | The system prompt and tool definitions, already read by the model | Every LLM call starts with the same text, so Ollama reads only the new part | About 5 s per LLM call on a laptop CPU. The startup warm-up fills it |
+
+### When a repeated question is a cache hit
+
+It must be the same question: case and extra spaces don't matter, but other words do. "Khoản vay nhỏ tối đa bao nhiêu?" is a different question from "Khoản cho vay có mức giá trị nhỏ là bao nhiêu tiền?", so it is a miss.
+
+| Asked again in | Cache hit? |
+|---|---|
+| The same chat | Always |
+| Another chat | Only if it was first asked before any other document question in its chat. Small talk such as "hi" does not count. |
+
+Why the second rule: an answer given later in a chat may depend on the earlier turns. "Còn quỹ tín dụng nhân dân thì sao?" means something different in every chat, so that answer is kept for its own chat only.
+
+Never cached: "Không tìm thấy thông tin này trong tài liệu." and the other fixed replies (the next try may work), and small talk (already instant).
+
+### When saved answers stop being used
+
+Everything that can change an answer is part of the cache key, so the cache never returns an out-of-date answer:
+
+| What happens | Result |
+|---|---|
+| Ingest adds, edits or removes a document | Every saved answer misses: the key includes a fingerprint of the indexed chunks |
+| `OLLAMA_MODEL` or the system prompt changes | Every saved answer misses |
+| 7 days pass | The answer expires (`ANSWER_CACHE_TTL_SECONDS`) |
+| Redis reaches 256 MB (in Docker) | Redis removes the least recently used entries |
+
+### Where the caches live
+
+- **With `REDIS_URL`** (Docker sets it): in Redis. All API workers share it, and it survives API restarts. If Redis is down, every lookup is a miss: the app gets slower, never broken.
+- **Without `REDIS_URL`:** in the API's memory, and lost on restart. The size settings cap the number of entries; the least recently used are removed first.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `REDIS_URL` | empty | Empty = caches in memory |
+| `ANSWER_CACHE_SIZE` | `256` | `0` turns the answer cache off. Otherwise, the most answers kept in memory (Redis ignores it) |
+| `ANSWER_CACHE_TTL_SECONDS` | `604800` (7 days) | How long an answer is kept |
+| `EMBEDDING_CACHE_SIZE` | `2048` | The most vectors kept in memory (Redis ignores it) |
+| `EMBEDDING_CACHE_TTL_SECONDS` | `604800` (7 days) | How long a vector is kept |
+
+An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_SECONDS=3600` (1 hour).
+
+### How to see it
+
+- **Chat UI:** the status line says **Từ bộ nhớ đệm** instead of **Câu trả lời mới**, and **Activities** shows "Lấy câu trả lời từ bộ nhớ đệm".
+- **Logs:** `Chat completed` has `cache_status`:
+
+  | Value | Meaning |
+  |---|---|
+  | `hit` | Answered from the cache shared by all chats |
+  | `chat_hit` | Answered from this chat's cache (the same question earlier in this chat) |
+  | `miss` | Not in either cache, so the agent searched and answered |
+  | `chat_miss` | The chat already had a document question, so only this chat's cache was checked |
+  | `off` | `ANSWER_CACHE_SIZE=0` |
+  | `not_checked` | Small talk, or no documents are indexed |
+
+- **Grafana:** the **answer cache hit ratio** panel (see [Monitoring](#monitoring)).
+
 ## Chat UI
 
 Open `http://localhost:8501` to chat with your documents in the browser.
@@ -151,7 +216,7 @@ Open `http://localhost:8501` to chat with your documents in the browser.
 
 Each answer shows:
 - the answer, with citations numbered `[1]`, `[2]`... that match the **Sources** list;
-- a status line: **Fresh answer** or **Cache hit**, time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
+- a status line: **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache), time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
 - **Activities**: what the agent did (searches and their queries, or a direct reply to small talk).
 
 The sidebar shows whether the API is up and how many chunks are indexed, and has **Ingest documents** and **New conversation** buttons.
@@ -171,11 +236,7 @@ UI_API_KEY=<key2>
 
 Because it is its own client, the UI has its own rate limit and shows up as `client=ui` in the logs. All browser users share that one client.
 
-- Asking the same question again (same wording; case and spaces don't matter) returns the saved answer in milliseconds, with its sources:
-  - **in the same chat**, always;
-  - **in another chat**, if it was first asked before any other document question in its chat (small talk like "hi" doesn't count). An answer given later in a chat may depend on the earlier turns ("còn quỹ tín dụng thì sao?"), so it is kept for that chat only.
-- Saved answers last 7 days (`ANSWER_CACHE_TTL_SECONDS`). Re-ingesting documents, or changing the model or the system prompt, starts fresh, because those are part of the cache key. "Not found" and other fixed replies are never saved.
-- The `Chat completed` log has `cache_status`: `hit` (shared), `chat_hit` (same chat), `miss`, `chat_miss` (only this chat's cache was checked), `off` or `not_checked` (small talk, empty index).
+- Asking the same question again returns the saved answer in milliseconds, with its sources. See [Caching](#caching) for when that happens.
 - Errors are shown as plain messages: a wrong key (401), too many requests with the wait time (429), or a timeout (504).
 
 To run the UI without Docker, against the API on your machine:
