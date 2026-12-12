@@ -8,6 +8,7 @@ from typing import Any
 from ..cache import Cache, make_key
 from ..config import Settings
 from ..models import Activity, AgentResult, RetrievedChunk
+from ..observability import timed
 from ..retrieval import HybridRetriever
 from .llm import OllamaChatClient, SessionMemory
 from .small_talk import ASSISTANT_NAME_EN, ASSISTANT_NAME_VI, REPLIES, small_talk_reply
@@ -584,41 +585,44 @@ class AgenticRAG:
         # The first search counts toward MAX_AGENT_TOOL_CALLS.
         tool_calls_used = 1
 
-        # Shown to the LLM as if it had called the tool itself:
+        # Context construction: the prompt the LLM reads.
+        # The search result is shown as if the LLM had called the tool itself:
         # the format it was trained on.
-        messages: list[dict] = [
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT
-            },
-            *history,
-            {
-                "role": "user",
-                "content": question
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": FIRST_SEARCH_CALL_ID,
-                        "type": "function",
-                        "function": {
-                            "name": "search_documents",
-                            "arguments": json.dumps(
-                                {"query": question},
-                                ensure_ascii=False
-                            ),
-                        },
-                    }
-                ],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": FIRST_SEARCH_CALL_ID,
-                "content": _format_tool_results(first_results),
-            },
-        ]
+        with timed("context"):
+
+            messages: list[dict] = [
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                },
+                *history,
+                {
+                    "role": "user",
+                    "content": question
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": FIRST_SEARCH_CALL_ID,
+                            "type": "function",
+                            "function": {
+                                "name": "search_documents",
+                                "arguments": json.dumps(
+                                    {"query": question},
+                                    ensure_ascii=False
+                                ),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": FIRST_SEARCH_CALL_ID,
+                    "content": _format_tool_results(first_results),
+                },
+            ]
 
         final_text = ""
 
@@ -725,9 +729,11 @@ class AgenticRAG:
                                     activities
                                 )
 
-                                tool_result = _format_tool_results(
-                                    results
-                                )
+                                with timed("context"):
+
+                                    tool_result = _format_tool_results(
+                                        results
+                                    )
 
                         except (
                             ValueError,

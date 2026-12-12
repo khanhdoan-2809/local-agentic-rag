@@ -3,10 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import time
 from pathlib import Path
 
 from .application import Application
 from .evaluation import evaluate_retrieval
+from .observability import clean_request_id, end_request, get_timings, start_request
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -112,10 +114,24 @@ def main() -> None:
 
     elif args.command == "ask":
 
-        result = app.agent.run(
-            args.question,
-            args.session_id
-        )
+        # Collect per-step timings, as the API does for every request.
+        tokens = start_request(clean_request_id(None))
+        started = time.perf_counter()
+
+        try:
+
+            result = app.agent.run(
+                args.question,
+                args.session_id
+            )
+
+            timings = get_timings()
+
+        finally:
+
+            end_request(tokens)
+
+        total_ms = (time.perf_counter() - started) * 1000
 
         print(result.answer)
 
@@ -141,6 +157,16 @@ def main() -> None:
                     f"{activity.query or activity.detail} "
                     f"({activity.result_count} results)"
                 )
+
+        # In the order the steps ran. The first question after the CLI starts
+        # also pays for loading the models (shown under embed and rerank).
+        print("\nTimings:")
+
+        for step, elapsed_ms in timings.items():
+
+            print(f"- {step}: {elapsed_ms:.1f} ms")
+
+        print(f"- total: {total_ms:.1f} ms")
 
     elif args.command == "eval":
 

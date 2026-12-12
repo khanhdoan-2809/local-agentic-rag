@@ -136,10 +136,46 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU):
 
 Almost all of a document question's time is the LLM, which reads the retrieved passages (6 by default, `FINAL_TOP_K`) and writes the answer at about 10 tokens per second. Every question that isn't small talk is searched, so a chat question such as "Bạn khỏe không?" also takes this long.
 
+### Time per step
+
+Every chat measures each step of the request:
+
+| Step | Name in `timings_ms` | What it does |
+|---|---|---|
+| 1. Query embedding | `embed` | Turns the question into a vector (`bge-m3`) |
+| 2. Search | `dense` + `bm25` | Finds chunks by meaning in ChromaDB, and by keywords with BM25 |
+| 3. Reranking | `rerank` | The cross-encoder scores each found chunk against the question and keeps the best |
+| 4. Context construction | `context` | Builds the LLM prompt: system prompt, chat history, question and the found passages |
+| 5. LLM inference | `llm` | The LLM writes the answer. If it searches again, steps 1–4 run again and the times add up |
+
+Measured on a laptop CPU (AMD Ryzen 7, no GPU), each question in a new chat, answer cache off:
+
+| Question | embed | dense | bm25 | rerank | context | llm | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Khoản cho vay có mức giá trị nhỏ là bao nhiêu tiền? | 426 ms | 5 ms | 4 ms | 1.4 s | < 1 ms | 54.3 s | 56.2 s |
+| Ngân hàng có được cho vay để mua vàng miếng không? | 169 ms | 4 ms | 3 ms | 1.3 s | < 1 ms | 7.1 s | 8.6 s |
+| Cá nhân bao nhiêu tuổi thì được vay vốn ngân hàng? | 167 ms | 4 ms | 3 ms | 1.5 s | < 1 ms | 49.5 s | 51.1 s |
+
+- **The LLM is 83–97% of the time.** It writes about 10 tokens per second, so a long answer is slow and a short one is fast: the gold-bar answer is one sentence.
+- **Reranking is next, at about 1.4 s.** The cross-encoder scores up to 30 found chunks (`RERANK_CANDIDATES`). A lower number is faster, but the right chunk may then be dropped before it is scored.
+- **Search and context take milliseconds.** Embedding is about 0.2 s, or about 0.1 ms when the question's vector is already in the [embedding cache](#caching).
+
+Where to see the times:
+
+- **Chat UI:** open **Thời gian từng bước** under an answer. It lists each step, its share of the total, and "Khác" for the rest (network, cache lookups, citation checks).
+- **API:** the `/api/chat` response has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
+- **CLI:** `local-rag ask "..."` prints a `Timings:` list and the total. The first question after the CLI starts also includes loading the models.
+- **Logs:** the `Chat completed` line has the same `timings_ms`.
+- **Grafana:** the p95 latency per step panel (see [Monitoring](#monitoring)).
+
+### Long chats
+
 Long chats get slower, because earlier answers are sent to the LLM too. In one test, the 5th question in the same chat hit `LLM_TIMEOUT_SECONDS` (120 s) and the API returned 504; the same question in a new chat took 53 s.
 
+### Other notes
+
 - **Memory:** a loaded `qwen2.5:7b` uses about 5 GB of RAM. To free it when idle, set `LLM_KEEP_ALIVE=30m` (unload after 30 idle minutes).
-- **Logs:** `Chat completed` has `small_talk: true` for fixed replies, and `timings_ms.llm` shows how long the LLM took. `Warm-up finished` shows how long each model took to load.
+- **Logs:** `Chat completed` has `small_talk: true` for fixed replies, and `timings_ms` shows how long each step took (see [Time per step](#time-per-step)). `Warm-up finished` shows how long each model took to load.
 - **Assistant name:** the assistant calls itself "Trợ lý tài liệu" ("Document Assistant"). To rename it, change `ASSISTANT_NAME_VI` and `ASSISTANT_NAME_EN` in `small_talk.py`; the system prompt uses them too.
 - **Windows without Docker:** use `http://127.0.0.1:11434/v1` for `OLLAMA_BASE_URL`. `localhost` can add up to about 2 s per new connection on Windows.
 
@@ -313,7 +349,7 @@ docker compose --profile monitoring up -d --build
 | Loki | via Grafana | Stores the API's JSON logs |
 | Alloy | http://localhost:12345 | Ships container logs to Loki |
 
-The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`llm`, `embed`, `dense`, `bm25`, `rerank`), and the API logs.
+The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), and the API logs.
 
 Every log line is one JSON object with a `request_id`. Type a request ID in the `request_id` box to see only that request's lines:
 
