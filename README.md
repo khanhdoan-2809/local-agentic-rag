@@ -385,7 +385,7 @@ The chat model does not run in CI (no GPU): tests use a fake LLM.
 
 ## Releases
 
-Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images and creates a GitHub Release, but only if the code passes CI.
+Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if the code passes CI.
 
 ```mermaid
 flowchart TD
@@ -393,7 +393,9 @@ flowchart TD
     A --> V["Version check<br/>tag matches pyproject.toml"]
     C --> P["Publish images<br/>api and ui to GHCR"]
     V --> P
-    P --> R["GitHub Release<br/>notes from commits and PRs"]
+    C --> R["GitHub Release<br/>notes from commits and PRs"]
+    V --> R
+    P --> D["Deploy<br/>EC2 pulls the new tag"]
 ```
 
 | Job | What it does |
@@ -402,6 +404,7 @@ flowchart TD
 | **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
 | **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
+| **Deploy** | Logs in to AWS with OIDC and tells the EC2 server to run the new images (see [Deploy to AWS](#deploy-to-aws)) |
 
 ### Make a release
 
@@ -418,7 +421,7 @@ git push origin v0.3.0
 
 - **`uv version`** updates `pyproject.toml` and `uv.lock` together. If you edit `pyproject.toml` by hand, run `uv lock` too: `uv.lock` also stores the project version, and CI fails with `The lockfile at uv.lock needs to be updated`.
 - **Pre-releases:** a tag with a dash (`v0.3.0-rc.1`) is marked as a pre-release.
-- **No secrets to set up:** the workflow uses the built-in `GITHUB_TOKEN`. Only the jobs that publish get write access.
+- **No secrets to set up:** publishing uses the built-in `GITHUB_TOKEN`, and the deploy uses OIDC, so no AWS key is stored in GitHub. Only the jobs that publish get write access. The deploy needs three repository variables (see [Deploy to AWS](#deploy-to-aws)).
 - **A release failed?** Nothing is published until CI and the version check pass. Fix the problem, then move the tag:
 
   ```powershell
@@ -447,6 +450,138 @@ docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
 - **Visibility:** a new GHCR package can start out private. If `docker pull` says `denied`, open the package on GitHub (profile → **Packages**) → **Package settings** and change its visibility. This is needed once per image.
 - The images do not include the Hugging Face models: they download on first start into the `hf-cache` volume.
 
+## Deploy to AWS
+
+One EC2 server runs the same Docker stack as your machine (API, UI, Redis). Terraform creates the server, and every release tag deploys to it automatically.
+
+> **Status:** the server, its Bedrock permission and the deploy pipeline are ready. The app still calls Ollama, which does not run on the server, so `/health` and ingest work there but chat does not yet. The Bedrock chat client comes next.
+
+```mermaid
+flowchart TD
+    T["Release workflow<br/>Deploy job"] -->|"OIDC: short-lived AWS credentials"| R["IAM role<br/>rag-github-deploy"]
+    R -->|"SSM send-command"| E["EC2 server<br/>docker compose pull + up -d"]
+    E --> H["Health check<br/>GET /health"]
+    E -.->|"instance role"| B["Amazon Bedrock"]
+```
+
+### What Terraform creates
+
+All files are in `infra/`, one file per kind of resource:
+
+| File | Creates |
+|---|---|
+| `ec2.tf` | The server: Amazon Linux 2023, `t3.large`, 30 GB disk, Docker + Compose installed at first boot |
+| `iam.tf` | The server's role: call Bedrock (`bedrock:InvokeModel`) and accept SSM commands |
+| `network.tf` | Security group: only your IP can reach the API (`8000`) and UI (`8501`). SSH is closed |
+| `github_oidc.tf` | GitHub OIDC provider and the `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to this one server |
+| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`), outputs and provider version |
+
+- **No AWS keys anywhere:** the server uses its instance role, and GitHub Actions trades its OIDC token for credentials that last about an hour.
+- **No SSH:** commands reach the server through AWS Systems Manager (SSM), so port 22 stays closed.
+- `http_put_response_hop_limit = 2` lets the Docker containers use the server's role.
+
+### 1. Create the AWS resources
+
+Requirements: [Terraform](https://developer.hashicorp.com/terraform/install), the AWS CLI (`aws configure`) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). In the Bedrock console, enable access to the model you want to use.
+
+Create `infra/terraform.tfvars` (git-ignored) with your public IP:
+
+```hcl
+my_ip = "1.2.3.4/32"
+```
+
+Then:
+
+```powershell
+cd infra
+terraform init
+terraform plan     # review what will be created
+terraform apply
+terraform output   # instance_id, public_ip, deploy_role_arn
+```
+
+The Terraform state stays on your machine (`infra/*.tfstate`, git-ignored). Do not delete it: Terraform needs it to change or destroy the resources.
+
+### 2. Set up the server once
+
+Secrets go straight onto the server: never into git, Terraform or GitHub.
+
+```powershell
+aws ssm start-session --target <instance_id>
+```
+
+```bash
+sudo tee /opt/rag/.env > /dev/null <<'EOF'
+API_KEYS=demo:<key1>,ui:<key2>
+UI_API_KEY=<key2>
+RATE_LIMIT_PER_MINUTE=10
+EOF
+sudo mkdir -p /opt/rag/documents
+sudo curl -fsSL -o /opt/rag/documents/sample_loan_policy.md \
+  https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/master/data/documents/sample_loan_policy.md
+```
+
+Make both GHCR packages public (see [Docker images](#docker-images)), or the server cannot pull them.
+
+### 3. Connect GitHub to AWS
+
+In GitHub: **Settings → Secrets and variables → Actions → Variables**, add:
+
+| Variable | Value |
+|---|---|
+| `AWS_DEPLOY_ROLE_ARN` | `terraform output deploy_role_arn` |
+| `AWS_REGION` | `us-east-1` |
+| `EC2_INSTANCE_ID` | `terraform output instance_id` |
+
+These are variables, not secrets: none of them gives access on its own.
+
+### 4. Deploy
+
+[Make a release](#make-a-release). After the images are published, the **Deploy** job:
+
+1. logs in to AWS with OIDC,
+2. sends one SSM command to the server: download `deploy/compose.prod.yml` at that tag, `docker compose pull`, `docker compose up -d`,
+3. waits for `GET /health` to answer (up to 10 minutes; the first pull is slow).
+
+`deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images (`IMAGE_TAG`) instead of building, and Redis is not exposed. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
+
+After the first deploy, index the documents once:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/ingest -Headers @{ "X-API-Key" = "<key1>" } -ContentType "application/json" -Body '{}'
+```
+
+Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` for the API.
+
+- **Rollback:** open the previous tag's **Release** run in GitHub Actions and re-run its `deploy` job. It deploys that older tag again.
+- **Test by hand:** in an SSM session, run the same steps with a tag that already exists:
+
+  ```bash
+  cd /opt/rag
+  sudo curl -fsSL -o compose.yml https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/<branch-or-tag>/deploy/compose.prod.yml
+  sudo IMAGE_TAG=v0.2.0 docker compose up -d
+  ```
+
+### Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The run is not from a `v*` tag, or the job lost `id-token: write` |
+| `EntityAlreadyExists` on `terraform apply` | Your account already has the GitHub OIDC provider: use a `data` source for it instead of creating it |
+| `start-session`: target not connected | The server is still booting (wait ~2 minutes) |
+| `denied` on `docker compose pull` | A GHCR package is still private |
+| `curl ... 404` for the compose file | `deploy/compose.prod.yml` is not committed at that tag |
+| Cannot open port 8000 or 8501 | Your IP changed: update `terraform.tfvars` and run `terraform apply` |
+
+### Cost
+
+`t3.large` costs roughly $60 per month if it runs all the time, plus the disk and Bedrock tokens. To remove everything:
+
+```powershell
+cd infra
+terraform destroy
+```
+
 ## Project structure
 
 ```text
@@ -470,6 +605,8 @@ data/
 ├── evaluation/     # Test questions for `local-rag eval`
 └── chroma/         # Local vector database
 monitoring/         # Prometheus, Loki, Alloy and Grafana configs + dashboard
+infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC
+deploy/             # compose.prod.yml: the stack the server runs
 docs/images/        # Screenshots for this README
 ```
 
@@ -482,3 +619,4 @@ docs/images/        # Screenshots for this README
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).
 - A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).
+- The same tag deploys to one EC2 server created with Terraform: see [Deploy to AWS](#deploy-to-aws).
