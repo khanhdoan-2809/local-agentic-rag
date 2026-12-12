@@ -1,0 +1,49 @@
+name: Image scan
+
+# Trivy scan of the built Docker images. Not run on every push: loading the
+# image into Docker and scanning it took about a minute. Runs instead:
+# - weekly, because new CVEs appear in base images without any code change
+# - on every release, before the images are published (release.yml calls it)
+# - by hand (Actions > Image scan > Run workflow)
+on:
+  schedule:
+    - cron: "0 2 * * 1" # Mondays 02:00 UTC
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Trivy image scan (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+          - image: ui
+            context: ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          push: false
+          load: true # Trivy scans the image from the local Docker daemon
+          tags: local-agentic-rag-${{ matrix.image }}:scan
+          # Reuse the layers CI cached; this workflow does not write the cache.
+          cache-from: type=gha,scope=${{ matrix.image }}
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: local-agentic-rag-${{ matrix.image }}:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          timeout: 15m

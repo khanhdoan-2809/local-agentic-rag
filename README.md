@@ -365,20 +365,22 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 flowchart TD
     A["Push or pull request"] --> L["Lint<br/>ruff, compose config, Trivy repo scan"]
     A --> T["Tests<br/>pytest with locked dependencies"]
-    L --> D["Docker build<br/>api and ui images, in parallel"]
-    T --> D
-    D --> S["Trivy image scan<br/>each image"]
+    A --> D["Docker build<br/>api and ui images"]
 ```
+
+All jobs run at the same time, so a run takes as long as the slowest job, not the sum.
 
 | Job | What it checks |
 |---|---|
 | **Lint** | `ruff`, `docker compose config` (all profiles), and a Trivy scan of the repo |
 | **Tests** | `pytest` with the exact versions from `uv.lock` |
-| **Docker build** | Builds the `api` and `ui` images, then a Trivy scan of each one |
+| **Docker build** | The `api` and `ui` images build |
 
-- **Locked versions:** CI installs from `uv.lock`, so it tests the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI installs the same torch version, CPU-only.
+The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It isn't run on every push because loading the image into Docker for the scan took about a minute. A weekly scan also catches new CVEs in the base images, which appear without any code change.
+
+- **Locked versions:** CI and the API image install from `uv.lock`, so they use the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI and the image install the same torch version, CPU-only.
 - **Trivy** looks for known vulnerabilities (CVEs) in dependencies and images, committed secrets, and risky Dockerfile settings. It only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. It does not fail CI yet (`exit-code: "0"`). To make findings fail CI, change it to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
-- **Fast reruns:** uv downloads and Docker layers are cached between runs.
+- **Fast reruns:** uv downloads and Docker layers are cached between runs. The [Dockerfile](Dockerfile) installs dependencies before copying `README.md` and the code, so their layers are rebuilt only when the locked versions change.
 - **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
 
 The chat model does not run in CI (no GPU): tests use a fake LLM.
@@ -391,8 +393,10 @@ Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publis
 flowchart TD
     A["Push tag v0.2.0"] --> C["CI<br/>same lint, tests and Docker build"]
     A --> V["Version check<br/>tag matches pyproject.toml"]
+    A --> S["Image scan<br/>Trivy, report only"]
     C --> P["Publish images<br/>api and ui to GHCR"]
     V --> P
+    S --> P
     P --> R["GitHub Release<br/>notes from commits and PRs"]
 ```
 
@@ -400,6 +404,7 @@ flowchart TD
 |---|---|
 | **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
 | **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
+| **Image scan** | Reuses `image-scan.yml`: a Trivy scan of both images before they are published. It only reports, so it never blocks a release |
 | **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
 

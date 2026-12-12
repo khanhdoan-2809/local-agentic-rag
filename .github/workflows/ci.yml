@@ -75,9 +75,8 @@ jobs:
 
   docker:
     name: Docker build (${{ matrix.image }})
-    needs: [lint, test]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -93,16 +92,6 @@ jobs:
         with:
           context: ${{ matrix.context }}
           push: false
-          load: true # keep the image locally so Trivy can scan it
           tags: local-agentic-rag-${{ matrix.image }}:ci
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: local-agentic-rag-${{ matrix.image }}:ci
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
-          timeout: 15m
