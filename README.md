@@ -374,13 +374,14 @@ All jobs run at the same time, so a run takes as long as the slowest job, not th
 |---|---|
 | **Lint** | `ruff`, `docker compose config` (all profiles), and a Trivy scan of the repo |
 | **Tests** | `pytest` with the exact versions from `uv.lock` |
-| **Docker build** | The `api` and `ui` images build |
+| **Docker build** | The `api` and `ui` images build. Skipped when no file that goes into an image changed (see below) |
 
 The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It isn't run on every push because loading the image into Docker for the scan took about a minute. A weekly scan also catches new CVEs in the base images, which appear without any code change.
 
 - **Locked versions:** CI and the API image install from `uv.lock`, so they use the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI and the image install the same torch version, CPU-only.
 - **Trivy** looks for known vulnerabilities (CVEs) in dependencies and images, committed secrets, and risky Dockerfile settings. It only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. It does not fail CI yet (`exit-code: "0"`). To make findings fail CI, change it to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
 - **Fast reruns:** uv downloads and Docker layers are cached between runs. The [Dockerfile](Dockerfile) installs dependencies before copying `README.md` and the code, so their layers are rebuilt only when the locked versions change.
+- **Skipped Docker builds:** [`docker-changed.sh`](.github/scripts/docker-changed.sh) compares the push or pull request with its base commit. The images are built only if one of these changed: `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, `src/`, `ui/`, `ci.yml` or the script itself. A push that changes only docs, `README.md`, tests or monitoring files skips the build, and the job log shows a notice saying so. When there is no base commit to compare with (a manual run, a new tag, a force push), the images are always built. If you add a folder that the Dockerfile copies, add it to the script too.
 - **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
 
 The chat model does not run in CI (no GPU): tests use a fake LLM.
@@ -405,7 +406,7 @@ flowchart TD
 | **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
 | **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
 | **Image scan** | Reuses `image-scan.yml`: a Trivy scan of both images before they are published. It only reports, so it never blocks a release |
-| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
+| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR). It reuses the Docker layers the CI job just built, so it doesn't build them again |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
 
 ### Make a release

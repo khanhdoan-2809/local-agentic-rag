@@ -87,8 +87,27 @@ jobs:
             context: ui
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
+        with:
+          fetch-depth: 0 # the check below needs the base commit
+      # Skip the build when only files outside the images changed (docs, tests,
+      # monitoring, ...). Checked here, not in a separate job, so code pushes
+      # don't wait for one more job to start.
+      - name: Check for image changes
+        id: check
+        env:
+          # Pull request: its base branch. Push: the commit before the push.
+          # Manual runs and tags have no base, so the script says "build".
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          build=$(bash .github/scripts/docker-changed.sh "$BASE" "$GITHUB_SHA")
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          if [ "$build" = false ]; then
+            echo "::notice::No image files changed: Docker build skipped"
+          fi
+      - if: steps.check.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v4
+      - if: steps.check.outputs.build == 'true'
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           push: false

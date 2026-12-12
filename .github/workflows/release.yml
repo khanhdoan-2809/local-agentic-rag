@@ -67,6 +67,9 @@ jobs:
           tags: |
             ghcr.io/khanhdoan-2809/local-agentic-rag-${{ matrix.image }}:${{ github.ref_name }}
             ghcr.io/khanhdoan-2809/local-agentic-rag-${{ matrix.image }}:latest
+          # Reuse the layers the CI job of this release just built, instead of
+          # building again from scratch.
+          cache-from: type=gha,scope=${{ matrix.image }}
 
   release:
     needs: [ci, check-version]
