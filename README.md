@@ -47,7 +47,7 @@ flowchart TD
 - With no documents ingested, the reply says so and asks you to click **Nạp tài liệu**, without calling the LLM.
 - Hybrid search finds passages by meaning (dense) and by exact words (BM25).
 - The reranker puts the best passages first.
-- Embeddings and answers are cached, so repeated work is fast.
+- Embeddings and answers are cached, so repeated work is fast (see [Chat UI](#chat-ui) for when a repeated question is a cache hit).
 
 ## Quick start
 
@@ -171,7 +171,11 @@ UI_API_KEY=<key2>
 
 Because it is its own client, the UI has its own rate limit and shows up as `client=ui` in the logs. All browser users share that one client.
 
-- An answer is cached only for a question **without chat history**. To see a cache hit, click **New conversation** and ask the same question again.
+- Asking the same question again (same wording; case and spaces don't matter) returns the saved answer in milliseconds, with its sources:
+  - **in the same chat**, always;
+  - **in another chat**, if it was first asked before any other document question in its chat (small talk like "hi" doesn't count). An answer given later in a chat may depend on the earlier turns ("còn quỹ tín dụng thì sao?"), so it is kept for that chat only.
+- Saved answers last 7 days (`ANSWER_CACHE_TTL_SECONDS`). Re-ingesting documents, or changing the model or the system prompt, starts fresh, because those are part of the cache key. "Not found" and other fixed replies are never saved.
+- The `Chat completed` log has `cache_status`: `hit` (shared), `chat_hit` (same chat), `miss`, `chat_miss` (only this chat's cache was checked), `off` or `not_checked` (small talk, empty index).
 - Errors are shown as plain messages: a wrong key (401), too many requests with the wait time (429), or a timeout (504).
 
 To run the UI without Docker, against the API on your machine:

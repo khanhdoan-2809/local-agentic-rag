@@ -10,7 +10,7 @@ from ..config import Settings
 from ..models import Activity, AgentResult, RetrievedChunk
 from ..retrieval import HybridRetriever
 from .llm import OllamaChatClient, SessionMemory
-from .small_talk import ASSISTANT_NAME_EN, ASSISTANT_NAME_VI, small_talk_reply
+from .small_talk import ASSISTANT_NAME_EN, ASSISTANT_NAME_VI, REPLIES, small_talk_reply
 
 # The model is told to say exactly this, and the code returns exactly this
 # for any answer that has no valid citation (see _validate_citations).
@@ -73,6 +73,13 @@ SEARCH_TOOL = {
 }
 
 
+# Activity detail for each kind of answer-cache hit.
+CACHE_HIT_DETAILS = {
+    "hit": "Returned a cached answer; no LLM or search calls",
+    "chat_hit": "Same question earlier in this chat; no LLM or search calls",
+}
+
+
 # Tool-call ID of the search the code runs before the first LLM call.
 FIRST_SEARCH_CALL_ID = "call_first_search"
 
@@ -131,6 +138,24 @@ def _normalize_question(question: str) -> str:
 
     return " ".join(
         question.casefold().split()
+    )
+
+
+# Small-talk replies are fixed text, so they can be told apart in the history.
+_SMALL_TALK_REPLIES = frozenset(REPLIES.values())
+
+
+def _has_document_turns(history: list[dict]) -> bool:
+    """True if an earlier answer in this chat was more than small talk.
+
+    Such a turn can change what the next question means ("what about the
+    second one?"), so the shared answer cache must not be used.
+    """
+
+    return any(
+        message.get("role") == "assistant"
+        and message.get("content") not in _SMALL_TALK_REPLIES
+        for message in history
     )
 
 
@@ -389,17 +414,24 @@ class AgenticRAG:
 
     def _answer_cache_key(
         self,
-        question: str
+        question: str,
+        session_id: str = ""
     ) -> str:
 
         # Anything that can change the answer must be in the key:
         # the question, the indexed content, the model and the prompt.
-        return make_key(
+        parts = [
             _normalize_question(question),
             getattr(self.retriever, "index_version", ""),
             self.settings.ollama_model,
             SYSTEM_PROMPT,
-        )
+        ]
+
+        # With a session ID, the key belongs to that chat only.
+        if session_id:
+            parts.insert(0, f"chat:{session_id}")
+
+        return make_key(*parts)
 
     def run(
         self,
@@ -464,39 +496,59 @@ class AgenticRAG:
 
         history = self.memory.get(session_id)
 
-        # Only cache questions without chat history. With history,
-        # "what about the second one?" means something different every time.
-        cache_key = (
-            self._answer_cache_key(question)
-            if self.answer_cache is not None and not history
-            else None
-        )
+        # Two answer caches, as two kinds of key in the same store:
+        # - shared: any chat can reuse it, but only while no earlier turn can
+        #   change what the question means. Small talk ("hi") can't.
+        # - this chat: the same question asked again in the same chat.
+        cache_keys: list[tuple[str, str]] = []  # (cache status on a hit, key)
 
-        if cache_key is not None:
+        if self.answer_cache is not None:
 
-            cached = self.answer_cache.get(cache_key)
+            if not _has_document_turns(history):
 
-            if cached is not None:
-
-                answer, cited_sources = cached
-
-                self.memory.append_turn(
-                    session_id,
-                    question,
-                    answer
+                cache_keys.append(
+                    ("hit", self._answer_cache_key(question))
                 )
 
-                return AgentResult(
-                    answer=answer,
-                    session_id=session_id,
-                    activities=[
-                        Activity(
-                            action="answer_cache_hit",
-                            detail="Returned a cached answer; no LLM or search calls",
-                        )
-                    ],
-                    sources=list(cited_sources),
-                )
+            cache_keys.append(
+                ("chat_hit", self._answer_cache_key(question, session_id))
+            )
+
+        for hit_status, key in cache_keys:
+
+            cached = self.answer_cache.get(key)
+
+            if cached is None:
+                continue
+
+            answer, cited_sources = cached
+
+            self.memory.append_turn(
+                session_id,
+                question,
+                answer
+            )
+
+            return AgentResult(
+                answer=answer,
+                session_id=session_id,
+                activities=[
+                    Activity(
+                        action="answer_cache_hit",
+                        detail=CACHE_HIT_DETAILS[hit_status],
+                    )
+                ],
+                sources=list(cited_sources),
+                cache_status=hit_status,
+            )
+
+        # For the "Chat completed" log, so the hit rate can be measured.
+        if self.answer_cache is None:
+            cache_status = "off"
+        elif len(cache_keys) == 2:
+            cache_status = "miss"
+        else:
+            cache_status = "chat_miss"  # only this chat's cache was checked
 
         evidence: dict[
             str,
@@ -522,6 +574,7 @@ class AgenticRAG:
                 answer=NOT_FOUND_MESSAGE,
                 session_id=session_id,
                 activities=activities,
+                cache_status=cache_status,
             )
 
         searched_queries: set[str] = {
@@ -754,10 +807,10 @@ class AgenticRAG:
         # nor remembered (see FALLBACK_MESSAGES).
         if answer not in FALLBACK_MESSAGES:
 
-            if cache_key is not None:
+            for _, key in cache_keys:
 
                 self.answer_cache.set(
-                    cache_key,
+                    key,
                     (answer, tuple(cited_sources))
                 )
 
@@ -773,4 +826,5 @@ class AgenticRAG:
             session_id=session_id,
             activities=activities,
             sources=cited_sources,
+            cache_status=cache_status,
         )

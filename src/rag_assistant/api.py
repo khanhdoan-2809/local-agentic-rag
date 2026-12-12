@@ -445,6 +445,8 @@ def chat(
             searches=actions.count("search_documents"),
             sources=len(result.sources),
             cache_hit=cache_hit,
+            # hit | chat_hit | miss | chat_miss | off | not_checked
+            cache_status=result.cache_status,
             small_talk="small_talk" in actions,
             timings_ms=get_timings(),
         ),
