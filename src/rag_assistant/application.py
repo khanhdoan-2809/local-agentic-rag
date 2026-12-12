@@ -50,6 +50,7 @@ class Application:
                 batch_size=(
                     self.settings.embedding_batch_size
                 ),
+                num_threads=self.settings.embedding_threads,
             ),
             cache=create_cache(
                 self.redis,

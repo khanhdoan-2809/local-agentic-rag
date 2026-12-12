@@ -1,7 +1,7 @@
 """Quality gate: retrieval must still find the right file for the golden questions.
 
-Uses the real sample documents and questions.json with the fake models, so it
-runs in seconds. It catches pipeline bugs (chunking, BM25, fusion, wiring), not
+Uses the fixed sample documents and questions in tests/fixtures with the fake
+models, so it runs in seconds and does not change when data/documents does. It catches pipeline bugs (chunking, BM25, fusion, wiring), not
 embedding-model quality.
 """
 
@@ -13,7 +13,7 @@ from fakes import build_app, make_settings
 
 from rag_assistant.evaluation import evaluate_retrieval
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 MIN_HIT_RATE = 1.0
 MIN_MRR = 0.75
 
@@ -21,7 +21,7 @@ MIN_MRR = 0.75
 def test_retrieval_quality_on_sample_documents(tmp_path):
     settings = make_settings(
         tmp_path,
-        documents_path=PROJECT_ROOT / "data" / "documents",
+        documents_path=FIXTURES / "documents",
         chunk_words=180,
         chunk_overlap_words=35,
         final_top_k=6,
@@ -31,7 +31,7 @@ def test_retrieval_quality_on_sample_documents(tmp_path):
 
     report = evaluate_retrieval(
         app.retriever,
-        PROJECT_ROOT / "data" / "evaluation" / "questions.json",
+        FIXTURES / "evaluation" / "questions.json",
         top_k=6,
     )
 

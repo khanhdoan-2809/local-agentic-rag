@@ -318,6 +318,7 @@ def ingest(
             files=summary["files"],
             chunks=summary["chunks"],
             skipped=summary["skipped"],
+            unchanged=summary["unchanged"],
             indexed_chunks_total=indexed_chunks_total,
         ),
     )

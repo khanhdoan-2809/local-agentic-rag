@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 
@@ -10,19 +12,27 @@ class LocalEmbedder:
         self,
         model_name: str,
         expected_dimension: int,
-        batch_size: int = 32
+        batch_size: int = 32,
+        num_threads: int = 0,
     ) -> None:
 
         self.model_name = model_name
         self.expected_dimension = expected_dimension
         self.batch_size = batch_size
+        # 0 = every logical core. Torch defaults to physical cores only,
+        # which measured ~1.6x slower for bge-m3 on an 8-core/16-thread CPU.
+        self.num_threads = num_threads or os.cpu_count() or 1
         self._model = None
 
     def _load_model(self):
 
         if self._model is None:
 
+            import torch
             from sentence_transformers import SentenceTransformer
+
+            # Process-wide setting: the reranker shares these threads.
+            torch.set_num_threads(self.num_threads)
 
             self._model = SentenceTransformer(
                 self.model_name,

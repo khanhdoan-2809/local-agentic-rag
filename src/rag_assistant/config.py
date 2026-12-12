@@ -68,6 +68,10 @@ class Settings:
     max_history_messages: int
     llm_timeout_seconds: int
 
+    # Torch CPU threads for the embedding model. 0 = every logical core.
+    # Keep uvicorn workers x threads <= cores, or threads fight each other.
+    embedding_threads: int = 0
+
     # Whole-request time budget for /api/chat (all LLM calls together).
     request_timeout_seconds: int = 180
 
@@ -102,6 +106,7 @@ class Settings:
             embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
             embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 1024),
             embedding_batch_size=_int_from_env("EMBEDDING_BATCH_SIZE", 32),
+            embedding_threads=_int_from_env("EMBEDDING_THREADS", 0, minimum=0),
             reranker_model=os.getenv(
                 "RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
             ),
