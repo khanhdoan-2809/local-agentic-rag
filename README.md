@@ -143,6 +143,16 @@ pip install -e ".[ui]"
 $env:UI_API_KEY = "<key2>"; streamlit run ui/app.py
 ```
 
+### Browse the vector index
+
+A read-only page to inspect the local Chroma index (`CHROMA_PATH`): chunks per file, text filter, and each chunk's text, metadata and vector.
+
+```powershell
+uv run --extra ui streamlit run tools/chroma_browser.py --server.port 8502
+```
+
+It opens the files directly (Chroma runs embedded, there is no server), so it shows the index the CLI writes, not the Docker `chroma-data` volume. Press **Reload from disk** after an ingest.
+
 ## Rate limiting
 
 Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/chat` and `/api/ingest` together. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
@@ -315,6 +325,7 @@ src/rag_assistant/
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting
 ui/                 # Streamlit chat page (own Dockerfile)
+tools/              # Dev tools: chroma_browser.py (read-only index browser)
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
