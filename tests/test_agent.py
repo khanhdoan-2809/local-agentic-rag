@@ -12,6 +12,7 @@ from fakes import (
 
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.agent.rag_agent import NO_VALID_CITATION_MESSAGE
+from rag_assistant.agent.small_talk import small_talk_reply
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(
@@ -48,12 +49,24 @@ def test_searches_then_answers_with_a_valid_citation(tmp_path):
     assert [a.action for a in result.activities] == ["search_documents"]
 
 
-def test_greeting_is_answered_without_searching(tmp_path):
-    agent, _, retriever = make_agent(tmp_path, [answer("Hello! How can I help?")])
+def test_greeting_is_answered_without_the_llm_or_search(tmp_path):
+    agent, llm, retriever = make_agent(tmp_path, [])  # the fake LLM fails if called
 
     result = agent.run("hi")
 
-    assert result.answer == "Hello! How can I help?"
+    assert result.answer == small_talk_reply("hi")
+    assert llm.calls == []
+    assert retriever.queries == []
+    assert result.sources == []
+    assert [a.action for a in result.activities] == ["small_talk"]
+
+
+def test_general_question_can_be_answered_without_searching(tmp_path):
+    agent, _, retriever = make_agent(tmp_path, [answer("I'm fine, thanks! How can I help?")])
+
+    result = agent.run("How are you today?")
+
+    assert result.answer == "I'm fine, thanks! How can I help?"
     assert retriever.queries == []
     assert result.sources == []
 

@@ -10,8 +10,11 @@ from ..config import Settings
 from ..models import Activity, AgentResult, RetrievedChunk
 from ..retrieval import HybridRetriever
 from .llm import OllamaChatClient, SessionMemory
+from .small_talk import ASSISTANT_NAME_EN, ASSISTANT_NAME_VI, small_talk_reply
 
-SYSTEM_PROMPT = """You are a careful assistant for a user's LOCAL document collection.
+SYSTEM_PROMPT = f"""You are a careful assistant for a user's LOCAL document collection.
+Your name is "{ASSISTANT_NAME_VI}" ("{ASSISTANT_NAME_EN}" in English). When asked who
+you are, say that; do not say you are Qwen or any other model.
 
 Rules:
 1. For questions about facts, policies, procedures, comparisons, or summaries in the
@@ -333,6 +336,29 @@ class AgenticRAG:
         session_id = (
             session_id or str(uuid.uuid4())
         )
+
+        # Small talk ("hi", "tên bạn là gì"): answer at once, with no LLM call
+        # or search. Only an exact whole-message match counts (see small_talk.py).
+        small_talk = small_talk_reply(question)
+
+        if small_talk is not None:
+
+            self.memory.append_turn(
+                session_id,
+                question,
+                small_talk
+            )
+
+            return AgentResult(
+                answer=small_talk,
+                session_id=session_id,
+                activities=[
+                    Activity(
+                        action="small_talk",
+                        detail="Answered directly; no LLM or search calls",
+                    )
+                ],
+            )
 
         history = self.memory.get(session_id)
 

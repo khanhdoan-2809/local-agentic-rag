@@ -86,7 +86,7 @@ def test_agent_warm_up_uses_the_same_prompt_prefix_as_a_real_question(tmp_path):
     agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([]), llm=llm)
 
     agent.warm_up()
-    agent.run("hello")
+    agent.run("How are you today?")  # not small talk, so it reaches the LLM
 
     warm, real = llm.calls
     # Ollama reuses its prompt cache only for an identical prefix: system prompt + tools.

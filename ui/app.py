@@ -29,6 +29,7 @@ ERROR_MESSAGES = {
 ACTIVITY_LABELS = {
     "search_documents": "Tìm kiếm tài liệu",
     "answer_cache_hit": "Lấy câu trả lời từ bộ nhớ đệm",
+    "small_talk": "Trả lời trực tiếp, không cần tìm kiếm",
     "duplicate_search_skipped": "Bỏ qua tìm kiếm trùng lặp",
     "limit_reached": "Đã đạt giới hạn số lần tìm kiếm",
     "invalid_tool_request": "Yêu cầu tìm kiếm không hợp lệ",

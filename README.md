@@ -30,13 +30,16 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["Question"] --> B["Agent<br/>Qwen 2.5"]
+    A["Question"] --> S{"Small talk?<br/>exact match only"}
+    S -->|yes| R["Fixed reply<br/>no LLM, a few ms"]
+    S -->|no| B["Agent<br/>Qwen 2.5"]
     B -->|needs documents| C["Hybrid search<br/>Dense + BM25 → RRF"]
     C --> D["Rerank<br/>Cross-encoder"]
     D --> B
     B --> E["Answer + cited sources"]
 ```
 
+- Small talk ("hi", "tên bạn là gì", "cảm ơn") gets a fixed reply without the LLM. Only an exact whole-message match counts, so "chào bạn, lãi suất vay là bao nhiêu?" still goes to the agent.
 - The agent decides if it needs to search, and can search up to 3 times.
 - Hybrid search finds passages by meaning (dense) and by exact words (BM25).
 - The reranker puts the best passages first.
@@ -84,14 +87,14 @@ Open `http://127.0.0.1:8000/docs`.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store, Ollama model and model warm-up |
+| `GET /ready` | No | Checks vector store (at least one chunk), Ollama model and model warm-up |
 | `GET /metrics` | No | Prometheus metrics (counts and timings only) |
 | `POST /api/ingest` | Yes | Index files in `data/documents` |
 | `POST /api/chat` | Yes | Ask a question |
 
 Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
 
-When it starts, the API loads the chat, embedding and reranker models in the background (`WARMUP_ON_STARTUP`), and `/ready` returns 503 until they are loaded. Every LLM call asks Ollama to keep the model in memory (`LLM_KEEP_ALIVE`, default `-1` = forever). Without it, Ollama unloads the model after 5 idle minutes and the next question waits about 15 s to load it again.
+When it starts, the API loads its models in the background, and `/ready` returns 503 until they are loaded. See [Response time](#response-time).
 
 ## Run with Docker
 
@@ -107,6 +110,33 @@ The Chroma database in Docker starts empty, so index the sample documents once:
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{ "X-API-Key" = "<your key>" } -ContentType "application/json" -Body '{}'
 ```
 
+On the first start, the API downloads about 3 GB of models into the `hf-cache` volume while it warms up. This can take a long time (about 25 minutes in one test); later starts take about 35–40 s. Follow it with `docker compose logs -f api` and wait for `Warm-up finished`.
+
+## Response time
+
+The models run on the CPU, and loading them is the slowest step. The API loads them ahead of time, so a question never has to wait for that:
+
+| What | How | Setting |
+|---|---|---|
+| Keep the chat model loaded | Every LLM call asks Ollama to keep the model in memory. Without this, Ollama unloads it after 5 idle minutes and the next question waits about 15 s to load it again. | `LLM_KEEP_ALIVE` (default `-1` = forever) |
+| Load models at start | The API loads the chat, embedding and reranker models in the background when it starts. `/ready` returns 503 with `"warmup": "running"` until they are loaded. | `WARMUP_ON_STARTUP` (default `true`) |
+| Skip the LLM for small talk | Greetings, "what is your name" and thanks get a fixed reply, in Vietnamese or English. | none (phrases are in [`small_talk.py`](src/rag_assistant/agent/small_talk.py)) |
+
+Measured on a laptop CPU (AMD Ryzen 7, no GPU):
+
+| Request | Before | Now |
+|---|---|---|
+| "hi" after 5+ idle minutes | 18 s (the model reloads) | a few ms (small talk) |
+| A question the LLM answers without searching | 18 s after idle time, about 2 s otherwise | about 1.5–2 s |
+| First document question after a restart | 30–70 s extra to load the embedding and reranker models | no extra wait |
+
+A document question still takes more than a minute on the CPU (79 s in one test). Almost all of that (77 s) is the LLM, which reads the retrieved passages and writes the answer at about 10 tokens per second.
+
+- **Memory:** a loaded `qwen2.5:7b` uses about 5 GB of RAM. To free it when idle, set `LLM_KEEP_ALIVE=30m` (unload after 30 idle minutes).
+- **Logs:** `Chat completed` has `small_talk: true` for fixed replies, and `timings_ms.llm` shows how long the LLM took. `Warm-up finished` shows how long each model took to load.
+- **Assistant name:** the assistant calls itself "Trợ lý tài liệu" ("Document Assistant"). To rename it, change `ASSISTANT_NAME_VI` and `ASSISTANT_NAME_EN` in `small_talk.py`; the system prompt uses them too.
+- **Windows without Docker:** use `http://127.0.0.1:11434/v1` for `OLLAMA_BASE_URL`. `localhost` can add up to about 2 s per new connection on Windows.
+
 ## Chat UI
 
 Open `http://localhost:8501` to chat with your documents in the browser.
@@ -116,7 +146,7 @@ Open `http://localhost:8501` to chat with your documents in the browser.
 Each answer shows:
 - the answer, with citations numbered `[1]`, `[2]`... that match the **Sources** list;
 - a status line: **Fresh answer** or **Cache hit**, time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
-- **Activities**: what the agent did (searches and their queries).
+- **Activities**: what the agent did (searches and their queries, or a direct reply to small talk).
 
 The sidebar shows whether the API is up and how many chunks are indexed, and has **Ingest documents** and **New conversation** buttons.
 
@@ -322,7 +352,7 @@ src/rag_assistant/
 ├── evaluation.py   # Retrieval eval (Hit@K, MRR)
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search
-├── agent/          # Agent loop, tool calling, Ollama client, chat memory
+├── agent/          # Agent loop, tool calling, Ollama client, chat memory, small talk
 ├── cache/          # Redis / in-memory caching
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting
@@ -338,7 +368,7 @@ docs/images/        # Screenshots for this README
 
 ## Good to know
 
-- Models download on first use, then run locally.
+- Models download once (when the API first starts, or on the first CLI command that needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
 - BM25 index and chat history are in memory and reset on restart.
 - `local-rag eval` measures retrieval (Hit@K, MRR), not answer correctness.
