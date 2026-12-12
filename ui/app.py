@@ -18,10 +18,20 @@ TIMEOUT_SECONDS = int(os.getenv("UI_TIMEOUT_SECONDS", "200"))
 # The agent cites chunks as [[chunk_id]]; the page shows them as [1], [2], ...
 CITATION = re.compile(r"\[\[([A-Za-z0-9_-]+)\]\]")
 
+# The page is in Vietnamese. Logs and the API stay in English.
 ERROR_MESSAGES = {
-    401: "The API rejected the UI's key. Check UI_API_KEY matches a key in API_KEYS.",
-    429: "Too many requests. Try again in {retry_after} s.",
-    504: "The answer took too long and the API stopped it. Try a shorter question.",
+    401: "API từ chối khóa của giao diện. Kiểm tra UI_API_KEY có nằm trong API_KEYS.",
+    429: "Quá nhiều yêu cầu. Vui lòng thử lại sau {retry_after} giây.",
+    504: "Câu trả lời mất quá nhiều thời gian nên API đã dừng. Hãy thử câu hỏi ngắn hơn.",
+}
+
+# Agent activity names -> Vietnamese labels.
+ACTIVITY_LABELS = {
+    "search_documents": "Tìm kiếm tài liệu",
+    "answer_cache_hit": "Lấy câu trả lời từ bộ nhớ đệm",
+    "duplicate_search_skipped": "Bỏ qua tìm kiếm trùng lặp",
+    "limit_reached": "Đã đạt giới hạn số lần tìm kiếm",
+    "invalid_tool_request": "Yêu cầu tìm kiếm không hợp lệ",
 }
 
 
@@ -49,10 +59,12 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
         )
 
     except requests.Timeout:
-        return _failure(request_id, started, f"No answer from the API after {TIMEOUT_SECONDS} s.")
+        return _failure(
+            request_id, started, f"API không phản hồi sau {TIMEOUT_SECONDS} giây."
+        )
 
     except requests.ConnectionError:
-        return _failure(request_id, started, f"Cannot reach the API at {API_URL}.")
+        return _failure(request_id, started, f"Không kết nối được API tại {API_URL}.")
 
     request_id = response.headers.get("X-Request-ID", request_id)
     seconds = time.perf_counter() - started
@@ -72,7 +84,7 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     if template:
         error = template.format(retry_after=response.headers.get("Retry-After", "?"))
     else:
-        error = f"API error {response.status_code}: {_detail(response)}"
+        error = f"Lỗi API {response.status_code}: {_detail(response)}"
 
     return {
         "ok": False,
@@ -119,7 +131,7 @@ def show_answer(message: dict) -> None:
 
     if message.get("error"):
         st.error(message["error"])
-        st.caption(f"Request ID: `{message['request_id']}`")
+        st.caption(f"Mã yêu cầu: `{message['request_id']}`")
         return
 
     data = message["data"]
@@ -129,67 +141,74 @@ def show_answer(message: dict) -> None:
     st.markdown(number_citations(data["answer"], data["sources"]))
 
     badges = [
-        "Cache hit" if cache_hit else "Fresh answer",
-        f"{message['seconds']:.1f} s",
-        f"{actions.count('search_documents')} searches",
-        f"{len(data['sources'])} sources",
+        "Từ bộ nhớ đệm" if cache_hit else "Câu trả lời mới",
+        f"{message['seconds']:.1f} giây",
+        f"{actions.count('search_documents')} lần tìm kiếm",
+        f"{len(data['sources'])} nguồn",
     ]
-    st.caption(" · ".join(badges) + f" · Request ID: `{message['request_id']}`")
+    st.caption(" · ".join(badges) + f" · Mã yêu cầu: `{message['request_id']}`")
 
     if data["sources"]:
-        with st.expander(f"Sources ({len(data['sources'])})"):
+        with st.expander(f"Nguồn tham khảo ({len(data['sources'])})"):
             for number, source in enumerate(data["sources"], start=1):
-                page = f", page {source['page']}" if source.get("page") else ""
-                st.markdown(f"[{number}] **{source['source']}**{page} (score {source['score']:.3f})")
+                page = f", trang {source['page']}" if source.get("page") else ""
+                st.markdown(
+                    f"[{number}] **{source['source']}**{page} (điểm {source['score']:.3f})"
+                )
 
-    with st.expander("Activities"):
+    with st.expander("Các bước xử lý"):
         for item in data["activities"]:
+            label = ACTIVITY_LABELS.get(item["action"], item["action"])
             query = f" `{item['query']}`" if item.get("query") else ""
-            count = f" ({item['result_count']} results)" if item.get("result_count") is not None else ""
-            st.markdown(f"- {item['action']}{query}{count}")
+            count = (
+                f" ({item['result_count']} kết quả)"
+                if item.get("result_count") is not None
+                else ""
+            )
+            st.markdown(f"- {label}{query}{count}")
 
 
 def sidebar() -> None:
     with st.sidebar:
-        st.header("Local Agentic RAG")
+        st.header("Trợ lý Khoản vay")
 
         health = call_api("GET", "/health")
 
         if health["ok"]:
-            st.success("API is up")
+            st.success("API đang hoạt động")
             st.caption(
-                f"{health['data']['indexed_chunks']} chunks indexed · "
-                f"model {health['data']['chat_model']}"
+                f"Đã lập chỉ mục {health['data']['indexed_chunks']} đoạn · "
+                f"mô hình {health['data']['chat_model']}"
             )
         else:
             st.error(health["error"])
 
         if not API_KEY:
-            st.warning("UI_API_KEY is empty: works only if API auth is off.")
+            st.warning("UI_API_KEY đang trống: chỉ hoạt động khi API tắt xác thực.")
 
-        if st.button("Ingest documents", width="stretch"):
-            with st.spinner("Indexing data/documents..."):
+        if st.button("Nạp tài liệu", width="stretch"):
+            with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
                 result = call_api("POST", "/api/ingest", json={})
 
             if result["ok"]:
                 data = result["data"]
                 st.success(
-                    f"{data['files']} files, {data['chunks']} chunks "
-                    f"({data['indexed_chunks_total']} total)"
+                    f"{data['files']} tệp, {data['chunks']} đoạn "
+                    f"(tổng cộng {data['indexed_chunks_total']})"
                 )
             else:
                 st.error(result["error"])
 
-            st.caption(f"Request ID: `{result['request_id']}`")
+            st.caption(f"Mã yêu cầu: `{result['request_id']}`")
 
-        if st.button("New conversation", width="stretch"):
+        if st.button("Cuộc trò chuyện mới", width="stretch"):
             st.session_state.messages = []
             st.session_state.session_id = None
             st.rerun()
 
 
 def main() -> None:
-    st.set_page_config(page_title="Local Agentic RAG", page_icon="📄")
+    st.set_page_config(page_title="Trợ lý Khoản vay", page_icon="📄")
 
     # Streamlit reruns this whole script on every click: keep state here.
     st.session_state.setdefault("messages", [])
@@ -197,7 +216,8 @@ def main() -> None:
 
     sidebar()
 
-    st.title("Ask your documents")
+    st.title("Hỏi đáp về khoản vay")
+    st.caption("Câu trả lời dựa trên tài liệu đã nạp, kèm trích dẫn nguồn.")
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
@@ -206,7 +226,7 @@ def main() -> None:
             else:
                 show_answer(message)
 
-    question = st.chat_input("Ask a question about your documents")
+    question = st.chat_input("Đặt câu hỏi về tài liệu, ví dụ: Điều kiện vay vốn là gì?")
 
     if not question:
         return
@@ -217,7 +237,7 @@ def main() -> None:
         st.markdown(question)
 
     with st.chat_message("assistant"):
-        with st.spinner("Searching and thinking... (a fresh answer can take a minute)"):
+        with st.spinner("Đang tìm kiếm và suy nghĩ... (câu trả lời mới có thể mất khoảng một phút)"):
             result = call_api(
                 "POST",
                 "/api/chat",

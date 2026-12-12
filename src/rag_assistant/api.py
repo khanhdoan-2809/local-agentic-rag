@@ -155,8 +155,6 @@ async def log_requests(request: Request, call_next):
         end_request(tokens)
 
 
-# Adds an "Authorize" button to /docs, and reads the X-API-Key header.
-# auto_error=False: we raise our own 401 so the message is consistent.
 api_key_header = APIKeyHeader(
     name="X-API-Key",
     auto_error=False,

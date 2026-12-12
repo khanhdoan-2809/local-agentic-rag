@@ -98,14 +98,16 @@ class Settings:
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
             ollama_api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
-            embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
-            embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 384),
+            # Multilingual models, so Vietnamese questions and documents work.
+            embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+            embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 1024),
             embedding_batch_size=_int_from_env("EMBEDDING_BATCH_SIZE", 32),
             reranker_model=os.getenv(
-                "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+                "RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
             ),
             chroma_path=_path_from_env("CHROMA_PATH", "data/chroma"),
-            chroma_collection=os.getenv("CHROMA_COLLECTION", "knowledge_base"),
+            # A new embedding model needs its own collection (vectors cannot be mixed).
+            chroma_collection=os.getenv("CHROMA_COLLECTION", "knowledge_base_bge_m3"),
             documents_path=_path_from_env("DOCUMENTS_PATH", "data/documents"),
             chunk_words=chunk_words,
             chunk_overlap_words=chunk_overlap_words,

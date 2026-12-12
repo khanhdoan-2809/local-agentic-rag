@@ -11,6 +11,7 @@ from fakes import (
 )
 
 from rag_assistant.agent import AgenticRAG
+from rag_assistant.agent.rag_agent import NO_VALID_CITATION_MESSAGE
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(
@@ -63,8 +64,17 @@ def test_invented_citation_is_replaced_with_a_safe_message(tmp_path):
 
     result = agent.run("What is the max LTV?")
 
-    assert "could not produce an answer with valid source citations" in result.answer
+    assert result.answer == NO_VALID_CITATION_MESSAGE
     assert result.sources == []
+
+
+def test_saying_not_found_in_vietnamese_is_allowed(tmp_path):
+    not_found = "Không tìm thấy thông tin này trong tài liệu."
+    agent, *_ = make_agent(tmp_path, [search_call("chính sách thú cưng"), answer(not_found)])
+
+    result = agent.run("Chính sách thú cưng là gì?")
+
+    assert result.answer == not_found
 
 
 def test_saying_not_found_without_a_citation_is_allowed(tmp_path):

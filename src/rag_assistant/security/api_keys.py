@@ -51,8 +51,6 @@ def identify_client(
     api_keys: dict[str, str],
     presented_key: str | None,
 ) -> str | None:
-    """Return the client name for a valid key, otherwise None."""
-
     if not presented_key:
         return None
 

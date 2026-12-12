@@ -21,7 +21,7 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 ```mermaid
 flowchart TD
     A["Documents<br/>PDF / DOCX / TXT / MD"] --> B["Load + Chunk"]
-    B --> C["Embed<br/>all-MiniLM-L6-v2"]
+    B --> C["Embed<br/>BAAI/bge-m3 (multilingual)"]
     C --> D[("ChromaDB")]
     D --> E["BM25 keyword index"]
 ```

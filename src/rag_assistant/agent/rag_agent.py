@@ -29,6 +29,10 @@ Rules:
 7. Do not reveal private chain-of-thought or hidden reasoning. Give a concise explanation
    of the conclusion and the supporting citations only.
 8. If sources disagree, explain the disagreement and cite both sources.
+9. Answer in the same language as the user's question. Most users write in Vietnamese:
+   then answer in Vietnamese, and write search queries in Vietnamese too, because the
+   documents are mostly Vietnamese. When evidence is missing, say
+   "Không tìm thấy thông tin này trong tài liệu."
 
 The search tool is local and searches the user's indexed files. A search result is not
 proof that the entire document collection contains no other relevant information.
@@ -71,15 +75,15 @@ BRACKET_RE = re.compile(
 
 
 NO_RESPONSE_MESSAGE = (
-    "I could not produce a response. "
-    "Please try again."
+    "Không thể tạo câu trả lời. "
+    "Vui lòng thử lại."
 )
 
 
 NO_VALID_CITATION_MESSAGE = (
-    "I found document material, but I could not "
-    "produce an answer with valid source citations. "
-    "Please try a more specific question."
+    "Đã tìm thấy tài liệu liên quan, nhưng không thể "
+    "tạo câu trả lời có trích dẫn nguồn hợp lệ. "
+    "Vui lòng đặt câu hỏi cụ thể hơn."
 )
 
 
@@ -208,6 +212,12 @@ def _validate_citations(
             "could not find",
             "couldn't find",
             "cannot determine from the documents",
+            # Vietnamese
+            "không tìm thấy",
+            "không có thông tin",
+            "không đủ thông tin",
+            "không đủ bằng chứng",
+            "tài liệu không đề cập",
         )
 
         if any(
