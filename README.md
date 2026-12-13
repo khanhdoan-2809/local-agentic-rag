@@ -462,7 +462,7 @@ docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
 
 One EC2 server runs the same Docker stack as your machine (API, UI, Redis). Terraform creates the server, and every release tag deploys to it automatically.
 
-> **Status:** the server, its Bedrock permission and the deploy pipeline are ready. The app still calls Ollama, which does not run on the server, so `/health` and ingest work there but chat does not yet. The Bedrock chat client comes next.
+> **Chat:** the server sets `LLM_PROVIDER=bedrock`, so chat runs on Amazon Bedrock with the server's instance role. Locally the default is still Ollama.
 
 ```mermaid
 flowchart TD

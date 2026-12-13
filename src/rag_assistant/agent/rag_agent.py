@@ -424,7 +424,7 @@ class AgenticRAG:
         parts = [
             _normalize_question(question),
             getattr(self.retriever, "index_version", ""),
-            self.settings.ollama_model,
+            self.settings.chat_model,
             SYSTEM_PROMPT,
         ]
 

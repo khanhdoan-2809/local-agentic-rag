@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
         "API starting",
         extra=log_fields(
             log_level=settings.log_level,
-            chat_model=settings.ollama_model,
+            chat_model=settings.chat_model,
             rate_limit_per_minute=settings.rate_limit_per_minute,
         ),
     )
@@ -258,7 +258,7 @@ def health() -> dict:
             application.settings.embedding_model
         ),
         "chat_model": (
-            application.settings.ollama_model
+            application.settings.chat_model
         ),
     }
 
@@ -491,16 +491,19 @@ def ready() -> JSONResponse:
     except Exception as exc:
         checks["vector_store"] = f"error: {exc}"
 
-    try:
-        url = f"{settings.ollama_base_url.rstrip('/')}/models"
-        with urllib.request.urlopen(url, timeout=3) as resp:
-            names = [m["id"] for m in json.load(resp).get("data", [])]
-        checks["llm"] = (
-            "ok" if settings.ollama_model in names
-            else f"model {settings.ollama_model!r} not pulled"
-        )
-    except Exception as exc:
-        checks["llm"] = f"unreachable: {exc}"
+    if settings.llm_provider == "bedrock":
+        checks["llm"] = "ok"
+    else:
+        try:
+            url = f"{settings.ollama_base_url.rstrip('/')}/models"
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                names = [m["id"] for m in json.load(resp).get("data", [])]
+            checks["llm"] = (
+                "ok" if settings.ollama_model in names
+                else f"model {settings.ollama_model!r} not pulled"
+            )
+        except Exception as exc:
+            checks["llm"] = f"unreachable: {exc}"
 
     # Not ready while the models are still loading. "failed" does not block:
     # the checks above (or the logs) show what is wrong.

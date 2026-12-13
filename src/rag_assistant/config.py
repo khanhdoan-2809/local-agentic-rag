@@ -8,10 +8,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LLM_PROVIDERS = ("ollama", "bedrock")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
-
 
 def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
@@ -73,6 +73,15 @@ def _keep_alive_from_env(default: str = "-1") -> str:
         f"like 30m or 24h; received {raw!r}"
     )
 
+def _llm_provider_from_env(default: str = "ollama") -> str:
+    value = os.getenv("LLM_PROVIDER", default).strip().lower()
+
+    if value not in LLM_PROVIDERS:
+        raise ValueError(
+            f"LLM_PROVIDER must be one of {', '.join(LLM_PROVIDERS)}; received {value!r}"
+        )
+
+    return value
 
 def _log_level_from_env(default: str = "INFO") -> str:
     value = os.getenv("LOG_LEVEL", default).strip().upper()
@@ -140,10 +149,27 @@ class Settings:
     # Observability.
     log_level: str = "INFO"
 
+    # Chat LLM: "ollama" (local) or "bedrock" (AWS). Embeddings stay local.
+    llm_provider: str = "ollama"
+    aws_region: str = ""
+    bedrock_model_id: str = ""
+
+    @property
+    def chat_model(self) -> str:
+        if self.llm_provider == "bedrock":
+            return self.bedrock_model_id
+        return self.ollama_model
+
     @classmethod
     def from_env(cls) -> Settings:
         chunk_words = _int_from_env("CHUNK_WORDS", 180)
         chunk_overlap_words = _int_from_env("CHUNK_OVERLAP_WORDS", 35, minimum=0)
+        llm_provider = _llm_provider_from_env()
+        aws_region = os.getenv("AWS_REGION", "").strip()
+        bedrock_model_id = os.getenv("BEDROCK_MODEL_ID", "").strip()
+
+        if llm_provider == "bedrock" and not (aws_region and bedrock_model_id):
+            raise ValueError("LLM_PROVIDER=bedrock needs AWS_REGION and BEDROCK_MODEL_ID")
 
         if chunk_overlap_words >= chunk_words:
             raise ValueError("CHUNK_OVERLAP_WORDS must be smaller than CHUNK_WORDS")
@@ -189,4 +215,7 @@ class Settings:
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             log_level=_log_level_from_env(),
+            llm_provider=llm_provider,
+            aws_region=aws_region,
+            bedrock_model_id=bedrock_model_id,
         )
