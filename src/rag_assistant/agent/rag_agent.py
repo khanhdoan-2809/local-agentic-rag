@@ -147,11 +147,6 @@ _SMALL_TALK_REPLIES = frozenset(REPLIES.values())
 
 
 def _has_document_turns(history: list[dict]) -> bool:
-    """True if an earlier answer in this chat was more than small talk.
-
-    Such a turn can change what the next question means ("what about the
-    second one?"), so the shared answer cache must not be used.
-    """
 
     return any(
         message.get("role") == "assistant"
@@ -419,8 +414,6 @@ class AgenticRAG:
         session_id: str = ""
     ) -> str:
 
-        # Anything that can change the answer must be in the key:
-        # the question, the indexed content, the model and the prompt.
         parts = [
             _normalize_question(question),
             getattr(self.retriever, "index_version", ""),
@@ -428,7 +421,6 @@ class AgenticRAG:
             SYSTEM_PROMPT,
         ]
 
-        # With a session ID, the key belongs to that chat only.
         if session_id:
             parts.insert(0, f"chat:{session_id}")
 
@@ -479,7 +471,6 @@ class AgenticRAG:
                 ],
             )
 
-        # Nothing ingested yet: say so, instead of a misleading "not found".
         if self.retriever.chunk_count == 0:
 
             return AgentResult(
@@ -541,7 +532,6 @@ class AgenticRAG:
                 cache_status=hit_status,
             )
 
-        # For the "Chat completed" log, so the hit rate can be measured.
         if self.answer_cache is None:
             cache_status = "off"
         elif len(cache_keys) == 2:
