@@ -29,11 +29,17 @@ jobs:
         run: pytest
 
   docker:
-    name: Docker build
+    name: Docker build (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+          - image: ui
+            context: ui
     steps:
       - uses: actions/checkout@v7
-      - name: Build api image
-        run: docker build -t local-agentic-rag-api .
-      - name: Build ui image
-        run: docker build -t local-agentic-rag-ui ui
+      - name: Build image
+        run: docker build -t local-agentic-rag-${{ matrix.image }} ${{ matrix.context }}

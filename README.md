@@ -370,15 +370,16 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 ```mermaid
 flowchart TD
     A["Push or pull request"] --> T["Lint and test<br/>ruff, pytest"]
-    A --> D["Docker build<br/>api and ui images"]
+    A --> D1["Docker build (api)"]
+    A --> D2["Docker build (ui)"]
 ```
 
-Both jobs run at the same time.
+All three jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
 | **Lint and test** | Installs the project with `pip install -e ".[dev]"`, then runs `ruff check .` and `pytest` |
-| **Docker build** | The `api` and `ui` images build with `docker build` |
+| **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
 
 - **CPU-only torch:** CI installs torch from the PyTorch CPU index before the project. The default Linux build pulls several GB of CUDA libraries that CI doesn't need.
 - **Not locked:** CI installs the newest versions `pyproject.toml` allows, not the exact versions in `uv.lock`. A new release of a dependency can make CI fail before it fails for you locally.
