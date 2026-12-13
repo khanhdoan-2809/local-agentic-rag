@@ -1,0 +1,50 @@
+# no build:
+# use for publishing image
+services:
+  api:
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-api:${IMAGE_TAG:-latest}
+    env_file: .env
+    environment:
+      CHROMA_PATH: /app/data/chroma
+      DOCUMENTS_PATH: /app/data/documents
+      HF_HOME: /models/hf
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./documents:/app/data/documents:ro
+      - chroma-data:/app/data/chroma
+      - hf-cache:/models/hf
+    depends_on:
+      - redis
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    restart: unless-stopped
+
+  ui:
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-ui:${IMAGE_TAG:-latest}
+    ports:
+      - "8501:8501"
+    environment:
+      API_URL: http://api:8000
+      UI_API_KEY: ${UI_API_KEY:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  chroma-data:
+  hf-cache:
+  redis-data:

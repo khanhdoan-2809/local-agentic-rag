@@ -17,6 +17,10 @@ data/models/
 build/
 dist/
 
+infra/.terraform/
+infra/*.tfstate*
+infra/terraform.tfvars
+
 .serena
 .claude
 AGENTS.md
