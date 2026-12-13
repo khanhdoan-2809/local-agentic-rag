@@ -12,6 +12,10 @@ resource "aws_instance" "server" {
     volume_size = 30
   }
 
+  credit_specification {
+    cpu_credits = "standard"
+  }
+
   metadata_options {
     http_tokens                 = "required"
     http_put_response_hop_limit = 2 # lets Docker containers use the server's role
@@ -19,6 +23,16 @@ resource "aws_instance" "server" {
 
   user_data = <<-EOF
       #!/bin/bash
+
+      # 4 GB swap: the models need ~3 GB and t3a.medium has 4 GB RAM.
+      # Low swappiness keeps the models in RAM and swaps idle memory first.
+      dd if=/dev/zero of=/swapfile bs=1M count=4096
+      chmod 600 /swapfile
+      mkswap /swapfile
+      swapon /swapfile
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+      echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf
+      sysctl -p /etc/sysctl.d/99-swappiness.conf
 
       # Install Docker
       dnf install -y docker
@@ -29,8 +43,7 @@ resource "aws_instance" "server" {
       # Create Docker Compose plugin directory
       mkdir -p /usr/local/lib/docker/cli-plugins
 
-      # Download Docker Compose
-      curl -fsSL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64 \
+      curl -fsSL https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64 \
         -o /usr/local/lib/docker/cli-plugins/docker-compose
 
       # Make Docker Compose executable
@@ -41,4 +54,8 @@ resource "aws_instance" "server" {
   EOF
 
   tags = { Name = "local-agentic-rag" }
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }

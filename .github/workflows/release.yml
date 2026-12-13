@@ -16,12 +16,23 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # Gate 2: the tag must match the version in pyproject.toml
+  # Gate 2: the tag must be on master and match the version in pyproject.toml.
+  # Every publish and deploy job needs this one, so a failed check stops them all.
   check-version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history and all branches, for the master check
+      # OIDC cannot check this: for a tag, the token only says refs/tags/v1.2.3,
+      # not which branch the commit is on.
+      - name: Tag is on master
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::$GITHUB_REF_NAME points to a commit that is not on master. Merge first, then tag master."
+            exit 1
+          fi
       - name: Tag matches pyproject.toml version
         run: |
           TAG="${GITHUB_REF_NAME#v}"

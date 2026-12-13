@@ -492,7 +492,13 @@ def ready() -> JSONResponse:
         checks["vector_store"] = f"error: {exc}"
 
     if settings.llm_provider == "bedrock":
-        checks["llm"] = "ok"
+        try:
+            import boto3
+
+            found = boto3.Session().get_credentials() is not None
+            checks["llm"] = "ok" if found else "no AWS credentials"
+        except Exception as exc:
+            checks["llm"] = f"error: {exc}"
     else:
         try:
             url = f"{settings.ollama_base_url.rstrip('/')}/models"
