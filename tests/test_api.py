@@ -5,6 +5,7 @@ from fakes import ScriptedLLM, cite_first_evidence, search_call
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
+from rag_assistant.agent.rag_agent import EMPTY_INDEX_MESSAGE
 
 
 @pytest.fixture
@@ -54,6 +55,18 @@ def test_chat_returns_an_answer_with_sources(client, indexed_app):
     assert response.status_code == 200
     assert body["session_id"]
     assert body["sources"][0]["source"] == "loan_policy.md"
+
+
+def test_chat_on_an_empty_index_says_so_without_the_llm(monkeypatch, app):
+    app.agent.llm = ScriptedLLM([])  # the API would return 502 if the LLM were called
+    monkeypatch.setattr(api, "get_application", lambda: app)
+
+    response = TestClient(api.app).post("/api/chat", json={"message": "What is the max LTV?"})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["answer"] == EMPTY_INDEX_MESSAGE
+    assert body["sources"] == []
 
 
 def test_chat_rejects_an_empty_message(client):

@@ -16,6 +16,7 @@ class OllamaChatClient:
 
         self.model = settings.ollama_model
         self.timeout_seconds = float(settings.llm_timeout_seconds)
+        self.keep_alive = settings.llm_keep_alive
 
         self.client = OpenAI(
             base_url=settings.ollama_base_url,
@@ -69,6 +70,11 @@ class OllamaChatClient:
             # Ollama's OpenAI-compatible endpoint supports tools,
             # but this implementation does not send tool_choice.
             kwargs["tools"] = tools
+
+        if self.keep_alive:
+            # Not an OpenAI field: Ollama reads it to decide when to unload the
+            # model. Sent every time, so no request falls back to the 5 min default.
+            kwargs["extra_body"] = {"keep_alive": self.keep_alive}
 
         # One chat can call the LLM several times; the times add up under "llm".
         with timed("llm"):

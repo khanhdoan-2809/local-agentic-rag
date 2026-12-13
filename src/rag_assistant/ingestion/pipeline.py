@@ -82,7 +82,8 @@ class IngestionPipeline:
         summary = {
             "files": 0,
             "chunks": 0,
-            "skipped": 0
+            "skipped": 0,
+            "unchanged": 0,
         }
 
         current_sources = {
@@ -90,11 +91,17 @@ class IngestionPipeline:
             for path in files
         }
 
-        existing_sources = {
-            str(item["metadata"].get("source", ""))
-            for item in self.store.get_all()
-            if item.get("metadata", {}).get("source")
-        }
+        # source -> chunk IDs already in the index.
+        indexed_ids: dict[str, set[str]] = {}
+
+        for item in self.store.get_all():
+
+            source = item.get("metadata", {}).get("source")
+
+            if source:
+                indexed_ids.setdefault(str(source), set()).add(item["id"])
+
+        existing_sources = set(indexed_ids)
 
         for path in files:
 
@@ -125,6 +132,14 @@ class IngestionPipeline:
                 self.store.delete_source(source)
 
                 summary["skipped"] += 1
+                continue
+
+            # Chunk IDs hash source, page, position and text, so the same
+            # IDs mean the same chunks: skip the expensive embedding step.
+            # (A different embedding model is blocked by ChromaStore.)
+            if {chunk.chunk_id for chunk in chunks} == indexed_ids.get(source):
+
+                summary["unchanged"] += 1
                 continue
 
             # Embed all chunks in batches.

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
 import time
 import urllib.request
 import uuid
@@ -58,6 +60,18 @@ async def lifespan(app: FastAPI):
             rate_limit_per_minute=settings.rate_limit_per_minute,
         ),
     )
+
+    # Build the app before serving: no first request pays for it, and two
+    # early requests (e.g. a health check and a chat) can't both build it.
+    application = await asyncio.to_thread(get_application)
+
+    if application.settings.warmup_on_startup:
+        # In the background, so /health answers while the models load.
+        threading.Thread(
+            target=application.warm_up,
+            name="model-warmup",
+            daemon=True,
+        ).start()
 
     yield
 
@@ -155,8 +169,6 @@ async def log_requests(request: Request, call_next):
         end_request(tokens)
 
 
-# Adds an "Authorize" button to /docs, and reads the X-API-Key header.
-# auto_error=False: we raise our own 401 so the message is consistent.
 api_key_header = APIKeyHeader(
     name="X-API-Key",
     auto_error=False,
@@ -320,6 +332,7 @@ def ingest(
             files=summary["files"],
             chunks=summary["chunks"],
             skipped=summary["skipped"],
+            unchanged=summary["unchanged"],
             indexed_chunks_total=indexed_chunks_total,
         ),
     )
@@ -432,6 +445,9 @@ def chat(
             searches=actions.count("search_documents"),
             sources=len(result.sources),
             cache_hit=cache_hit,
+            # hit | chat_hit | miss | chat_miss | off | not_checked
+            cache_status=result.cache_status,
+            small_talk="small_talk" in actions,
             timings_ms=get_timings(),
         ),
     )
@@ -486,9 +502,14 @@ def ready() -> JSONResponse:
     except Exception as exc:
         checks["llm"] = f"unreachable: {exc}"
 
+    # Not ready while the models are still loading. "failed" does not block:
+    # the checks above (or the logs) show what is wrong.
+    checks["warmup"] = getattr(application, "warmup_status", "off")
+
     ok = (
         checks["vector_store"] == "ok"
         and checks["llm"] == "ok"
         and checks.get("indexed_chunks", 0) > 0
+        and checks["warmup"] not in ("pending", "running")
     )
     return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, **checks})

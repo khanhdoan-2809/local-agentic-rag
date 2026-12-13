@@ -29,6 +29,43 @@ def test_reingest_does_not_duplicate_chunks(indexed_app):
     assert indexed_app.store.count() == before
 
 
+def _count_embedded_texts(app) -> list[int]:
+    """Wrap the ingestion embedder and record how many texts each call embeds."""
+    calls: list[int] = []
+    real_embed = app.ingestion.embedder.embed
+
+    def counting_embed(texts):
+        calls.append(len(texts))
+        return real_embed(texts)
+
+    app.ingestion.embedder.embed = counting_embed
+    return calls
+
+
+def test_reingest_skips_unchanged_files(indexed_app):
+    calls = _count_embedded_texts(indexed_app)
+
+    summary = indexed_app.ingestion.ingest()
+
+    assert calls == []
+    assert summary["unchanged"] == 2
+    assert summary["files"] == 0
+
+
+def test_edited_file_is_reembedded(indexed_app, documents):
+    calls = _count_embedded_texts(indexed_app)
+    (documents / "api_standard.md").write_text(
+        "# API Standard\nEvery call must use TLS 1.3.", encoding="utf-8"
+    )
+
+    summary = indexed_app.ingestion.ingest()
+
+    assert summary["files"] == 1
+    assert summary["unchanged"] == 1
+    assert len(calls) == 1
+    assert indexed_app.retriever.search("TLS 1.3")[0].source == "api_standard.md"
+
+
 def test_deleted_file_is_removed_from_the_index(indexed_app, documents):
     (documents / "api_standard.md").unlink()
 

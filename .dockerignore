@@ -4,8 +4,9 @@
 .vscode
 .ruff_cache
 .pytest_cache
-__pycache__
-*.egg-info
+# **/ also matches inside src/ (a plain name only matches at the top level)
+**/__pycache__
+**/*.egg-info
 .env
 data/
 main.py

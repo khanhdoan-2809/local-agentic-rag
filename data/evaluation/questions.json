@@ -1,26 +1,50 @@
 [
   {
-    "question": "What documents are required for a standard loan application?",
+    "question": "Cá nhân bao nhiêu tuổi thì đủ điều kiện vay vốn tại tổ chức tín dụng?",
     "expected_sources": [
-      "sample_loan_policy.md"
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
     ]
   },
   {
-    "question": "What is the sample maximum loan-to-value ratio?",
+    "question": "Ngân hàng có được cho khách hàng vay tiền để mua vàng miếng không?",
     "expected_sources": [
-      "sample_loan_policy.md"
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
     ]
   },
   {
-    "question": "How should downstream service timeouts and retries be handled?",
+    "question": "Khi khách hàng không trả được nợ đúng hạn, ngân hàng có thể điều chỉnh kỳ hạn trả nợ hoặc gia hạn nợ như thế nào?",
     "expected_sources": [
-      "sample_api_standard.md"
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
     ]
   },
   {
-    "question": "What information must not be written to application logs?",
+    "question": "Khi cho vay qua phương tiện điện tử, ngân hàng phải nhận biết và xác minh thông tin khách hàng ra sao?",
     "expected_sources": [
-      "sample_api_standard.md"
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ]
+  },
+  {
+    "question": "Nhân viên ngân hàng có được tiết lộ hoặc cung cấp thông tin khách hàng cho người khác không?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ]
+  },
+  {
+    "question": "Giá trị thực của vốn điều lệ được xác định như thế nào so với vốn pháp định?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ]
+  },
+  {
+    "question": "Dư nợ cấp tín dụng đối với một khách hàng được phép tối đa bao nhiêu phần trăm vốn tự có trong năm 2026?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ]
+  },
+  {
+    "question": "Tiền thu được từ xử lý tài sản bảo đảm của khoản nợ xấu được ưu tiên thanh toán theo thứ tự nào?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
     ]
   }
 ]

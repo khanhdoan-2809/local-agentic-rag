@@ -54,3 +54,5 @@ class AgentResult:
     session_id: str
     activities: list[Activity] = field(default_factory=list)
     sources: list[RetrievedChunk] = field(default_factory=list)
+    # Answer cache: hit | chat_hit | miss | chat_miss | off | not_checked.
+    cache_status: str = "not_checked"

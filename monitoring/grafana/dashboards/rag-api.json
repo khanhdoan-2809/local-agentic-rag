@@ -156,11 +156,46 @@
       "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
     },
     {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Average time per step (slowest first)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 7},
+      "targets": [
+        {
+          "expr": "sort_desc(sum by (step) (increase(rag_step_duration_seconds_sum[$__range])) / (sum by (step) (increase(rag_step_duration_seconds_count[$__range])) > 0))",
+          "instant": true,
+          "legendFormat": "{{step}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Total time in each step / number of times it ran, over the selected time range. Exact averages, not estimated from buckets like the p95 panel. One run = one LLM call, one embedding, one rerank... A chat that searches twice runs embed, dense, bm25 and rerank twice. Startup warm-up adds one llm call. A question asked while models are still loading makes embed and rerank look slow: pick a range without restarts to see normal times.",
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "decimals": 2,
+          "color": {"mode": "fixed", "fixedColor": "blue"},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]}
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 9,
       "type": "logs",
       "title": "API logs (filter with the request_id box above)",
       "datasource": {"type": "loki", "uid": "loki"},
-      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 12},
+      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 12},
       "targets": [
         {
           "expr": "{service=\"api\"} | json | request_id=~\"$request_id\"",

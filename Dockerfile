@@ -1,25 +1,33 @@
+FROM python:3.11-slim AS lock
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
+
+WORKDIR /lock
+COPY pyproject.toml uv.lock ./
+RUN uv export --locked --no-dev --no-emit-project --no-hashes --no-annotate > all.txt \
+ && sed -n 's/^torch==\([^ ;]*\).*/\1/p' all.txt | head -n 1 > torch-version \
+ && grep -vE '^(torch|triton|nvidia-|cuda-)' all.txt > requirements.txt
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/models/hf
 
-# uv binary, pinned to the same version used locally
-COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
-
 WORKDIR /app
 
-# Layer 1: CPU-only torch (avoids ~3 GB of CUDA wheels)
-RUN uv pip install --system --no-cache \
-    torch --index-url https://download.pytorch.org/whl/cpu
+COPY --from=lock /lock/torch-version /tmp/torch-version
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
+    uv pip install --system --no-cache "torch==$(cat /tmp/torch-version)" \
+      --index-url https://download.pytorch.org/whl/cpu \
+ && rm -rf /usr/local/lib/python3.*/site-packages/torch/test
 
-# Layer 2: dependencies only, cached until pyproject.toml changes
-COPY pyproject.toml README.md ./
-RUN uv pip install --system --no-cache -r pyproject.toml
+COPY --from=lock /lock/requirements.txt /tmp/requirements.txt
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
+    uv pip install --system --no-cache --no-deps -r /tmp/requirements.txt
 
-# Layer 3: your code (changes often, so it goes last)
-COPY src ./src
-RUN uv pip install --system --no-cache --no-deps -e .
+ENV PYTHONPATH=/app/src
+COPY --link src ./src
 
 EXPOSE 8000
 CMD ["uvicorn", "rag_assistant.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

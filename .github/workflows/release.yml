@@ -32,8 +32,13 @@ jobs:
             exit 1
           fi
 
+  # Trivy scan of the images before they are published. It only reports
+  # (results in the job log) and never blocks a release.
+  image-scan:
+    uses: ./.github/workflows/image-scan.yml
+
   publish-images:
-    needs: [ci, check-version]
+    needs: [ci, check-version, image-scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read

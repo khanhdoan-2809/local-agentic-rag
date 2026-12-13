@@ -71,10 +71,14 @@ class FakeReranker:
 
 
 class FakeRetriever:
-    """Returns fixed results and records every query the agent sent."""
+    """Returns fixed results and records every query the agent sent.
 
-    def __init__(self, results: list[RetrievedChunk]) -> None:
+    The fake index counts as non-empty unless a test sets chunk_count=0.
+    """
+
+    def __init__(self, results: list[RetrievedChunk], chunk_count: int = 10) -> None:
         self.results = results
+        self.chunk_count = chunk_count
         self.queries: list[str] = []
 
     def search(self, query: str) -> list[RetrievedChunk]:

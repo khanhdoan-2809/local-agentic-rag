@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,46 @@ def _int_from_env(name: str, default: int, minimum: int = 1) -> int:
         raise ValueError(f"{name} must be >= {minimum}")
 
     return value
+
+
+def _bool_from_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+
+    if not raw:
+        return default
+
+    if raw in ("1", "true", "yes", "on"):
+        return True
+
+    if raw in ("0", "false", "no", "off"):
+        return False
+
+    raise ValueError(f"{name} must be true or false; received {raw!r}")
+
+
+def _keep_alive_from_env(default: str = "-1") -> str:
+    """
+    LLM_KEEP_ALIVE as the duration Ollama expects, e.g. "-1s" or "30m".
+
+    A bare number means seconds (like Ollama's own setting): -1 = forever.
+    Empty = send nothing, so Ollama uses its default (5 minutes).
+    """
+
+    raw = os.getenv("LLM_KEEP_ALIVE", default).strip()
+
+    if not raw:
+        return ""
+
+    if re.fullmatch(r"-?\d+", raw):
+        return f"{raw}s"
+
+    if re.fullmatch(r"-?\d+(ms|s|m|h)", raw):
+        return raw
+
+    raise ValueError(
+        "LLM_KEEP_ALIVE must be seconds (-1 = forever) or a duration "
+        f"like 30m or 24h; received {raw!r}"
+    )
 
 
 def _log_level_from_env(default: str = "INFO") -> str:
@@ -68,15 +109,28 @@ class Settings:
     max_history_messages: int
     llm_timeout_seconds: int
 
+    # Torch CPU threads for the embedding model. 0 = every logical core.
+    # Keep uvicorn workers x threads <= cores, or threads fight each other.
+    embedding_threads: int = 0
+
     # Whole-request time budget for /api/chat (all LLM calls together).
     request_timeout_seconds: int = 180
+
+    # How long Ollama keeps the chat model in memory after each request,
+    # sent with every call. "-1s" = forever: no cold start after idle time.
+    llm_keep_alive: str = "-1s"
+
+    # Load the chat, embedding and reranker models when the API starts,
+    # so the first question does not pay for loading them.
+    warmup_on_startup: bool = True
 
     # Cache. Empty redis_url = in-memory caches (tests, quick local runs).
     redis_url: str = ""
     embedding_cache_size: int = 2048
     embedding_cache_ttl_seconds: int = 7 * 24 * 3600
     answer_cache_size: int = 256
-    answer_cache_ttl_seconds: int = 3600
+    # Safe to keep long: the key changes when the documents, model or prompt change.
+    answer_cache_ttl_seconds: int = 7 * 24 * 3600
 
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
@@ -98,14 +152,17 @@ class Settings:
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
             ollama_api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
-            embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
-            embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 384),
+            # Multilingual models, so Vietnamese questions and documents work.
+            embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+            embedding_dimension=_int_from_env("EMBEDDING_DIMENSION", 1024),
             embedding_batch_size=_int_from_env("EMBEDDING_BATCH_SIZE", 32),
+            embedding_threads=_int_from_env("EMBEDDING_THREADS", 0, minimum=0),
             reranker_model=os.getenv(
-                "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+                "RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
             ),
             chroma_path=_path_from_env("CHROMA_PATH", "data/chroma"),
-            chroma_collection=os.getenv("CHROMA_COLLECTION", "knowledge_base"),
+            # A new embedding model needs its own collection (vectors cannot be mixed).
+            chroma_collection=os.getenv("CHROMA_COLLECTION", "knowledge_base_bge_m3"),
             documents_path=_path_from_env("DOCUMENTS_PATH", "data/documents"),
             chunk_words=chunk_words,
             chunk_overlap_words=chunk_overlap_words,
@@ -117,6 +174,8 @@ class Settings:
             max_history_messages=_int_from_env("MAX_HISTORY_MESSAGES", 10),
             llm_timeout_seconds=_int_from_env("LLM_TIMEOUT_SECONDS", 120),
             request_timeout_seconds=_int_from_env("REQUEST_TIMEOUT_SECONDS", 180),
+            llm_keep_alive=_keep_alive_from_env(),
+            warmup_on_startup=_bool_from_env("WARMUP_ON_STARTUP", True),
             redis_url=os.getenv("REDIS_URL", ""),
             embedding_cache_size=_int_from_env("EMBEDDING_CACHE_SIZE", 2048),
             embedding_cache_ttl_seconds=_int_from_env(
@@ -124,7 +183,9 @@ class Settings:
             ),
             # 0 turns the answer cache off.
             answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
-            answer_cache_ttl_seconds=_int_from_env("ANSWER_CACHE_TTL_SECONDS", 3600, minimum=0),
+            answer_cache_ttl_seconds=_int_from_env(
+                "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
+            ),
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             log_level=_log_level_from_env(),
