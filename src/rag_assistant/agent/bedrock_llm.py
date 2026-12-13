@@ -1,9 +1,3 @@
-"""Bedrock chat client with the same complete() as OllamaChatClient.
-
-The agent speaks OpenAI format. This client translates each request to the
-Bedrock Converse API and the reply back, so the agent loop does not change.
-"""
-
 from __future__ import annotations
 
 import json
@@ -16,8 +10,6 @@ from ..observability import timed
 
 
 def to_converse(messages: list[dict], tools: list[dict] | None) -> dict:
-    """OpenAI messages -> converse() arguments."""
-
     system = []
     turns = []  # Converse: user and assistant turns must alternate
     used_tools = []
@@ -43,7 +35,6 @@ def to_converse(messages: list[dict], tools: list[dict] | None) -> dict:
             add("user", [{"text": text}] if text else [])
 
         elif role == "assistant":
-            # No empty text block: Converse rejects it.
             blocks = [{"text": text}] if text else []
             for call in message.get("tool_calls") or []:
                 used_tools.append(call["function"]["name"])
@@ -55,7 +46,6 @@ def to_converse(messages: list[dict], tools: list[dict] | None) -> dict:
             add("assistant", blocks)
 
         elif role == "tool":
-            # A tool result goes inside a user turn.
             add("user", [{"toolResult": {
                 "toolUseId": message["tool_call_id"],
                 "content": [{"text": text}],
@@ -87,8 +77,6 @@ def to_converse(messages: list[dict], tools: list[dict] | None) -> dict:
 
 
 def from_converse(response: dict) -> SimpleNamespace:
-    """converse() reply -> the OpenAI shape the agent reads: .choices[0].message."""
-
     blocks = response["output"]["message"]["content"]
 
     tool_calls = [
