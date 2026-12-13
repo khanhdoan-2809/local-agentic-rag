@@ -458,8 +458,6 @@ class AgenticRAG:
             session_id or str(uuid.uuid4())
         )
 
-        # Small talk ("hi", "tên bạn là gì"): answer at once, with no LLM call
-        # or search. Only an exact whole-message match counts (see small_talk.py).
         small_talk = small_talk_reply(question)
 
         if small_talk is not None:
