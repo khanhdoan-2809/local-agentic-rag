@@ -369,27 +369,22 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 
 ```mermaid
 flowchart TD
-    A["Push or pull request"] --> L["Lint<br/>ruff, compose config, Trivy repo scan"]
-    A --> T["Tests<br/>pytest with locked dependencies"]
+    A["Push or pull request"] --> T["Lint and test<br/>ruff, pytest"]
     A --> D["Docker build<br/>api and ui images"]
 ```
 
-All jobs run at the same time, so a run takes as long as the slowest job, not the sum.
+Both jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint** | `ruff`, `docker compose config` (all profiles), and a Trivy scan of the repo |
-| **Tests** | `pytest` with the exact versions from `uv.lock` |
-| **Docker build** | The `api` and `ui` images build. Skipped when no file that goes into an image changed (see below) |
+| **Lint and test** | Installs the project with `pip install -e ".[dev]"`, then runs `ruff check .` and `pytest` |
+| **Docker build** | The `api` and `ui` images build with `docker build` |
 
-The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It isn't run on every push because loading the image into Docker for the scan took about a minute. A weekly scan also catches new CVEs in the base images, which appear without any code change.
+- **CPU-only torch:** CI installs torch from the PyTorch CPU index before the project. The default Linux build pulls several GB of CUDA libraries that CI doesn't need.
+- **Not locked:** CI installs the newest versions `pyproject.toml` allows, not the exact versions in `uv.lock`. A new release of a dependency can make CI fail before it fails for you locally.
+- **No caching:** every run downloads dependencies and builds the images from scratch, so a run takes a few minutes.
 
-- **Locked versions:** CI and the API image install from `uv.lock`, so they use the same versions you run. The one exception is torch: the lock has the CUDA build for Linux (several GB), so CI and the image install the same torch version, CPU-only.
-- **Trivy** looks for known vulnerabilities (CVEs) in dependencies and images, committed secrets, and risky Dockerfile settings. It only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. It does not fail CI yet (`exit-code: "0"`). To make findings fail CI, change it to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
-- **Fast reruns:** uv downloads and Docker layers are cached between runs. In the [Dockerfile](Dockerfile), torch and the other dependencies are rebuilt only when their locked versions change. The code is the last layer, copied with `COPY --link` and found through `PYTHONPATH` (no `pip install -e .`). Docker can then build it without downloading the 1.5 GB of dependency layers from the cache, so a code change rebuilds in seconds.
-- **Smaller API image:** uv is mounted only while installing, so it isn't shipped (42 MB), and torch's C++ test programs (`torch/test`, 109 MB) are removed. The compressed image went from 477 MB to 418 MB.
-- **Skipped Docker builds:** [`docker-changed.sh`](.github/scripts/docker-changed.sh) compares the push or pull request with its base commit. The images are built only if one of these changed: `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, `src/`, `ui/`, `ci.yml` or the script itself. A push that changes only docs, `README.md`, tests or monitoring files skips the build, and the job log shows a notice saying so. When there is no base commit to compare with (a manual run, a new tag, a force push), the images are always built. If you add a folder that the Dockerfile copies, add it to the script too.
-- **Pinned actions:** actions without a major version tag (`setup-uv`, `trivy-action`) are pinned to a commit SHA.
+The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
 
 The chat model does not run in CI (no GPU): tests use a fake LLM.
 
@@ -413,7 +408,7 @@ flowchart TD
 | **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
 | **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
 | **Image scan** | Reuses `image-scan.yml`: a Trivy scan of both images before they are published. It only reports, so it never blocks a release |
-| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR). It reuses the Docker layers the CI job just built, so it doesn't build them again |
+| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
 
 ### Make a release
@@ -459,6 +454,7 @@ docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
 - **Use the version tag to deploy, not `latest`.** A version tag always points to the same image, so you know what is running, and a rollback just means using the previous tag. `latest` moves with every release.
 - **Visibility:** a new GHCR package can start out private. If `docker pull` says `denied`, open the package on GitHub (profile → **Packages**) → **Package settings** and change its visibility. This is needed once per image.
 - The images do not include the Hugging Face models: they download on first start into the `hf-cache` volume.
+- **API image layers:** the [Dockerfile](Dockerfile) installs CPU-only torch, then the other dependencies at the `uv.lock` versions, then copies the code last (found through `PYTHONPATH`, no `pip install -e .`). A code change rebuilds only the last layer. uv is mounted only while installing and `torch/test` is removed, so the compressed image is about 418 MB.
 
 ## Project structure
 

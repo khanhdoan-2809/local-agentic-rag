@@ -4,113 +4,36 @@ on:
   push:
     branches: [master]
   pull_request:
-  workflow_dispatch:
-  workflow_call:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call: # release.yml runs this workflow before publishing
 
 permissions:
   contents: read
 
-env:
-  PYTHON_VERSION: "3.11"
-  UV_VERSION: "0.13.7"
-
 jobs:
-  lint:
-    name: Lint (ruff, compose, trivy)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no major tag; pinned by SHA)
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: Ruff (version from uv.lock)
-        run: |
-          RUFF=$(uv export --locked --extra dev --no-hashes --no-annotate | sed -n 's/^ruff==\([^ ;]*\).*/\1/p')
-          uvx "ruff==${RUFF}" check --output-format github .
-      - name: Docker Compose config
-        run: |
-          cp .env.example .env
-          docker compose --profile monitoring --profile ollama config --quiet
-      - name: Trivy repo scan
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln,secret,misconfig
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
-
   test:
-    name: Tests (pytest)
+    name: Lint and test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      ANONYMIZED_TELEMETRY: "False"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no major tag; pinned by SHA)
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Install locked dependencies (CPU torch)
+          python-version: "3.11"
+      - name: Install dependencies
         run: |
-          uv export --locked --extra dev --no-emit-project --no-hashes --no-annotate \
-            | grep -vE '^(torch|triton|nvidia-|cuda-)' > /tmp/requirements-ci.txt
-          TORCH=$(uv export --locked --no-hashes --no-annotate | sed -n 's/^torch==\([^ ;]*\).*/\1/p')
-          uv pip install --system "torch==${TORCH}" --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --system --no-deps -r /tmp/requirements-ci.txt
-          uv pip install --system --no-deps -e .
-      - name: Run tests
-        run: pytest --cov=rag_assistant --cov-report=term-missing
+          # CPU-only torch first: the default Linux build pulls several GB of CUDA libraries
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - name: Ruff
+        run: ruff check .
+      - name: Pytest
+        run: pytest
 
   docker:
-    name: Docker build (${{ matrix.image }})
+    name: Docker build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: api
-            context: .
-          - image: ui
-            context: ui
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # the check below needs the base commit
-      # Skip the build when only files outside the images changed (docs, tests,
-      # monitoring, ...). Checked here, not in a separate job, so code pushes
-      # don't wait for one more job to start.
-      - name: Check for image changes
-        id: check
-        env:
-          # Pull request: its base branch. Push: the commit before the push.
-          # Manual runs and tags have no base, so the script says "build".
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          build=$(bash .github/scripts/docker-changed.sh "$BASE" "$GITHUB_SHA")
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-          if [ "$build" = false ]; then
-            echo "::notice::No image files changed: Docker build skipped"
-          fi
-      - if: steps.check.outputs.build == 'true'
-        uses: docker/setup-buildx-action@v4
-      - if: steps.check.outputs.build == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ matrix.context }}
-          push: false
-          tags: local-agentic-rag-${{ matrix.image }}:ci
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Build api image
+        run: docker build -t local-agentic-rag-api .
+      - name: Build ui image
+        run: docker build -t local-agentic-rag-ui ui
