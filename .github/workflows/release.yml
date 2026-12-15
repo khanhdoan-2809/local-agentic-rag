@@ -16,12 +16,23 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # Gate 2: the tag must match the version in pyproject.toml
+  # Gate 2: the tag must be on master and match the version in pyproject.toml.
+  # Every publish and deploy job needs this one, so a failed check stops them all.
   check-version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history and all branches, for the master check
+      # OIDC cannot check this: for a tag, the token only says refs/tags/v1.2.3,
+      # not which branch the commit is on.
+      - name: Tag is on master
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::$GITHUB_REF_NAME points to a commit that is not on master. Merge first, then tag master."
+            exit 1
+          fi
       - name: Tag matches pyproject.toml version
         run: |
           TAG="${GITHUB_REF_NAME#v}"
@@ -107,16 +118,23 @@ jobs:
           # Build the URL to download the production Docker Compose file
           COMPOSE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/compose.prod.yml"
           
-          # Create a JSON file containing commands to execute on the EC2 instance
+          # Create a JSON file containing commands to execute on the EC2 instance.
+          # JSON allows no comments, so they are here instead:
+          #   set -e          stop at the first failing command
+          #   cd /opt/rag     the application directory
+          #   curl ...        download the production Compose file of this tag
+          #   IMAGE_TAG       the Docker image tag for this deployment
+          #   pull, up -d     pull the images for this tag and start them
+          #   curl /health    wait until the API answers (up to 5 minutes)
           cat > params.json <<EOF
           {"commands": [
-            "set -e", # Stop execution if any command fails
-            "cd /opt/rag", # Navigate to the application directory
-            "curl -fsSL ${COMPOSE_URL} -o compose.yml", # Download the production Compose file
-            "export IMAGE_TAG=${TAG}", # Set the Docker image tag for this deployment
-            "docker compose pull", # Pull the latest images for this tag
-            "docker compose up -d", # Start or update containers in the background
-            "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health" # Wait until the application health check succeeds
+            "set -e",
+            "cd /opt/rag",
+            "curl -fsSL ${COMPOSE_URL} -o compose.yml",
+            "export IMAGE_TAG=${TAG}",
+            "docker compose pull",
+            "docker compose up -d",
+            "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health"
           ]}
           EOF
           

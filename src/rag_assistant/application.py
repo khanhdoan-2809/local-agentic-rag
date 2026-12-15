@@ -4,6 +4,7 @@ import logging
 import time
 
 from .agent import AgenticRAG, OllamaChatClient
+from .agent.bedrock_llm import BedrockChatClient
 from .cache import (
     CachedEmbedder,
     create_cache,
@@ -132,7 +133,11 @@ class Application:
         self.agent = AgenticRAG(
             settings=self.settings,
             retriever=self.retriever,
-            llm=OllamaChatClient(self.settings),
+            llm=(
+                BedrockChatClient(self.settings)
+                if self.settings.llm_provider == "bedrock"
+                else OllamaChatClient(self.settings)
+            ),
             answer_cache=self.answer_cache,
         )
 

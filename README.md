@@ -91,7 +91,7 @@ Open `http://127.0.0.1:8000/docs`.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store (at least one chunk), Ollama model and model warm-up |
+| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
 | `GET /metrics` | No | Prometheus metrics (counts and timings only) |
 | `POST /api/ingest` | Yes | Index files in `data/documents` |
 | `POST /api/chat` | Yes | Ask a question |
@@ -372,14 +372,16 @@ flowchart TD
     A["Push or pull request"] --> T["Lint and test<br/>ruff, pytest"]
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
+    A --> TF["Terraform<br/>fmt, validate"]
 ```
 
-All three jobs run at the same time.
+All four jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
 | **Lint and test** | Installs the project with `pip install -e ".[dev]"`, then runs `ruff check .` and `pytest` |
 | **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
+| **Terraform** | In `infra/`: `terraform fmt -check`, then `terraform init -backend=false` and `terraform validate`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
 - **CPU-only torch:** CI installs torch from the PyTorch CPU index before the project. The default Linux build pulls several GB of CUDA libraries that CI doesn't need.
 - **Not locked:** CI installs the newest versions `pyproject.toml` allows, not the exact versions in `uv.lock`. A new release of a dependency can make CI fail before it fails for you locally.
@@ -396,7 +398,7 @@ Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publis
 ```mermaid
 flowchart TD
     A["Push tag v0.2.0"] --> C["CI<br/>same lint, tests and Docker build"]
-    A --> V["Version check<br/>tag matches pyproject.toml"]
+    A --> V["Version check<br/>tag on master, matches pyproject.toml"]
     A --> S["Image scan<br/>Trivy, report only"]
     C --> P["Publish images<br/>api and ui to GHCR"]
     V --> P
@@ -407,7 +409,7 @@ flowchart TD
 | Job | What it does |
 |---|---|
 | **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
-| **Version check** | Fails if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`) |
+| **Version check** | Fails if the tagged commit is not on `master`, or if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`). Publish, release and deploy all wait for it, so a tag on an unmerged branch ships nothing |
 | **Image scan** | Reuses `image-scan.yml`: a Trivy scan of both images before they are published. It only reports, so it never blocks a release |
 | **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
@@ -415,7 +417,7 @@ flowchart TD
 
 ### Make a release
 
-Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`. Bump the version, commit, then push a tag:
+Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`. Merge your work into `master` first: the release refuses tags on other branches. On `master`, bump the version, commit, then push a tag:
 
 ```powershell
 uv version 0.3.0
@@ -462,7 +464,7 @@ docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
 
 One EC2 server runs the same Docker stack as your machine (API, UI, Redis). Terraform creates the server, and every release tag deploys to it automatically.
 
-> **Status:** the server, its Bedrock permission and the deploy pipeline are ready. The app still calls Ollama, which does not run on the server, so `/health` and ingest work there but chat does not yet. The Bedrock chat client comes next.
+> **Chat:** the server sets `LLM_PROVIDER=bedrock`, so chat runs on Amazon Bedrock with the server's instance role. Locally the default is still Ollama.
 
 ```mermaid
 flowchart TD
@@ -478,19 +480,36 @@ All files are in `infra/`, one file per kind of resource:
 
 | File | Creates |
 |---|---|
-| `ec2.tf` | The server: Amazon Linux 2023, `t3.large`, 30 GB disk, Docker + Compose installed at first boot |
-| `iam.tf` | The server's role: call Bedrock (`bedrock:InvokeModel`) and accept SSM commands |
+| `ec2.tf` | The server: Amazon Linux 2023, `t3a.medium` (2 vCPU, 4 GB), 30 GB disk, a 4 GB swap file, Docker + Compose (pinned version) installed at first boot |
+| `iam.tf` | The server's role: call **one** Bedrock model (`bedrock:InvokeModel` on `bedrock_model_id` only) and accept SSM commands |
 | `network.tf` | Security group: only your IP can reach the API (`8000`) and UI (`8501`). SSH is closed |
-| `github_oidc.tf` | GitHub OIDC provider and the `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to this one server |
-| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`), outputs and provider version |
+| `github_oidc.tf` | The `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to this one server. It uses the account's GitHub OIDC provider, which it reads but does not create: an account has only one, shared by all projects |
+| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`, `bedrock_model_id`), outputs, the Terraform and provider versions (`~> 6.0`), and where the state lives (S3) |
+| `.terraform.lock.hcl` | The exact provider version and its checksums, like `uv.lock`. Committed. `terraform init -upgrade` moves it to a newer 6.x |
 
 - **No AWS keys anywhere:** the server uses its instance role, and GitHub Actions trades its OIDC token for credentials that last about an hour.
 - **No SSH:** commands reach the server through AWS Systems Manager (SSM), so port 22 stays closed.
 - `http_put_response_hop_limit = 2` lets the Docker containers use the server's role.
+- **The server is not rebuilt by surprise:** `ec2.tf` ignores changes to `ami` and `user_data`. A new Amazon Linux image would otherwise replace the server (and its data), and a `user_data` edit would stop and start it, which changes its public IP. So a `user_data` edit (for example a new Compose version) only reaches a **new** server. On the running one, make the same change by hand in an SSM session.
 
 ### 1. Create the AWS resources
 
 Requirements: [Terraform](https://developer.hashicorp.com/terraform/install), the AWS CLI (`aws configure`) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). In the Bedrock console, enable access to the model you want to use.
+
+The account also needs the GitHub OIDC provider. Check with `aws iam list-open-id-connect-providers`. If there is no `token.actions.githubusercontent.com` in the list, create it once:
+
+```powershell
+aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+```
+
+The Terraform state lives in an S3 bucket (see `backend "s3"` in `infra/versions.tf`). Terraform cannot keep its state in a bucket it creates itself, so the bucket is created once by hand. Bucket names are global: if you use your own AWS account, pick a new name and put it in `versions.tf` too.
+
+```powershell
+aws s3api create-bucket --bucket khanhdoan-2809-rag-tfstate --region us-east-1
+aws s3api put-bucket-versioning --bucket khanhdoan-2809-rag-tfstate --versioning-configuration Status=Enabled
+```
+
+New buckets are private and encrypted by default. Versioning keeps every old version of the state, so a bad write can be undone.
 
 Create `infra/terraform.tfvars` (git-ignored) with your public IP:
 
@@ -508,7 +527,7 @@ terraform apply
 terraform output   # instance_id, public_ip, deploy_role_arn
 ```
 
-The Terraform state stays on your machine (`infra/*.tfstate`, git-ignored). Do not delete it: Terraform needs it to change or destroy the resources.
+The Terraform state is in S3 (`local-agentic-rag/terraform.tfstate`), so it survives a lost laptop, and any machine with access to the account can run Terraform. `use_lockfile = true` puts a lock file next to it while a command runs, so two `apply` runs cannot change things at the same time. Do not delete the bucket while the resources exist: Terraform needs the state to change or destroy them.
 
 ### 2. Set up the server once
 
@@ -523,11 +542,16 @@ sudo tee /opt/rag/.env > /dev/null <<'EOF'
 API_KEYS=demo:<key1>,ui:<key2>
 UI_API_KEY=<key2>
 RATE_LIMIT_PER_MINUTE=10
+LLM_PROVIDER=bedrock
+AWS_REGION=ap-southeast-1
+BEDROCK_MODEL_ID=apac.amazon.nova-micro-v1:0
 EOF
 sudo mkdir -p /opt/rag/documents
 sudo curl -fsSL -o /opt/rag/documents/sample_loan_policy.md \
   https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/master/data/documents/sample_loan_policy.md
 ```
+
+The last three lines send chat to Bedrock. Without them the server falls back to Ollama, which does not run there. `BEDROCK_MODEL_ID` must be a model you enabled in the Bedrock console, in that region, and the same as `bedrock_model_id` in Terraform: the server's role may call that one model only. To switch models, change both, then `terraform apply`.
 
 Make both GHCR packages public (see [Docker images](#docker-images)), or the server cannot pull them.
 
@@ -538,7 +562,7 @@ In GitHub: **Settings → Secrets and variables → Actions → Variables**, add
 | Variable | Value |
 |---|---|
 | `AWS_DEPLOY_ROLE_ARN` | `terraform output deploy_role_arn` |
-| `AWS_REGION` | `us-east-1` |
+| `AWS_REGION` | `ap-southeast-1` |
 | `EC2_INSTANCE_ID` | `terraform output instance_id` |
 
 These are variables, not secrets: none of them gives access on its own.
@@ -575,20 +599,40 @@ Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` f
 | Symptom | Cause |
 |---|---|
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The run is not from a `v*` tag, or the job lost `id-token: write` |
-| `EntityAlreadyExists` on `terraform apply` | Your account already has the GitHub OIDC provider: use a `data` source for it instead of creating it |
+| `terraform plan` fails on `data.aws_iam_openid_connect_provider.github` | The account has no GitHub OIDC provider yet: create it once (see [step 1](#1-create-the-aws-resources)) |
 | `start-session`: target not connected | The server is still booting (wait ~2 minutes) |
 | `denied` on `docker compose pull` | A GHCR package is still private |
+| Chat fails with `ValidationException`: `Access to Bedrock models is not allowed for this account` | Your account's Bedrock quota is 0. Check: `aws service-quotas list-service-quotas --service-code bedrock --region ap-southeast-1` (look for "Cross-region model inference requests per minute for Amazon Nova Micro"). It cannot be raised in the console: open an AWS Support case (Account and billing, free on every plan) and ask for Bedrock on-demand access |
+| Chat fails with `AccessDeniedException` | `BEDROCK_MODEL_ID` in `/opt/rag/.env` is not the same as `bedrock_model_id` in Terraform, or the model is not enabled in the Bedrock console |
 | `curl ... 404` for the compose file | `deploy/compose.prod.yml` is not committed at that tag |
 | Cannot open port 8000 or 8501 | Your IP changed: update `terraform.tfvars` and run `terraform apply` |
 
 ### Cost
 
-`t3.large` costs roughly $60 per month if it runs all the time, plus the disk and Bedrock tokens. To remove everything:
+Everything runs in Singapore (`ap-southeast-1`). The defaults are the cheapest that work there. On-demand prices from the AWS pricing API, December 2026:
+
+| Item | Default | Price | Alternative |
+|---|---|---|---|
+| Server | `t3a.medium`: 2 vCPU, 4 GB | $0.0472/hour, about **$34/month** running all the time | `t3a.large` (8 GB, ~$69) or `t3.large` (~$77) if 4 GB is too tight |
+| Disk | 30 GB gp3 | about $2.88/month | |
+| Public IPv4 address | one | about $3.65/month | |
+| Chat model | Nova Micro, through the APAC cross-region profile `apac.amazon.nova-micro-v1:0` | $0.047 per 1M input tokens, $0.188 per 1M output | Nova Lite: $0.081 / $0.324 |
+
+- **The server is the bill.** One question costs a fraction of a cent on Nova Micro, so even thousands of questions cost less than a day of the server.
+- **Cross-region profile:** Singapore has no on-demand Nova, so calls go through the APAC profile, which may run them in another APAC region (Tokyo, Seoul, Osaka, Mumbai, Sydney or Singapore). The price is Singapore's. The server's IAM policy allows the profile and Nova Micro in those regions, nothing else.
+- **The state bucket stays in `us-east-1`:** only Terraform reads it, so its region does not matter.
+- **4 GB is tight.** The API needs about 3 GB for the embedding model and reranker, so the server gets a 4 GB swap file. If answers become slow or containers restart, set `instance_type = "t3a.large"` in `terraform.tfvars` and run `terraform apply` (the server keeps its disk; the public IP changes).
+- **No surprise CPU bill:** `cpu_credits = "standard"` makes the server slow down when its CPU credits run out, instead of charging for extra CPU.
+- **Cheaper still:** stop the server when you do not use it (`aws ec2 stop-instances`); you then pay only for the disk. The public IP changes on every start (no Elastic IP yet), so check `aws ec2 describe-instances` for the new one. ARM `t4g` instances are about 10% cheaper, but the images are built for x86 only.
+
+To remove everything:
 
 ```powershell
 cd infra
 terraform destroy
 ```
+
+`terraform destroy` keeps the state bucket, because Terraform did not create it. It holds only small state files, so it costs almost nothing. Delete it in the S3 console (empty it first) only once you are sure you will not use Terraform here again.
 
 ## Project structure
 
