@@ -17,8 +17,11 @@ in database 0, and delete only the keys they wrote.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -26,6 +29,7 @@ from fakes import FakeEmbedder
 from redis import Redis
 from redis.exceptions import RedisError
 
+from rag_assistant.agent import RedisSessionMemory
 from rag_assistant.cache import (
     CachedEmbedder,
     RedisCache,
@@ -35,6 +39,7 @@ from rag_assistant.cache import (
     load_vector,
 )
 from rag_assistant.models import RetrievedChunk
+from rag_assistant.retrieval import IndexVersionSync
 from rag_assistant.security import RateLimiter
 from rag_assistant.security.rate_limit import KEY_PREFIX
 
@@ -43,10 +48,14 @@ pytestmark = pytest.mark.integration
 LOCAL_DEFAULT_URL = "redis://127.0.0.1:6379/15"
 
 
+def redis_url() -> str:
+    return os.getenv("REDIS_TEST_URL") or LOCAL_DEFAULT_URL
+
+
 @pytest.fixture(scope="module")
 def redis_client() -> Redis:
     url = os.getenv("REDIS_TEST_URL")
-    client = Redis.from_url(url or LOCAL_DEFAULT_URL, socket_connect_timeout=1)
+    client = Redis.from_url(redis_url(), socket_connect_timeout=1)
 
     try:
         client.ping()
@@ -199,3 +208,110 @@ def test_rate_limit_keys_expire(redis_client, prefix):
 
     assert len(keys) == 1
     assert 0 < redis_client.ttl(keys[0]) <= 60
+
+
+# ---------- Chat history on Redis ----------
+
+
+def test_a_conversation_can_continue_on_another_worker(redis_client, prefix):
+    worker_a = RedisSessionMemory(redis_client, namespace=prefix)
+    worker_b = RedisSessionMemory(redis_client, namespace=prefix)
+
+    worker_a.append_turn("alice:s1", "Hạn mức vay tối đa?", "80% giá trị tài sản.")
+
+    assert worker_b.get("alice:s1") == [
+        {"role": "user", "content": "Hạn mức vay tối đa?"},
+        {"role": "assistant", "content": "80% giá trị tài sản."},
+    ]
+
+
+def test_history_keeps_only_the_last_messages(redis_client, prefix):
+    memory = RedisSessionMemory(redis_client, max_messages=4, namespace=prefix)
+
+    for turn in range(1, 4):
+        memory.append_turn("s", f"q{turn}", f"a{turn}")
+
+    assert [message["content"] for message in memory.get("s")] == ["q2", "a2", "q3", "a3"]
+
+
+def test_sessions_are_separate_and_expire(redis_client, prefix):
+    memory = RedisSessionMemory(redis_client, ttl_seconds=600, namespace=prefix)
+
+    memory.append_turn("alice:s1", "q", "a")
+
+    assert memory.get("bob:s1") == []
+    assert 0 < redis_client.ttl(f"{prefix}:alice:s1") <= 600
+
+
+def test_session_memory_fails_open_when_redis_is_down():
+    down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
+    memory = RedisSessionMemory(down)
+
+    memory.append_turn("s", "q", "a")  # must not raise
+
+    assert memory.get("s") == []
+
+
+# ---------- Index sync between two processes ----------
+
+AUDIT_DOC = """# Audit Policy
+
+## Retention
+Keep the audit trail for seven years after the account is closed.
+"""
+
+# Runs in a SEPARATE Python process, like `rag ingest` next to a running API:
+# same documents and Chroma folder, its own memory.
+INGEST_IN_ANOTHER_PROCESS = """
+import sys
+from pathlib import Path
+
+from fakes import build_app, make_settings
+from redis import Redis
+
+from rag_assistant.retrieval import IndexVersionSync
+
+workdir, redis_url, key, text = sys.argv[1:5]
+app = build_app(make_settings(Path(workdir)))
+(app.settings.documents_path / "audit_policy.md").write_text(text, encoding="utf-8")
+app.ingestion.ingest()
+IndexVersionSync(Redis.from_url(redis_url), app.retriever, app.store, key=key).publish()
+print(app.retriever.index_version)
+"""
+
+
+def chunk_ids(results: list[dict]) -> list[str]:
+    return [result["id"] for result in results]
+
+
+def test_an_ingest_in_another_process_reaches_this_one(redis_client, prefix, indexed_app, tmp_path):
+    api_process = indexed_app  # this test process plays the running API
+    sync = IndexVersionSync(
+        redis_client, api_process.retriever, api_process.store, key=f"{prefix}:index_version"
+    )
+
+    other = subprocess.run(
+        [sys.executable, "-c", INGEST_IN_ANOTHER_PROCESS, str(tmp_path), redis_url(), sync.key, AUDIT_DOC],
+        cwd=Path(__file__).parent,  # so the other process can import fakes
+        env={**os.environ, "ANONYMIZED_TELEMETRY": "False"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert other.returncode == 0, other.stderr
+    new_version = other.stdout.strip().splitlines()[-1]
+
+    # The new chunk reached the files: Chroma's SQLite part shows it at once...
+    audit = next(r for r in api_process.store.get_all() if "audit trail" in r["text"])
+    vector = api_process.embedder.embed([audit["text"]])[0]
+
+    # ...but this process still searches its old in-memory copies.
+    assert audit["id"] not in chunk_ids(api_process.store.dense_search(vector, 10))
+    assert api_process.retriever.index_version != new_version
+
+    assert sync.ensure_fresh() is True
+
+    assert audit["id"] in chunk_ids(api_process.store.dense_search(vector, 10))
+    assert api_process.retriever.index_version == new_version
+    found = api_process.retriever.search("audit trail seven years")
+    assert audit["id"] in [chunk.chunk_id for chunk in found]

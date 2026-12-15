@@ -55,6 +55,18 @@ class Reranker(Protocol):
     ) -> list[RetrievedChunk]: ...
 
 
+class DocumentStore(Protocol):
+    """What search needs from the vector database (ChromaStore)."""
+
+    def get_all(self) -> list[dict[str, Any]]:
+        """Every chunk: {"id", "text", "metadata"}."""
+        ...
+
+    def dense_search(self, vector: np.ndarray, top_k: int) -> list[dict[str, Any]]:
+        """The top_k chunks nearest to the vector, nearest first."""
+        ...
+
+
 class Retriever(Protocol):
     """What the agent needs from search."""
 
@@ -69,6 +81,19 @@ class Retriever(Protocol):
         ...
 
     def search(self, query: str) -> list[RetrievedChunk]: ...
+
+
+class SessionStore(Protocol):
+    """Chat history per session: in memory (SessionMemory), or in Redis
+    (RedisSessionMemory) so every worker and a restarted API see it."""
+
+    def get(self, session_id: str) -> list[dict[str, str]]:
+        """The last messages, oldest first: [{"role", "content"}, ...]."""
+        ...
+
+    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
+        """Remember one question and its answer."""
+        ...
 
 
 class Cache(Protocol):

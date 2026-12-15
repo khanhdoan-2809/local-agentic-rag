@@ -22,6 +22,7 @@ CITATION = re.compile(r"\[\[([A-Za-z0-9_-]+)\]\]")
 ERROR_MESSAGES = {
     401: "API từ chối khóa của giao diện. Kiểm tra UI_API_KEY có nằm trong API_KEYS.",
     429: "Quá nhiều yêu cầu. Vui lòng thử lại sau {retry_after} giây.",
+    503: "Máy chủ đang bận trả lời các câu hỏi khác. Vui lòng thử lại sau {retry_after} giây.",
     504: "Câu trả lời mất quá nhiều thời gian nên API đã dừng. Hãy thử câu hỏi ngắn hơn.",
 }
 

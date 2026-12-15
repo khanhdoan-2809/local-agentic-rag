@@ -140,11 +140,19 @@ class Settings:
     answer_cache_size: int = 256
     # Safe to keep long: the key changes when the documents, model or prompt change.
     answer_cache_ttl_seconds: int = 7 * 24 * 3600
+    # Chat history lives in Redis when redis_url is set. A session nobody used
+    # for this long is deleted.
+    session_ttl_seconds: int = 24 * 3600
 
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
 
     rate_limit_per_minute: int = 0
+
+    # Capacity. Chats running at once in THIS process; one more gets a fast
+    # 503 instead of waiting. Keeps long LLM calls from taking every thread in
+    # the server's pool (40). 0 = no limit.
+    max_concurrent_chats: int = 8
 
     # Observability.
     log_level: str = "INFO"
@@ -212,8 +220,10 @@ class Settings:
             answer_cache_ttl_seconds=_int_from_env(
                 "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
+            session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
+            max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             log_level=_log_level_from_env(),
             llm_provider=llm_provider,
             aws_region=aws_region,

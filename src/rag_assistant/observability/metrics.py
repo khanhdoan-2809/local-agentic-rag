@@ -15,7 +15,8 @@ KNOWN_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 # Steps of one RAG request, in order: embed the question, search (dense = by
 # meaning, bm25 = by keywords), rerank, build the LLM prompt, LLM answer.
 STEPS = ("embed", "dense", "bm25", "rerank", "context", "llm")
-CHAT_FAILURE_REASONS = ("rejected", "request_deadline", "llm_timeout", "error")
+# busy = refused at once because MAX_CONCURRENT_CHATS chats were already running.
+CHAT_FAILURE_REASONS = ("rejected", "busy", "request_deadline", "llm_timeout", "error")
 
 HTTP_REQUESTS = Counter(
     "rag_http_requests_total",

@@ -343,6 +343,59 @@ $h = @{ "X-API-Key" = "<your key>" }
 # 422, 422, 422, 429 Retry-After=37
 ```
 
+## Capacity and concurrency
+
+FastAPI runs every `def` endpoint in one pool of **40 threads**. A chat holds its thread for the whole LLM call, which can take minutes. Without a limit, 40 slow chats take every thread, and the next request of any kind waits.
+
+| Endpoint | Runs as | Why |
+|---|---|---|
+| `/health`, `/metrics` | `async def`, on the event loop | Never wait for a thread. A health check stuck behind chats gets a healthy server restarted |
+| `/api/chat`, `/api/ingest`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama) |
+
+**Chat limit.** At most `MAX_CONCURRENT_CHATS` chats run at once in the API. One more gets an immediate **503** with `Retry-After: 5` instead of waiting. Refusing fast is better than queueing: a waiting request still holds a thread and a connection, and the client can retry or go elsewhere. Refused chats count as `rag_chat_failures_total{reason="busy"}`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MAX_CONCURRENT_CHATS` | `8` | Chats running at once. `0` = no limit. Keep it well below 40, and near what the LLM can really serve in parallel (Ollama runs only a few requests at once; the rest wait inside Ollama anyway) |
+| `SESSION_TTL_SECONDS` | `86400` (24 h) | Chat history in Redis is deleted after this long without use |
+
+### Load test
+
+`tools/stub_server.py` runs the real API with fake models and an LLM that only sleeps, so you can measure the server without Ollama. `tools/load_test.py` sends N chats at once and probes `/health` and `/ready` meanwhile:
+
+```powershell
+uv run python tools/stub_server.py --port 8765 --llm-seconds 2 --max-chats 8
+```
+
+```powershell
+uv run python tools/load_test.py --url http://127.0.0.1:8765 --chats 60
+```
+
+60 chats at once, LLM 2 s each, measured on a laptop:
+
+| | Chats | `/ready` max (sync) | `/health` max (async) |
+|---|---|---|---|
+| No limit (`--max-chats 0`) | 60 × 200; 20 of them waited 2 s more for a free thread | **1942 ms** | 111 ms |
+| Limit 8 | 8 × 200 in 2.1 s, 52 × 503 in 0.12 s | 76 ms | 112 ms |
+
+To load-test the real stack, point `--url` at it and pass `--api-key`. Every chat is a real LLM call.
+
+### One process or several
+
+The API runs as **one process** (`--workers 1` in the Dockerfile). What is already shared through Redis, and what each process still keeps for itself:
+
+| State | Where it lives |
+|---|---|
+| Answer and embedding caches, rate-limit counters | Redis |
+| Chat history | Redis (in memory without `REDIS_URL`) |
+| Index version | Redis key `rag:index_version:<collection>` |
+| Models (embedder, reranker) | Each process loads its own copy (GBs of RAM) |
+| BM25 index, Chroma vector index | Each process keeps an in-memory copy of the files |
+
+When another process changes the index (for example `python -m rag_assistant.cli ingest` while the API runs), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
+
+More workers are not supported yet. Embedded Chroma allows only one process writing to its folder, and each worker would load the models again. Running ingest as a single background worker comes first.
+
 ## Monitoring
 
 ```powershell
@@ -648,16 +701,16 @@ src/rag_assistant/
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
-├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, Retriever, Cache
+├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore, Cache
 ├── evaluation.py   # Retrieval eval (Hit@K, MRR)
 ├── ingestion/      # Load files, chunk, embed, store
-├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search
-├── agent/          # Agent loop, tool calling, Ollama client, chat memory, small talk
+├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
+├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
-└── security/       # API key auth, rate limiting
+└── security/       # API key auth, rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)
-tools/              # Dev tools: chroma_browser.py (read-only index browser)
+tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
@@ -672,7 +725,7 @@ docs/images/        # Screenshots for this README
 
 - Models download once (when the API first starts, or on the first CLI command that needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
-- BM25 index and chat history are in memory and reset on restart.
+- Chat history is in Redis when `REDIS_URL` is set (kept across restarts, deleted after `SESSION_TTL_SECONDS` unused), in memory otherwise. The BM25 index is rebuilt from Chroma at startup and after every ingest.
 - `local-rag eval` measures retrieval (Hit@K, MRR), not answer correctness.
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).

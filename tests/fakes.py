@@ -21,8 +21,8 @@ from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
 from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
 from rag_assistant.models import RetrievedChunk
-from rag_assistant.retrieval import ChromaStore, HybridRetriever, tokenize
-from rag_assistant.security import RateLimiter, parse_api_keys
+from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
+from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
 
 FAKE_DIMENSION = 64
 EVIDENCE_ID_RE = re.compile(r'<evidence id="([a-f0-9]{24})"')
@@ -237,12 +237,15 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         rerank_candidates=settings.rerank_candidates,
         final_top_k=settings.final_top_k,
     )
+    # No Redis in unit tests: one process, so syncing is a no-op.
+    index_sync = IndexVersionSync(None, retriever=retriever, store=store)
     ingestion = IngestionPipeline(
         settings=settings,
         loader=DocumentLoader(),
         embedder=embedder,
         store=store,
         retriever=retriever,
+        index_sync=index_sync,
     )
     agent = AgenticRAG(settings=settings, retriever=retriever, llm=llm or ScriptedLLM([]))
 
@@ -252,7 +255,9 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         store=store,
         retriever=retriever,
         ingestion=ingestion,
+        index_sync=index_sync,
         agent=agent,
         api_keys=parse_api_keys(settings.api_keys),
         rate_limiter=RateLimiter(settings.rate_limit_per_minute),
+        chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),
     )

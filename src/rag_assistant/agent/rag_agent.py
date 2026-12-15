@@ -8,7 +8,7 @@ from typing import Any
 
 from ..cache import make_key
 from ..config import Settings
-from ..interfaces import Cache, ChatClient, Retriever
+from ..interfaces import Cache, ChatClient, Retriever, SessionStore
 from ..models import Activity, AgentResult, RetrievedChunk
 from ..observability import timed
 from .llm import SessionMemory
@@ -399,7 +399,7 @@ class AgenticRAG:
         settings: Settings,
         retriever: Retriever,
         llm: ChatClient,
-        memory: SessionMemory | None = None,
+        memory: SessionStore | None = None,
         answer_cache: Cache | None = None,
     ) -> None:
 

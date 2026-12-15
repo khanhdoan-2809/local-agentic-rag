@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 
-from .agent import AgenticRAG, OllamaChatClient
+from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory, SessionMemory
 from .agent.bedrock_llm import BedrockChatClient
 from .cache import (
     CachedEmbedder,
@@ -18,8 +18,14 @@ from .config import Settings
 from .ingestion import DocumentLoader, IngestionPipeline
 from .models import RetrievedChunk
 from .observability import log_fields
-from .retrieval import ChromaStore, CrossEncoderReranker, HybridRetriever, LocalEmbedder
-from .security import RateLimiter, parse_api_keys
+from .retrieval import (
+    ChromaStore,
+    CrossEncoderReranker,
+    HybridRetriever,
+    IndexVersionSync,
+    LocalEmbedder,
+)
+from .security import ConcurrencyLimit, RateLimiter, parse_api_keys
 
 logger = logging.getLogger(__name__)
 
@@ -108,12 +114,23 @@ class Application:
             final_top_k=self.settings.final_top_k,
         )
 
+        # Each process keeps the index in memory; this reloads it when another
+        # process (the CLI, another worker) ingested. Keyed by collection, so
+        # two indexes sharing one Redis don't reload each other.
+        self.index_sync = IndexVersionSync(
+            self.redis,
+            retriever=self.retriever,
+            store=self.store,
+            key=f"rag:index_version:{self.settings.chroma_collection}",
+        )
+
         self.ingestion = IngestionPipeline(
             settings=self.settings,
             loader=DocumentLoader(),
             embedder=self.embedder,
             store=self.store,
             retriever=self.retriever,
+            index_sync=self.index_sync,
         )
 
         # Security: parsed once at startup, so a bad API_KEYS value fails fast.
@@ -130,6 +147,9 @@ class Application:
             redis=self.redis,
         )
 
+        # Per process on purpose: it protects THIS process's thread pool.
+        self.chat_slots = ConcurrencyLimit(self.settings.max_concurrent_chats)
+
         self.agent = AgenticRAG(
             settings=self.settings,
             retriever=self.retriever,
@@ -139,6 +159,17 @@ class Application:
                 else OllamaChatClient(self.settings)
             ),
             answer_cache=self.answer_cache,
+            # In Redis when there is one: any worker, or the API after a
+            # restart, can continue the conversation.
+            memory=(
+                RedisSessionMemory(
+                    self.redis,
+                    max_messages=self.settings.max_history_messages,
+                    ttl_seconds=self.settings.session_ttl_seconds,
+                )
+                if self.redis is not None
+                else SessionMemory(self.settings.max_history_messages)
+            ),
         )
 
         # off | pending | running | done | failed. /ready waits while pending or running.

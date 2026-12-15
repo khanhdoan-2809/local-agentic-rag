@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import cache, lru_cache
 from typing import Annotated
@@ -45,6 +46,18 @@ QUIET_PATHS = {"/health", "/metrics"}
 
 # Not counted in the HTTP metrics: scrapes would drown out real traffic.
 UNMEASURED_PATHS = {"/metrics"}
+
+# Sent with a 503 when every chat slot is taken. Chats take seconds to
+# minutes, so a short wait is enough for a slot to free up.
+BUSY_RETRY_AFTER_SECONDS = 5
+
+# How FastAPI runs endpoints, and why it matters here:
+# - `async def` runs on the event loop: no thread needed, but it must never
+#   block (no slow I/O, no model calls).
+# - `def` runs in a shared pool of 40 threads. Chat must be `def`: the agent
+#   makes blocking LLM calls. A long chat holds its thread the whole time.
+# So /health and /metrics are `async def` and do no blocking work: they keep
+# answering even when every thread is busy with chats.
 
 
 @asynccontextmanager
@@ -228,6 +241,41 @@ def require_client(
 Client = Annotated[str, Depends(require_client)]
 
 
+async def require_chat_slot() -> AsyncIterator[None]:
+    """
+    Take one of the MAX_CONCURRENT_CHATS slots for this request, or refuse.
+
+    Async on purpose: the check and the 503 need no thread, so a server
+    whose threads are all busy can still say "busy" at once. The slot is
+    given back after the endpoint finishes, whether it succeeded or failed.
+    """
+
+    slots = get_application().chat_slots
+
+    if not slots.try_acquire():
+        record_chat_failure("busy")
+
+        logger.warning(
+            "Chat refused: server busy",
+            extra=log_fields(max_concurrent_chats=slots.limit),
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail=f"Server busy: {slots.limit} chats already running. Retry shortly.",
+            headers={"Retry-After": str(BUSY_RETRY_AFTER_SECONDS)},
+        )
+
+    try:
+        yield
+    finally:
+        slots.release()
+
+
+# After Client in a signature: auth and the rate limit run first.
+ChatSlot = Annotated[None, Depends(require_chat_slot)]
+
+
 class ChatRequest(BaseModel):
 
     message: str = Field(
@@ -250,13 +298,15 @@ class IngestRequest(BaseModel):
 
 
 @app.get("/health")
-def health() -> dict:
+async def health() -> dict:
+    """Liveness: answers from memory only, so it is never stuck behind chats."""
 
     application = get_application()
 
     return {
         "status": "ok",
-        "indexed_chunks": application.store.count(),
+        # The in-memory index, not a database query: async code must not block.
+        "indexed_chunks": application.retriever.chunk_count,
         "embedding_model": (
             application.settings.embedding_model
         ),
@@ -267,7 +317,7 @@ def health() -> dict:
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics() -> Response:
+async def metrics() -> Response:
     body, content_type = render_metrics()
 
     return Response(content=body, media_type=content_type)
@@ -293,6 +343,9 @@ def ingest(
             status_code=400,
             detail="Path must be inside data/documents"
         )
+
+    # Write on top of the newest index, not this process's old copy of it.
+    application.index_sync.ensure_fresh()
 
     try:
 
@@ -350,6 +403,7 @@ def ingest(
 def chat(
     request: ChatRequest,
     client: Client,
+    _slot: ChatSlot,
 ) -> dict:
 
     application = get_application()
@@ -359,6 +413,9 @@ def chat(
     session_id = request.session_id or str(uuid.uuid4())
 
     timeout_seconds = application.settings.request_timeout_seconds
+
+    # Another process may have ingested since: reload before answering.
+    application.index_sync.ensure_fresh()
 
     try:
 
