@@ -102,8 +102,11 @@ def _elapsed_ms(started: float) -> float:
 
 @cache
 def _known_routes() -> frozenset[str]:
+    # getattr, not hasattr: the type checker can't narrow BaseRoute on hasattr.
     return frozenset(
-        route.path for route in app.routes if hasattr(route, "path")
+        path
+        for route in app.routes
+        if isinstance(path := getattr(route, "path", None), str)
     )
 
 

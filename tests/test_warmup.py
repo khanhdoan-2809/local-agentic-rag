@@ -6,6 +6,7 @@ import io
 import json
 import threading
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fakes import FakeRetriever, ScriptedLLM, answer, build_app, make_settings
@@ -59,7 +60,8 @@ class RecordingCompletions:
 def make_llm_client(tmp_path, keep_alive: str):
     client = OllamaChatClient(make_settings(tmp_path, llm_keep_alive=keep_alive))
     completions = RecordingCompletions()
-    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    # Swap the OpenAI SDK client for a recorder (Any: a deliberate duck-typed stand-in).
+    client.client = cast(Any, SimpleNamespace(chat=SimpleNamespace(completions=completions)))
     return client, completions
 
 
@@ -98,8 +100,11 @@ def test_agent_warm_up_uses_the_same_prompt_prefix_as_a_real_question(tmp_path):
     assert warm["tools"] == real["tools"]
 
 
-def make_warmable(calls: list[str], llm_warm_up=None) -> SimpleNamespace:
-    """Just the parts of Application that warm_up() touches."""
+def make_warmable(calls: list[str], llm_warm_up=None) -> Any:
+    """Just the parts of Application that warm_up() touches.
+
+    Typed Any on purpose: it stands in for an Application by duck typing.
+    """
     return SimpleNamespace(
         agent=SimpleNamespace(warm_up=llm_warm_up or (lambda: calls.append("llm"))),
         embedder=SimpleNamespace(

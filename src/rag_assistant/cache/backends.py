@@ -1,6 +1,7 @@
 """Where cached values live: in process memory or in Redis.
 
-Both backends have the same interface: get, get_many, set, set_many, stats.
+Both backends satisfy the Cache protocol (interfaces.py):
+get, get_many, set, set_many, stats.
 """
 
 from __future__ import annotations
@@ -11,10 +12,12 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from redis import Redis
 from redis.exceptions import RedisError
+
+from ..interfaces import Cache
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +165,13 @@ class RedisCache:
             return []
 
         try:
-            # One round trip for the whole batch (MGET).
-            raw_values = self.client.mget([self._key(key) for key in keys])
+            # One round trip for the whole batch (MGET). redis-py types the
+            # result as "maybe awaitable" (its sync and async clients share
+            # stubs); this sync client always returns a list.
+            raw_values = cast(
+                "list[bytes | None]",
+                self.client.mget([self._key(key) for key in keys]),
+            )
 
         except RedisError as exc:
             logger.warning("Redis read failed, treating as cache miss: %s", exc)
@@ -225,9 +233,6 @@ class RedisCache:
                 "misses": self.misses,
                 "errors": self.errors,
             }
-
-
-Cache = TTLCache | RedisCache
 
 
 def create_redis_client(redis_url: str) -> Redis | None:

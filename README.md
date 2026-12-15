@@ -51,14 +51,13 @@ flowchart TD
 
 ## Quick start
 
-Requirements: **Python 3.11+** and **Ollama**.
+Requirements: **[uv](https://docs.astral.sh/uv/)** and **Ollama**. The Python version is pinned in `.python-version` (3.11, the same as CI and Docker); uv downloads it if needed.
 
 ```powershell
 ollama pull qwen2.5:7b
 
-py -3.11 -m venv .venv
+uv sync --extra dev          # .venv with the exact versions in uv.lock
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
 
 Copy-Item .env.example .env
 ```
@@ -75,8 +74,12 @@ Put your files in `data/documents/`, then:
 local-rag ingest                                   # index documents
 local-rag ask "What documents are required for a loan application?"
 local-rag eval                                     # check retrieval quality
+ruff check .                                       # lint
+pyright                                            # type-check
 pytest                                             # run tests
 ```
+
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run.
 
 Redis is optional. Without `REDIS_URL`, caches live in memory (see [Caching](#caching)).
 
@@ -369,7 +372,7 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 
 ```mermaid
 flowchart TD
-    A["Push or pull request"] --> T["Lint and test<br/>ruff, pytest"]
+    A["Push or pull request"] --> T["Lint, type-check and test<br/>ruff, pyright, pytest + Redis"]
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
     A --> TF["Terraform<br/>fmt, validate"]
@@ -379,12 +382,14 @@ All four jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint and test** | Installs the project with `pip install -e ".[dev]"`, then runs `ruff check .` and `pytest` |
+| **Lint, type-check and test** | Checks that both Dockerfiles use the Python in `.python-version`, installs the exact `uv.lock` versions, then runs `ruff check .`, `pyright` and `pytest` with a real Redis service. Fails if coverage drops below 85% |
 | **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
 | **Terraform** | In `infra/`: `terraform fmt -check`, then `terraform init -backend=false` and `terraform validate`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
 - **CPU-only torch:** CI installs torch from the PyTorch CPU index before the project. The default Linux build pulls several GB of CUDA libraries that CI doesn't need.
-- **Not locked:** CI installs the newest versions `pyproject.toml` allows, not the exact versions in `uv.lock`. A new release of a dependency can make CI fail before it fails for you locally.
+- **Locked:** CI installs the exact versions in `uv.lock`, the same list the Docker image installs (`uv export --locked`). CI tests what production runs. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit `uv.lock`.
+- **Real Redis:** a `redis` service container backs `tests/test_redis_integration.py`. CI sets `REDIS_TEST_URL`, so those tests fail instead of being skipped if Redis is missing.
+- **Complexity ratchet:** ruff fails on any function more complex than `max-complexity` in `pyproject.toml`. Lower it as functions get split; never raise it.
 - **No caching:** every run downloads dependencies and builds the images from scratch, so a run takes a few minutes.
 
 The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
@@ -643,6 +648,7 @@ src/rag_assistant/
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
+├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, Retriever, Cache
 ├── evaluation.py   # Retrieval eval (Hit@K, MRR)
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search

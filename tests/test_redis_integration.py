@@ -1,0 +1,201 @@
+"""Integration tests: the Redis code paths against a REAL Redis.
+
+The unit tests use the in-memory backends. These check what only a real Redis
+can show: bytes round-trips, TTLs, MGET order, and state SHARED between two
+instances (two API workers, or the API before and after a restart).
+
+Where Redis comes from:
+- REDIS_TEST_URL set (CI sets it): Redis must be reachable, else the tests FAIL.
+  A skipped test in CI is a test that silently stopped running.
+- Not set (local): try redis://127.0.0.1:6379/15 (docker compose up redis),
+  and skip if nothing answers.
+
+Database 15 and a unique key prefix per test: they never touch the app's data
+in database 0, and delete only the keys they wrote.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+
+import numpy as np
+import pytest
+from fakes import FakeEmbedder
+from redis import Redis
+from redis.exceptions import RedisError
+
+from rag_assistant.cache import (
+    CachedEmbedder,
+    RedisCache,
+    dump_answer,
+    dump_vector,
+    load_answer,
+    load_vector,
+)
+from rag_assistant.models import RetrievedChunk
+from rag_assistant.security import RateLimiter
+from rag_assistant.security.rate_limit import KEY_PREFIX
+
+pytestmark = pytest.mark.integration
+
+LOCAL_DEFAULT_URL = "redis://127.0.0.1:6379/15"
+
+
+@pytest.fixture(scope="module")
+def redis_client() -> Redis:
+    url = os.getenv("REDIS_TEST_URL")
+    client = Redis.from_url(url or LOCAL_DEFAULT_URL, socket_connect_timeout=1)
+
+    try:
+        client.ping()
+    except RedisError as exc:
+        if url:
+            pytest.fail(f"REDIS_TEST_URL is set but Redis is unreachable: {exc}")
+        pytest.skip("No local Redis (start it with: docker compose up -d redis)")
+
+    return client
+
+
+@pytest.fixture
+def prefix(redis_client: Redis) -> Iterator[str]:
+    """A key prefix unique to this test; its keys are deleted afterwards."""
+    unique = f"test:{uuid.uuid4().hex}"
+    yield unique
+
+    keys = list(redis_client.scan_iter(match=f"*{unique}*"))
+    if keys:
+        redis_client.delete(*keys)
+
+
+class CountingEmbedder(FakeEmbedder):
+    """FakeEmbedder that remembers how many texts it was asked to embed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embedded: list[str] = []
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        self.embedded.extend(texts)
+        return super().embed(texts)
+
+
+CHUNK = RetrievedChunk(
+    chunk_id="0123456789abcdef01234567",
+    text="Tối đa 80% giá trị tài sản.",  # non-ASCII must survive the round trip
+    source="loan.pdf",
+    page=3,
+    score=0.91,
+    title="Loan",
+)
+
+
+# ---------- RedisCache ----------
+
+
+def test_answer_round_trips_through_redis(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix, dumps=dump_answer, loads=load_answer)
+    value = ("Tối đa 80% [[0123456789abcdef01234567]]", (CHUNK,))
+
+    cache.set("q1", value)
+
+    assert cache.get("q1") == value
+
+
+def test_vector_round_trips_as_raw_float32_bytes(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix, dumps=dump_vector, loads=load_vector)
+    vector = np.array([0.25, -1.5, 3.0], dtype=np.float32)
+
+    cache.set("v1", vector)
+
+    assert redis_client.strlen(f"{prefix}:v1") == 3 * 4  # 3 float32 = 12 bytes
+    np.testing.assert_array_equal(cache.get("v1"), vector)
+
+
+def test_get_many_keeps_order_and_marks_misses(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix)
+    cache.set_many({"a": "1", "c": "3"})
+
+    assert cache.get_many(["a", "b", "c"]) == [b"1", None, b"3"]
+    assert cache.stats()["hits"] == 2
+    assert cache.stats()["misses"] == 1
+
+
+def test_ttl_is_set_on_every_key(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix, ttl_seconds=120)
+
+    cache.set("k", "v")
+
+    assert 0 < redis_client.ttl(f"{prefix}:k") <= 120
+
+
+def test_unreadable_entry_is_a_miss_not_a_crash(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix, dumps=dump_answer, loads=load_answer)
+    redis_client.set(f"{prefix}:old", b"not json from an older version")
+
+    assert cache.get("old") is None
+
+
+def test_two_instances_share_one_cache(redis_client, prefix):
+    # Like two API workers: one writes, the other reads.
+    worker_a = RedisCache(redis_client, prefix, dumps=dump_answer, loads=load_answer)
+    worker_b = RedisCache(redis_client, prefix, dumps=dump_answer, loads=load_answer)
+
+    worker_a.set("q", ("answer", ()))
+
+    assert worker_b.get("q") == ("answer", ())
+
+
+def test_cache_fails_open_when_redis_is_down():
+    down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
+    cache = RedisCache(down, "test")
+
+    cache.set("k", "v")  # must not raise
+
+    assert cache.get("k") is None
+    assert cache.stats()["errors"] == 2
+
+
+# ---------- CachedEmbedder on Redis ----------
+
+
+def test_second_embed_of_the_same_text_skips_the_model(redis_client, prefix):
+    inner = CountingEmbedder()
+    cache = RedisCache(redis_client, prefix, dumps=dump_vector, loads=load_vector)
+    embedder = CachedEmbedder(inner, cache)
+
+    first = embedder.embed(["lãi suất", "thời hạn vay"])
+    second = embedder.embed(["thời hạn vay", "lãi suất", "hạn mức"])
+
+    assert inner.embedded == ["lãi suất", "thời hạn vay", "hạn mức"]
+    np.testing.assert_array_equal(second[0], first[1])
+    np.testing.assert_array_equal(second[1], first[0])
+
+
+# ---------- RateLimiter on Redis ----------
+
+
+def test_two_limiters_share_one_count(redis_client, prefix):
+    # Two API workers, one client: the limit is per client, not per worker.
+    client = prefix  # unique per test, so the counter starts at 0
+    worker_a = RateLimiter(3, redis=redis_client)
+    worker_b = RateLimiter(3, redis=redis_client)
+
+    results = [
+        worker_a.check(client),
+        worker_b.check(client),
+        worker_a.check(client),
+        worker_b.check(client),
+    ]
+
+    assert [result.allowed for result in results] == [True, True, True, False]
+
+
+def test_rate_limit_keys_expire(redis_client, prefix):
+    RateLimiter(5, redis=redis_client).check(prefix)
+
+    keys = list(redis_client.scan_iter(match=f"{KEY_PREFIX}:{prefix}:*"))
+
+    assert len(keys) == 1
+    assert 0 < redis_client.ttl(keys[0]) <= 60

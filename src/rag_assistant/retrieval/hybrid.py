@@ -4,11 +4,10 @@ import hashlib
 import re
 from collections import defaultdict
 
+from ..interfaces import Embedder, Reranker
 from ..models import RetrievedChunk
 from ..observability import timed
 from .bm25 import BM25Index
-from .embeddings import LocalEmbedder
-from .reranking import CrossEncoderReranker
 from .store import ChromaStore
 
 TOKEN_RE = re.compile(
@@ -59,8 +58,8 @@ class HybridRetriever:
     def __init__(
         self,
         store: ChromaStore,
-        embedder: LocalEmbedder,
-        reranker: CrossEncoderReranker,
+        embedder: Embedder,
+        reranker: Reranker,
         dense_top_k: int = 20,
         bm25_top_k: int = 20,
         rerank_candidates: int = 30,

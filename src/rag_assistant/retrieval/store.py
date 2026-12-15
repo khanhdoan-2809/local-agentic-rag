@@ -184,9 +184,11 @@ class ChromaStore:
             ]
         )
 
-        ids = data.get("ids", [])
-        documents = data.get("documents", [])
-        metadatas = data.get("metadatas", [])
+        # Chroma types every field except ids as Optional (None when not in
+        # `include`), so `or []` covers both "missing" and "None".
+        ids = data.get("ids") or []
+        documents = data.get("documents") or []
+        metadatas = data.get("metadatas") or []
 
         return [
             {
@@ -220,10 +222,10 @@ class ChromaStore:
             ],
         )
 
-        ids = result.get("ids", [[]])[0]
-        docs = result.get("documents", [[]])[0]
-        metas = result.get("metadatas", [[]])[0]
-        distances = result.get("distances", [[]])[0]
+        ids = (result.get("ids") or [[]])[0]
+        docs = (result.get("documents") or [[]])[0]
+        metas = (result.get("metadatas") or [[]])[0]
+        distances = (result.get("distances") or [[]])[0]
 
         return [
             {

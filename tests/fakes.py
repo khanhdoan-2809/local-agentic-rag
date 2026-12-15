@@ -79,6 +79,7 @@ class FakeRetriever:
     def __init__(self, results: list[RetrievedChunk], chunk_count: int = 10) -> None:
         self.results = results
         self.chunk_count = chunk_count
+        self.index_version = "fake-index"
         self.queries: list[str] = []
 
     def search(self, query: str) -> list[RetrievedChunk]:

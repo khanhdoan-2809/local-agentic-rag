@@ -57,7 +57,7 @@ class RateLimiter:
         if self.redis is None:
             count = self._increment_memory(client, window)
         else:
-            count = self._increment_redis(client, window)
+            count = self._increment_redis(self.redis, client, window)
 
         if count is None:
             # Redis is down: fail open.
@@ -86,13 +86,13 @@ class RateLimiter:
 
             return count
 
-    def _increment_redis(self, client: str, window: int) -> int | None:
+    def _increment_redis(self, redis: Redis, client: str, window: int) -> int | None:
 
         key = f"{KEY_PREFIX}:{client}:{window}"
 
         try:
             # One MULTI/EXEC transaction: the key can never be left without a TTL.
-            pipe = self.redis.pipeline()
+            pipe = redis.pipeline()
             pipe.incr(key)
             pipe.expire(key, WINDOW_SECONDS)
             count, _ = pipe.execute()

@@ -6,6 +6,8 @@ request ID or a raw URL as a label would grow memory without limit.
 
 from __future__ import annotations
 
+from collections.abc import Set
+
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 # Bounded label values.
@@ -63,7 +65,7 @@ def _create_label_values() -> None:
 _create_label_values()
 
 
-def bounded_route(path: str, known_routes: set[str]) -> str:
+def bounded_route(path: str, known_routes: Set[str]) -> str:
     return path if path in known_routes else "other"
 
 

@@ -4,7 +4,8 @@ import logging
 from pathlib import Path
 
 from ..config import Settings
-from ..retrieval import ChromaStore, HybridRetriever, LocalEmbedder
+from ..interfaces import Embedder
+from ..retrieval import ChromaStore, HybridRetriever
 from .chunking import chunk_documents
 from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
 
@@ -30,7 +31,7 @@ class IngestionPipeline:
         self,
         settings: Settings,
         loader: DocumentLoader,
-        embedder: LocalEmbedder,
+        embedder: Embedder,
         store: ChromaStore,
         retriever: HybridRetriever,
     ) -> None:
