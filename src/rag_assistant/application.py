@@ -16,6 +16,7 @@ from .cache import (
 )
 from .config import Settings
 from .ingestion import DocumentLoader, IngestionPipeline
+from .jobs import IngestWorker, create_job_queue
 from .models import RetrievedChunk
 from .observability import log_fields
 from .retrieval import (
@@ -132,6 +133,10 @@ class Application:
             retriever=self.retriever,
             index_sync=self.index_sync,
         )
+
+        # Ingest runs as a job: the API submits it, one worker runs it.
+        self.job_queue = create_job_queue(self.redis)
+        self.ingest_worker = IngestWorker(self.job_queue, self.ingestion, self.index_sync)
 
         # Security: parsed once at startup, so a bad API_KEYS value fails fast.
         self.api_keys = parse_api_keys(self.settings.api_keys)

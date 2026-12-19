@@ -1,0 +1,313 @@
+"""Module 7: ingest as a background job.
+
+The HTTP request only records the job (202 + job ID). A worker runs jobs
+one at a time; the client polls GET /api/jobs/<id>.
+
+Most tests use TestClient WITHOUT `with`, so the API's startup does not
+run and no worker thread starts: the test runs the worker by hand
+(worker.run_once()), so every step happens in a known order.
+"""
+
+from __future__ import annotations
+
+import signal
+import threading
+import time
+
+import pytest
+from fakes import build_app, make_settings
+from fastapi.testclient import TestClient
+from redis import Redis
+
+from rag_assistant import api
+from rag_assistant.jobs import (
+    DONE,
+    FAILED,
+    QUEUED,
+    IngestWorker,
+    Job,
+    MemoryJobQueue,
+    RedisJobQueue,
+    run_worker_process,
+)
+from rag_assistant.observability.metrics import HTTP_REQUESTS
+from rag_assistant.security import RateLimiter, parse_api_keys
+
+ALICE_KEY = "test-key-alice-000000"
+BOB_KEY = "test-key-bob-1111111111"
+
+
+@pytest.fixture
+def client(monkeypatch, app, documents):
+    """API over an EMPTY index, with two documents waiting in the folder."""
+    monkeypatch.setattr(api, "get_application", lambda: app)
+    return TestClient(api.app)
+
+
+def submit(client: TestClient, path: str = ".", key: str | None = None) -> str:
+    headers = {"X-API-Key": key} if key else {}
+    response = client.post("/api/ingest", json={"relative_path": path}, headers=headers)
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def status(client: TestClient, job_id: str, key: str | None = None) -> dict:
+    headers = {"X-API-Key": key} if key else {}
+    response = client.get(f"/api/jobs/{job_id}", headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# ---------- the contract ----------
+
+
+def test_ingest_answers_before_doing_the_work(client, app):
+    response = client.post("/api/ingest", json={})
+
+    assert response.status_code == 202
+    assert app.store.count() == 0  # nothing indexed yet: that is the worker's job
+
+    job = response.json()
+    assert job["status"] == QUEUED
+    assert response.headers["Location"] == f"/api/jobs/{job['id']}"
+    assert "client" not in job
+
+
+def test_the_worker_runs_the_job_and_the_status_shows_the_result(client, app):
+    job_id = submit(client)
+    assert status(client, job_id)["status"] == QUEUED
+
+    app.ingest_worker.run_once()
+
+    job = status(client, job_id)
+    assert job["status"] == DONE
+    assert job["attempts"] == 1
+    assert job["result"]["files"] == 2
+    assert job["result"]["indexed_chunks_total"] == app.store.count() > 0
+
+
+def test_jobs_run_one_at_a_time_in_order(client, app):
+    first = submit(client, "loan_policy.md")
+    second = submit(client, "api_standard.md")
+
+    assert app.ingest_worker.run_once().id == first
+    assert status(client, second)["status"] == QUEUED
+    assert app.ingest_worker.run_once().id == second
+    assert app.ingest_worker.run_once() is None  # queue empty
+
+
+def test_bad_requests_are_refused_at_once_and_never_queued(client, app):
+    assert client.post("/api/ingest", json={"relative_path": "../"}).status_code == 400
+    assert client.post("/api/ingest", json={"relative_path": "missing.md"}).status_code == 404
+    assert app.ingest_worker.run_once() is None
+
+
+# ---------- when jobs go wrong ----------
+
+
+def test_a_failed_job_is_recorded_and_the_worker_keeps_going(monkeypatch, client, app):
+    real_ingest = app.ingestion.ingest
+    calls = []
+
+    def ingest_crashing_once(target=None):
+        calls.append(target)
+        if len(calls) == 1:
+            raise RuntimeError("disk error at C:/secret/path")
+        return real_ingest(target)
+
+    monkeypatch.setattr(app.ingestion, "ingest", ingest_crashing_once)
+    first = submit(client)
+    second = submit(client)
+
+    app.ingest_worker.run_once()
+    app.ingest_worker.run_once()
+
+    failed = status(client, first)
+    assert failed["status"] == FAILED
+    assert first in failed["error"]  # the ID to find the details in the worker log...
+    assert "secret" not in failed["error"]  # ...but not the internal details themselves
+    assert status(client, second)["status"] == DONE
+
+
+def test_a_job_whose_file_vanished_before_it_ran_fails_cleanly(client, app, documents):
+    job_id = submit(client, "loan_policy.md")
+    (documents / "loan_policy.md").unlink()
+
+    app.ingest_worker.run_once()
+
+    job = status(client, job_id)
+    assert job["status"] == FAILED
+    assert job["error"] == "Document path was not found"
+
+
+def test_a_job_left_by_a_crashed_worker_runs_again(client, app):
+    job_id = submit(client)
+    app.job_queue.claim()  # a worker takes it... and dies before finish()
+
+    assert app.job_queue.requeue_abandoned() == 1  # the next worker start
+    assert status(client, job_id)["status"] == QUEUED
+
+    app.ingest_worker.run_once()
+
+    job = status(client, job_id)
+    assert job["status"] == DONE
+    assert job["attempts"] == 2  # at-least-once: it ran twice, which ingest allows
+
+
+def test_a_job_that_keeps_killing_the_worker_is_given_up(monkeypatch, client, app):
+    job_id = submit(client)
+    for _ in range(app.ingest_worker.max_attempts):
+        app.job_queue.claim()  # the worker dies during this job...
+        app.job_queue.requeue_abandoned()  # ...and restarts
+
+    monkeypatch.setattr(
+        app.ingestion, "ingest", lambda target=None: pytest.fail("a poison job must not run again")
+    )
+    app.ingest_worker.run_once()
+
+    job = status(client, job_id)
+    assert job["status"] == FAILED
+    assert job["error"].startswith("Gave up after 3 attempts")
+
+
+def test_requeued_jobs_go_back_to_the_front_of_the_line():
+    queue = MemoryJobQueue()
+    first, second = Job.new("c", "a.md"), Job.new("c", "b.md")
+    queue.submit(first)
+    queue.submit(second)
+
+    queue.claim()  # first is claimed; its worker dies
+    queue.requeue_abandoned()
+
+    claimed = queue.claim()
+    assert claimed is not None and claimed.id == first.id
+
+
+def test_queue_down_means_503_not_a_job_that_was_never_stored(client, app):
+    down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
+    app.job_queue = RedisJobQueue(down)
+
+    response = client.post("/api/ingest", json={})
+
+    assert response.status_code == 503
+    assert int(response.headers["Retry-After"]) > 0
+    assert client.get(f"/api/jobs/{'0' * 32}").status_code == 503
+
+
+# ---------- who can see a job ----------
+
+
+def test_unknown_and_malformed_job_ids_are_404(client):
+    assert client.get(f"/api/jobs/{'0' * 32}").status_code == 404
+    assert client.get("/api/jobs/not-a-job-id").status_code == 404
+
+
+def test_a_client_cannot_read_another_clients_job(client, app):
+    app.api_keys = parse_api_keys(f"alice:{ALICE_KEY},bob:{BOB_KEY}")
+
+    job_id = submit(client, key=ALICE_KEY)
+
+    assert client.get(f"/api/jobs/{job_id}", headers={"X-API-Key": BOB_KEY}).status_code == 404
+    assert status(client, job_id, key=ALICE_KEY)["status"] == QUEUED
+
+
+def test_polling_a_job_does_not_use_up_the_rate_limit(client, app):
+    app.rate_limiter = RateLimiter(1)  # one ingest or chat per minute
+
+    job_id = submit(client)
+
+    for _ in range(5):
+        status(client, job_id)
+    assert client.post("/api/ingest", json={}).status_code == 429
+
+
+def test_job_polls_share_one_metrics_label(client):
+    route = "/api/jobs/{job_id}"
+    before = HTTP_REQUESTS.labels(method="GET", route=route, status="404")._value.get()
+
+    client.get(f"/api/jobs/{'1' * 32}")
+    client.get(f"/api/jobs/{'2' * 32}")
+
+    # One series for every job ID, not one per ID (which would grow forever).
+    assert HTTP_REQUESTS.labels(method="GET", route=route, status="404")._value.get() == before + 2
+
+
+# ---------- where the worker runs ----------
+
+
+def test_the_api_runs_the_worker_in_a_thread_by_default(monkeypatch, app, documents):
+    app.warm_up = lambda: None  # no models to load in tests
+    monkeypatch.setattr(api, "get_application", lambda: app)
+
+    with TestClient(api.app) as client:  # `with`: startup runs, the worker thread starts
+        job_id = submit(client)
+
+        deadline = time.monotonic() + 10
+        while status(client, job_id)["status"] != DONE and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert status(client, job_id)["status"] == DONE
+
+
+def test_thread_mode_refuses_to_start_in_several_api_processes(monkeypatch, app):
+    app.warm_up = lambda: None
+    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+
+    with pytest.raises(RuntimeError, match="only one writer"):
+        with TestClient(api.app):
+            pass
+
+
+def test_an_external_worker_needs_redis(monkeypatch, tmp_path):
+    app = build_app(make_settings(tmp_path, ingest_worker="external", warmup_on_startup=False))
+    monkeypatch.setattr(api, "get_application", lambda: app)
+
+    with pytest.raises(RuntimeError, match="needs REDIS_URL"):
+        with TestClient(api.app):
+            pass
+
+
+def test_a_stop_signal_lets_the_current_job_finish(monkeypatch, client, app):
+    # `docker stop` sends SIGTERM. The job running at that moment must end
+    # as "done", not be cut off halfway.
+    real_ingest = app.ingestion.ingest
+    job_started = threading.Event()
+
+    def slow_ingest(target=None):
+        job_started.set()
+        time.sleep(0.5)
+        return real_ingest(target)
+
+    monkeypatch.setattr(app.ingestion, "ingest", slow_ingest)
+    job_id = submit(client)
+
+    # The signal arrives while the job runs (from another thread, like Docker).
+    threading.Thread(
+        target=lambda: job_started.wait(5) and signal.raise_signal(signal.SIGTERM)
+    ).start()
+
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        run_worker_process(app.ingest_worker)  # returns once stopped
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+    assert status(client, job_id)["status"] == DONE
+
+
+def test_the_worker_survives_redis_going_down(app):
+    down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.1)
+    worker = IngestWorker(RedisJobQueue(down), app.ingestion, app.index_sync, poll_seconds=0.05)
+    stop = threading.Event()
+
+    thread = threading.Thread(target=worker.run, args=(stop,))
+    thread.start()
+    time.sleep(0.5)  # several failed polls
+
+    assert thread.is_alive()  # still trying, not crashed
+
+    stop.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()

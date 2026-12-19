@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import threading
 import time
 import urllib.request
@@ -12,13 +14,15 @@ from contextlib import asynccontextmanager
 from functools import cache, lru_cache
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Security
-from fastapi.responses import JSONResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 
 from .application import Application
 from .config import Settings
+from .jobs import Job
 from .observability import (
     DeadlineExceeded,
     bounded_method,
@@ -50,6 +54,12 @@ UNMEASURED_PATHS = {"/metrics"}
 # Sent with a 503 when every chat slot is taken. Chats take seconds to
 # minutes, so a short wait is enough for a slot to free up.
 BUSY_RETRY_AFTER_SECONDS = 5
+
+# Sent with a 503 when the job queue (Redis) is unreachable.
+QUEUE_RETRY_AFTER_SECONDS = 10
+
+# Job IDs are uuid4().hex. Anything else cannot be a job: 404 without a lookup.
+JOB_ID = re.compile(r"[0-9a-f]{32}")
 
 # How FastAPI runs endpoints, and why it matters here:
 # - `async def` runs on the event loop: no thread needed, but it must never
@@ -86,9 +96,66 @@ async def lifespan(app: FastAPI):
             daemon=True,
         ).start()
 
+    stop_worker = threading.Event()
+    worker = _start_ingest_worker(application, stop_worker)
+
     yield
 
     logger.info("API stopping")
+
+    # The worker finishes its current job first; a job cut off here stays
+    # claimed and is put back in the queue at the next start.
+    stop_worker.set()
+
+    if worker is not None:
+        worker.join(timeout=5)
+
+
+def _api_processes() -> int:
+    """How many API processes uvicorn starts (it reads WEB_CONCURRENCY)."""
+    try:
+        return int(os.getenv("WEB_CONCURRENCY", "1"))
+    except ValueError:
+        return 1
+
+
+def _start_ingest_worker(
+    application: Application, stop: threading.Event
+) -> threading.Thread | None:
+    """
+    INGEST_WORKER=thread: run the ingest worker in this process, in the
+    background. INGEST_WORKER=external: a separate `local-rag worker` does.
+
+    Refuses to start in a setup that would break the one-writer rule.
+    """
+
+    settings = application.settings
+
+    if settings.ingest_worker == "external":
+
+        if not settings.redis_url:
+            raise RuntimeError(
+                "INGEST_WORKER=external needs REDIS_URL: the API and the worker "
+                "share the job queue through Redis."
+            )
+
+        return None
+
+    if _api_processes() > 1:
+        raise RuntimeError(
+            "INGEST_WORKER=thread starts an ingest worker in EVERY API process, "
+            "but embedded Chroma allows only one writer. With WEB_CONCURRENCY > 1, "
+            "set INGEST_WORKER=external and run one `local-rag worker`."
+        )
+
+    thread = threading.Thread(
+        target=application.ingest_worker.run,
+        args=(stop,),
+        name="ingest-worker",
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 app = FastAPI(
@@ -125,7 +192,9 @@ def _known_routes() -> frozenset[str]:
 
 def _record_metrics(request: Request, status: int, started: float) -> None:
 
-    path = request.url.path
+    # The matched route's template ("/api/jobs/{job_id}"), not the raw URL:
+    # one label for every job ID, so the metric's series stay bounded.
+    path = getattr(request.scope.get("route"), "path", None) or request.url.path
 
     if path in UNMEASURED_PATHS:
         return
@@ -192,33 +261,41 @@ api_key_header = APIKeyHeader(
 )
 
 
-def require_client(
+def authenticate(
     api_key: str | None = Security(api_key_header),
+) -> str:
+    """Who is calling? Returns the client name; 401 for a missing or wrong key."""
+
+    application = get_application()
+
+    if not application.api_keys:
+        # Authentication is off (API_KEYS empty): local development only.
+        return "anonymous"
+
+    client = identify_client(application.api_keys, api_key)
+
+    if client is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+    return client
+
+
+def require_client(
+    client: str = Depends(authenticate),
 ) -> str:
     """
     Authenticate the caller, then apply the per-client rate limit.
 
-    Returns the client name (used to scope chat sessions).
+    Returns the client name (used to scope chat sessions and jobs).
     Runs before the endpoint, like middleware for selected routes:
     /health, /ready and /metrics never reach it, so they are never limited.
     """
 
     application = get_application()
-
-    if application.api_keys:
-
-        client = identify_client(application.api_keys, api_key)
-
-        if client is None:
-            raise HTTPException(
-                status_code=401,
-                detail="Missing or invalid API key",
-                headers={"WWW-Authenticate": "ApiKey"},
-            )
-
-    else:
-        # Authentication is off (API_KEYS empty): local development only.
-        client = "anonymous"
 
     # After auth: bad keys get a 401 and are never counted.
     limit = application.rate_limiter.check(client)
@@ -239,6 +316,10 @@ def require_client(
 
 
 Client = Annotated[str, Depends(require_client)]
+
+# Auth without the rate limit: for cheap reads a client repeats on purpose
+# (polling a job), which must not use up the budget for chats and ingests.
+Authenticated = Annotated[str, Depends(authenticate)]
 
 
 async def require_chat_slot() -> AsyncIterator[None]:
@@ -323,11 +404,19 @@ async def metrics() -> Response:
     return Response(content=body, media_type=content_type)
 
 
-@app.post("/api/ingest")
+@app.post("/api/ingest", status_code=202)
 def ingest(
     request: IngestRequest,
     client: Client,
+    response: Response,
 ) -> dict:
+    """
+    Queue an ingest job and answer at once (202 Accepted).
+
+    Indexing can take minutes, so it runs in the ingest worker, not in this
+    request. Poll the Location header (GET /api/jobs/<id>) until the status
+    is "done" or "failed".
+    """
 
     application = get_application()
 
@@ -337,6 +426,8 @@ def ingest(
         root / request.relative_path
     ).resolve()
 
+    # Checked now, not in the worker: a bad request gets its error at once
+    # and never takes a place in the queue.
     if target != root and root not in target.parents:
 
         raise HTTPException(
@@ -344,16 +435,7 @@ def ingest(
             detail="Path must be inside data/documents"
         )
 
-    # Write on top of the newest index, not this process's old copy of it.
-    application.index_sync.ensure_fresh()
-
-    try:
-
-        summary = application.ingestion.ingest(
-            target
-        )
-
-    except FileNotFoundError as exc:
+    if not target.exists():
 
         logger.warning(
             "Ingest path not found",
@@ -363,40 +445,63 @@ def ingest(
         raise HTTPException(
             status_code=404,
             detail="Document path was not found"
-        ) from exc
+        )
 
-    except Exception as exc:
+    job = Job.new(client, target.relative_to(root).as_posix())
 
+    try:
+        application.job_queue.submit(job)
+
+    except RedisError as exc:
+        # A queue fails CLOSED: never answer 202 for a job that was not stored.
         logger.error(
-            "Ingest failed",
-            exc_info=True,
+            "Ingest job not queued: Redis unreachable",
             extra=log_fields(client=client, error_type=type(exc).__name__),
         )
 
-        # The details are in the log; the caller gets the request ID to find them.
         raise HTTPException(
-            status_code=500,
-            detail=f"Ingest failed (request_id={get_request_id()})"
+            status_code=503,
+            detail="Job queue unavailable. Retry shortly.",
+            headers={"Retry-After": str(QUEUE_RETRY_AFTER_SECONDS)},
         ) from exc
 
-    indexed_chunks_total = application.store.count()
-
     logger.info(
-        "Ingest completed",
-        extra=log_fields(
-            client=client,
-            files=summary["files"],
-            chunks=summary["chunks"],
-            skipped=summary["skipped"],
-            unchanged=summary["unchanged"],
-            indexed_chunks_total=indexed_chunks_total,
-        ),
+        "Ingest job queued",
+        extra=log_fields(client=client, job_id=job.id, path=job.relative_path),
     )
 
-    return {
-        **summary,
-        "indexed_chunks_total": indexed_chunks_total,
-    }
+    response.headers["Location"] = f"/api/jobs/{job.id}"
+
+    return job.public()
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(
+    job_id: str,
+    client: Authenticated,
+) -> dict:
+    """The job's status: queued, running, done (with `result`) or failed (with `error`)."""
+
+    try:
+        job = (
+            get_application().job_queue.get(job_id)
+            if JOB_ID.fullmatch(job_id)
+            else None
+        )
+
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Job queue unavailable. Retry shortly.",
+            headers={"Retry-After": str(QUEUE_RETRY_AFTER_SECONDS)},
+        ) from exc
+
+    # Another client's job answers exactly like a missing one, so job IDs
+    # can't be used to learn what other clients are doing.
+    if job is None or job.client != client:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    return job.public()
 
 
 @app.post("/api/chat")

@@ -96,7 +96,8 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /health` | No | Status and chunk count |
 | `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
 | `GET /metrics` | No | Prometheus metrics (counts and timings only) |
-| `POST /api/ingest` | Yes | Index files in `data/documents` |
+| `POST /api/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job; see [Background jobs](#background-jobs) |
+| `GET /api/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/chat` | Yes | Ask a question |
 
 Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
@@ -109,13 +110,20 @@ When it starts, the API loads its models in the background, and `/ready` returns
 docker compose up --build
 ```
 
-This starts the API, Redis and the chat UI. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, the ingest worker, Redis and the chat UI. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
-The Chroma database in Docker starts empty, so index the sample documents once:
+The Chroma database in Docker starts empty, so index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers @{ "X-API-Key" = "<your key>" } -ContentType "application/json" -Body '{}'
+$h = @{ "X-API-Key" = "<your key>" }
+$job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8000/api/jobs/$($job.id)" -Headers $h
+```
+
+The `worker` service runs the job. It loads the embedding model on its first job (about 2 GB more RAM). Follow it with `docker compose logs -f worker`.
 
 On the first start, the API downloads about 3 GB of models into the `hf-cache` volume while it warms up. This can take a long time (about 25 minutes in one test); later starts take about 35–40 s. Follow it with `docker compose logs -f api` and wait for `Warm-up finished`.
 
@@ -301,7 +309,7 @@ It opens the files directly (Chroma runs embedded, there is no server), so it sh
 
 ## Rate limiting
 
-Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/chat` and `/api/ingest` together. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
+Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/chat` and `/api/ingest` together. Polling `GET /api/jobs/<id>` is not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
 
 ```mermaid
 flowchart TD
@@ -382,19 +390,63 @@ To load-test the real stack, point `--url` at it and pass `--api-key`. Every cha
 
 ### One process or several
 
-The API runs as **one process** (`--workers 1` in the Dockerfile). What is already shared through Redis, and what each process still keeps for itself:
+The API runs as **one process** by default (`WEB_CONCURRENCY=1` in the Dockerfile). What is shared through Redis, and what each process keeps for itself:
 
 | State | Where it lives |
 |---|---|
 | Answer and embedding caches, rate-limit counters | Redis |
 | Chat history | Redis (in memory without `REDIS_URL`) |
 | Index version | Redis key `rag:index_version:<collection>` |
+| Ingest jobs | Redis queue (in memory without `REDIS_URL`) |
 | Models (embedder, reranker) | Each process loads its own copy (GBs of RAM) |
 | BM25 index, Chroma vector index | Each process keeps an in-memory copy of the files |
 
 When another process changes the index (for example `python -m rag_assistant.cli ingest` while the API runs), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
 
-More workers are not supported yet. Embedded Chroma allows only one process writing to its folder, and each worker would load the models again. Running ingest as a single background worker comes first.
+More API processes are possible with `INGEST_WORKER=external` (as in `docker-compose.yml`): then only the separate worker writes to Chroma, and the API only reads. Set `WEB_CONCURRENCY` on the `api` service. Each extra process loads the models again (GBs of RAM), and `MAX_CONCURRENT_CHATS` counts per process. With `INGEST_WORKER=thread` the API refuses to start when `WEB_CONCURRENCY` > 1, because every process would get its own writer.
+
+## Background jobs
+
+Indexing can take minutes: every new chunk is embedded. So `POST /api/ingest` does not index. It checks the path, stores a **job**, and answers **202 Accepted** with the job and a `Location: /api/jobs/<id>` header. One **ingest worker** runs the jobs, in order, one at a time. The client (the UI too) asks `GET /api/jobs/<id>` until the job is `done` or `failed`.
+
+```mermaid
+flowchart LR
+    C["Client / UI"] -->|"POST /api/ingest"| A["API"]
+    A -->|"202 + job ID"| C
+    A -->|"store job"| Q[("Queue<br/>Redis")]
+    W["Ingest worker<br/>exactly one"] -->|"take the next job"| Q
+    W -->|"embed + write"| DB[("Chroma")]
+    W -->|"publish index version"| Q
+    C -->|"GET /api/jobs/id"| A
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker); needs `REDIS_URL` |
+| `WEB_CONCURRENCY` | `1` | API processes (read by uvicorn). More than 1 needs `INGEST_WORKER=external` |
+
+**Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time.
+
+**What happens when things go wrong:**
+
+| Situation | What happens |
+|---|---|
+| Bad path, or a file that does not exist | 400 / 404 at once; nothing is queued |
+| Redis down | `POST /api/ingest` answers **503** with `Retry-After`. The caches fail open, but the queue fails closed: no 202 for a job that was not stored |
+| Ingest raises an error | The job is `failed`; its `error` gives the job ID to find the details in the worker log. The next job still runs |
+| Worker stopped (`docker compose stop`, deploy) | SIGTERM: it finishes the current job, then exits. Docker waits up to `stop_grace_period` (2 min) |
+| Worker killed mid-job (crash, out of memory) | The job stays *claimed*. The next worker start puts it back at the front of the queue and runs it again (`attempts` = 2). Running ingest twice is safe: unchanged files are skipped |
+| A job that kills the worker every time | After 3 attempts it is marked `failed` instead of looping forever |
+| Redis crashes (killed, power loss) | Redis logs every write to its append-only file (AOF) and syncs it to disk every second, so at most about 1 s of jobs is lost. Snapshots alone could lose up to 60 s (dev) or an hour (prod) |
+| Worker hangs (stuck, not crashed) | Not handled yet: the job stays `running` until the worker restarts. There is no timeout or heartbeat |
+
+**Redis eviction.** Redis runs with `--maxmemory-policy volatile-lru`: when it is full, it evicts only keys that have a TTL (caches, chat sessions, rate-limit counters). The queue has no TTL, so it is never evicted. With `allkeys-lru`, a full Redis could silently drop queued jobs. Finished jobs are kept for 7 days.
+
+**Redis persistence.** Redis keeps its data in memory and confirms a write before it is on disk. `--appendonly yes` makes it append every write to a log (the AOF, like a database's write-ahead log) and sync it each second. Careful when you turn it on for a Redis that already has data: a Redis that *starts* with `--appendonly yes` and finds no AOF starts **empty**, without reading its old snapshot (`dump.rdb`). Turn AOF on while Redis runs first; [`deploy/redis-enable-aof.sh`](deploy/redis-enable-aof.sh) does that and waits until the AOF is written. The deploy runs it before `docker compose up -d`. For your local stack, run it in Git Bash before `docker compose up -d`:
+
+```bash
+sh deploy/redis-enable-aof.sh
+```
 
 ## Monitoring
 
@@ -630,16 +682,23 @@ These are variables, not secrets: none of them gives access on its own.
 [Make a release](#make-a-release). After the images are published, the **Deploy** job:
 
 1. logs in to AWS with OIDC,
-2. sends one SSM command to the server: download `deploy/compose.prod.yml` at that tag, `docker compose pull`, `docker compose up -d`,
+2. sends one SSM command to the server: download `deploy/compose.prod.yml` and `deploy/redis-enable-aof.sh` at that tag, `docker compose pull`, run the script (turns on Redis AOF without losing data; does nothing once it is on), `docker compose up -d`,
 3. waits for `GET /health` to answer (up to 10 minutes; the first pull is slow).
 
 `deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images (`IMAGE_TAG`) instead of building, and Redis is not exposed. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
 
-After the first deploy, index the documents once:
+After the first deploy, index the documents once, then check the job until `status` is `done`:
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/ingest -Headers @{ "X-API-Key" = "<key1>" } -ContentType "application/json" -Body '{}'
+$h = @{ "X-API-Key" = "<key1>" }
+$job = Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
+
+```powershell
+Invoke-RestMethod -Uri "http://<public_ip>:8000/api/jobs/$($job.id)" -Headers $h
+```
+
+The server runs the ingest worker as a thread inside the API (`INGEST_WORKER=thread`, the default).
 
 Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` for the API.
 
@@ -697,7 +756,7 @@ terraform destroy
 ```text
 src/rag_assistant/
 ├── api.py          # FastAPI endpoints
-├── cli.py          # local-rag commands
+├── cli.py          # local-rag commands (ingest, ask, eval, worker)
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
@@ -707,6 +766,7 @@ src/rag_assistant/
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
+├── jobs/           # Ingest job queue (Redis / in-memory) and the ingest worker
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)

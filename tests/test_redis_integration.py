@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -38,6 +39,7 @@ from rag_assistant.cache import (
     load_answer,
     load_vector,
 )
+from rag_assistant.jobs import JOB_TTL_SECONDS, QUEUED, RUNNING, Job, RedisJobQueue
 from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import IndexVersionSync
 from rag_assistant.security import RateLimiter
@@ -315,3 +317,73 @@ def test_an_ingest_in_another_process_reaches_this_one(redis_client, prefix, ind
     assert api_process.retriever.index_version == new_version
     found = api_process.retriever.search("audit trail seven years")
     assert audit["id"] in [chunk.chunk_id for chunk in found]
+
+
+# ---------- Job queue on Redis ----------
+
+
+def test_jobs_come_out_in_order_and_survive_an_api_restart(redis_client, prefix):
+    api_before_restart = RedisJobQueue(redis_client, namespace=prefix)
+    first, second = Job.new("alice", "a.md"), Job.new("alice", "b.md")
+    api_before_restart.submit(first)
+    api_before_restart.submit(second)
+
+    worker = RedisJobQueue(redis_client, namespace=prefix)  # another process
+    claimed = [worker.claim(), worker.claim(), worker.claim()]
+
+    assert [job.id if job else None for job in claimed] == [first.id, second.id, None]
+    assert claimed[0] is not None and claimed[0].status == RUNNING
+
+
+def test_a_crashed_workers_job_is_put_back_and_runs_again(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    job = Job.new("alice", ".")
+    queue.submit(job)
+    queue.claim()  # the worker process dies here, before finish()
+
+    restarted = RedisJobQueue(redis_client, namespace=prefix)
+    assert restarted.requeue_abandoned() == 1
+
+    stored = restarted.get(job.id)
+    assert stored is not None and stored.status == QUEUED
+
+    again = restarted.claim()
+    assert again is not None and again.id == job.id and again.attempts == 2
+
+
+def test_two_workers_never_take_the_same_job(redis_client, prefix):
+    # LMOVE is atomic: one job, one taker, however many processes ask at once.
+    submitted = {Job.new("alice", f"{n}.md").id: None for n in range(40)}
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    for job_id in submitted:
+        queue.submit(Job(id=job_id, client="alice", relative_path="x.md"))
+
+    taken: list[str] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        own_queue = RedisJobQueue(redis_client, namespace=prefix)
+        while (job := own_queue.claim()) is not None:
+            with lock:
+                taken.append(job.id)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert sorted(taken) == sorted(submitted)  # every job once, none twice
+
+
+def test_finished_jobs_leave_the_claimed_list_and_expire(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    queue.submit(Job.new("alice", "."))
+    job = queue.claim()
+    assert job is not None
+    job.succeed({"files": 1})
+
+    queue.finish(job)
+
+    assert redis_client.llen(queue.claimed_key) == 0
+    assert 0 < redis_client.ttl(f"{queue.job_prefix}:{job.id}") <= JOB_TTL_SECONDS

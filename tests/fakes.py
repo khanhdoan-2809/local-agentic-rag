@@ -20,6 +20,7 @@ import numpy as np
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
 from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
+from rag_assistant.jobs import IngestWorker, MemoryJobQueue
 from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
 from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
@@ -248,6 +249,7 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         index_sync=index_sync,
     )
     agent = AgenticRAG(settings=settings, retriever=retriever, llm=llm or ScriptedLLM([]))
+    job_queue = MemoryJobQueue()
 
     return SimpleNamespace(
         settings=settings,
@@ -256,6 +258,8 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         retriever=retriever,
         ingestion=ingestion,
         index_sync=index_sync,
+        job_queue=job_queue,
+        ingest_worker=IngestWorker(job_queue, ingestion, index_sync, poll_seconds=0.05),
         agent=agent,
         api_keys=parse_api_keys(settings.api_keys),
         rate_limiter=RateLimiter(settings.rate_limit_per_minute),

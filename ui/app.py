@@ -15,6 +15,9 @@ API_KEY = os.getenv("UI_API_KEY", "")
 # the API's own 504 instead of giving up first.
 TIMEOUT_SECONDS = int(os.getenv("UI_TIMEOUT_SECONDS", "200"))
 
+# How often to ask the API whether an ingest job has finished.
+JOB_POLL_SECONDS = 1
+
 # The agent cites chunks as [[chunk_id]]; the page shows them as [1], [2], ...
 CITATION = re.compile(r"\[\[([A-Za-z0-9_-]+)\]\]")
 
@@ -171,6 +174,37 @@ def show_answer(message: dict) -> None:
             st.markdown(f"- {label}{query}{count}")
 
 
+def ingest_and_wait() -> dict:
+    """
+    Start an ingest job, then ask about it until it finishes.
+
+    The API answers POST /api/ingest at once (202 + a job ID); the indexing
+    itself runs in the API's ingest worker.
+    """
+
+    started = time.perf_counter()
+    submitted = call_api("POST", "/api/ingest", json={})
+
+    if not submitted["ok"]:
+        return submitted
+
+    job_id = submitted["data"]["id"]
+
+    while time.perf_counter() - started < TIMEOUT_SECONDS:
+        result = call_api("GET", f"/api/jobs/{job_id}")
+
+        if not result["ok"] or result["data"]["status"] in ("done", "failed"):
+            return result
+
+        time.sleep(JOB_POLL_SECONDS)
+
+    return _failure(
+        submitted["request_id"],
+        started,
+        f"Việc nạp tài liệu vẫn chưa xong sau {TIMEOUT_SECONDS} giây (mã việc {job_id}).",
+    )
+
+
 def sidebar() -> None:
     with st.sidebar:
         st.header("Trợ lý Khoản vay")
@@ -191,14 +225,16 @@ def sidebar() -> None:
 
         if st.button("Nạp tài liệu", width="stretch"):
             with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
-                result = call_api("POST", "/api/ingest", json={})
+                result = ingest_and_wait()
 
-            if result["ok"]:
-                data = result["data"]
+            if result["ok"] and result["data"]["status"] == "done":
+                data = result["data"]["result"]
                 st.success(
                     f"{data['files']} tệp, {data['chunks']} đoạn "
                     f"(tổng cộng {data['indexed_chunks_total']})"
                 )
+            elif result["ok"]:
+                st.error(f"Nạp tài liệu thất bại: {result['data']['error']}")
             else:
                 st.error(result["error"])
 

@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LLM_PROVIDERS = ("ollama", "bedrock")
+# Where ingest jobs run: a thread in the API, or a separate worker process.
+INGEST_WORKERS = ("thread", "external")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
@@ -83,6 +85,17 @@ def _llm_provider_from_env(default: str = "ollama") -> str:
 
     return value
 
+def _ingest_worker_from_env(default: str = "thread") -> str:
+    value = os.getenv("INGEST_WORKER", default).strip().lower()
+
+    if value not in INGEST_WORKERS:
+        raise ValueError(
+            f"INGEST_WORKER must be one of {', '.join(INGEST_WORKERS)}; received {value!r}"
+        )
+
+    return value
+
+
 def _log_level_from_env(default: str = "INFO") -> str:
     value = os.getenv("LOG_LEVEL", default).strip().upper()
 
@@ -153,6 +166,9 @@ class Settings:
     # 503 instead of waiting. Keeps long LLM calls from taking every thread in
     # the server's pool (40). 0 = no limit.
     max_concurrent_chats: int = 8
+    # thread: the API runs ingest jobs itself, in one background thread.
+    # external: a separate `local-rag worker` process does (needs Redis).
+    ingest_worker: str = "thread"
 
     # Observability.
     log_level: str = "INFO"
@@ -224,6 +240,7 @@ class Settings:
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
+            ingest_worker=_ingest_worker_from_env(),
             log_level=_log_level_from_env(),
             llm_provider=llm_provider,
             aws_region=aws_region,

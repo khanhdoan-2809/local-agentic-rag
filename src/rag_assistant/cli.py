@@ -8,7 +8,14 @@ from pathlib import Path
 
 from .application import Application
 from .evaluation import evaluate_retrieval
-from .observability import clean_request_id, end_request, get_timings, start_request
+from .jobs import run_worker_process
+from .observability import (
+    clean_request_id,
+    end_request,
+    get_timings,
+    setup_logging,
+    start_request,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,6 +27,12 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         required=True
+    )
+
+    # Worker command: runs ingest jobs submitted through the API.
+    subparsers.add_parser(
+        "worker",
+        help="Run ingest jobs from the queue until stopped (needs REDIS_URL)"
     )
 
     # Ingest command
@@ -89,7 +102,17 @@ def main() -> None:
 
     app = Application()
 
-    if args.command == "ingest":
+    if args.command == "worker":
+
+        if app.redis is None:
+            raise SystemExit(
+                "The worker needs REDIS_URL: it takes jobs from the queue the API writes to."
+            )
+
+        setup_logging(app.settings.log_level)
+        run_worker_process(app.ingest_worker)
+
+    elif args.command == "ingest":
 
         target = (
             app.settings.documents_path

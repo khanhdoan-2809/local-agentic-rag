@@ -39,7 +39,12 @@ services:
 
   redis:
     image: redis:7.4-alpine
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # volatile-lru: when full, evict only keys with a TTL (caches, sessions,
+    # rate-limit counters), never the ingest job queue, which has none.
+    # appendonly: log every write and sync it to disk each second, so a crash
+    # loses at most ~1 s. The deploy runs redis-enable-aof.sh before `up -d`,
+    # because a Redis that switches to AOF on restart starts empty.
+    command: redis-server --maxmemory 256mb --maxmemory-policy volatile-lru --appendonly yes
     volumes:
       - redis-data:/data
     restart: unless-stopped

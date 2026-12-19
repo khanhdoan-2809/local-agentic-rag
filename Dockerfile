@@ -30,10 +30,10 @@ ENV PYTHONPATH=/app/src
 COPY --link src ./src
 
 EXPOSE 8000
-# One worker on purpose. Chats run in parallel anyway (40 threads, capped by
-# MAX_CONCURRENT_CHATS). More workers would each load the models again
-# (GBs of RAM), and embedded Chroma allows only ONE process writing to its
-# folder. Chat history, caches, rate limits and the index version are
-# already in Redis, so the API is ready for more processes once ingest runs
-# in a single writer process (the background-jobs module).
-CMD ["uvicorn", "rag_assistant.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# API processes: uvicorn reads WEB_CONCURRENCY. 1 is usually right: chats
+# already run in parallel (40 threads, capped by MAX_CONCURRENT_CHATS), and
+# every extra process loads the models again (GBs of RAM).
+# More than 1 needs INGEST_WORKER=external (the API checks at startup):
+# embedded Chroma allows one writing process, so the separate worker is it.
+ENV WEB_CONCURRENCY=1
+CMD ["uvicorn", "rag_assistant.api:app", "--host", "0.0.0.0", "--port", "8000"]

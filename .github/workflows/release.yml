@@ -117,22 +117,29 @@ jobs:
         run: |
           # Build the URL to download the production Docker Compose file
           COMPOSE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/compose.prod.yml"
+          REDIS_AOF_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/redis-enable-aof.sh"
           
           # Create a JSON file containing commands to execute on the EC2 instance.
           # JSON allows no comments, so they are here instead:
           #   set -e          stop at the first failing command
           #   cd /opt/rag     the application directory
-          #   curl ...        download the production Compose file of this tag
+          #   curl ...        download the production Compose file and the
+          #                   Redis AOF script of this tag
           #   IMAGE_TAG       the Docker image tag for this deployment
-          #   pull, up -d     pull the images for this tag and start them
+          #   pull            pull the images for this tag
+          #   redis-enable-aof.sh  turn on Redis AOF while Redis still runs, so
+          #                   `up -d` does not restart it empty (no-op once on)
+          #   up -d           start the new containers
           #   curl /health    wait until the API answers (up to 5 minutes)
           cat > params.json <<EOF
           {"commands": [
             "set -e",
             "cd /opt/rag",
             "curl -fsSL ${COMPOSE_URL} -o compose.yml",
+            "curl -fsSL ${REDIS_AOF_URL} -o redis-enable-aof.sh",
             "export IMAGE_TAG=${TAG}",
             "docker compose pull",
+            "sh redis-enable-aof.sh",
             "docker compose up -d",
             "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health"
           ]}
