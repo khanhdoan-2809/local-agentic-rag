@@ -428,7 +428,64 @@ flowchart LR
 
 **Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time. `local-rag ingest` keeps to that rule too: see [the CLI and the worker](#the-cli-and-the-worker).
 
-**What happens when things go wrong:**
+### Queue features at a glance
+
+The queue is four Redis keys and one worker. This is everything it does; the sections below explain each part.
+
+| Area | Feature | What it does |
+|---|---|---|
+| API | Answers at once | `POST /api/ingest` returns **202** + `Location: /api/jobs/<id>`. The indexing happens in the worker |
+| | Job status | `GET /api/jobs/<id>`: `queued` → `running` → `done` (with `result`) or `failed` (with `error`). Polling is not rate-limited |
+| | Client isolation | A client sees only its own jobs. Another client's job ID answers 404 |
+| | Checked before queueing | A path outside `data/documents` (400) or a missing one (404) is refused at once and never takes a place in the queue |
+| Delivery | First in, first out | Jobs run in the order they arrived, one at a time |
+| | Atomic claim | `LMOVE` moves a job ID from the queue to the claimed list in one step: no job is taken twice, and none is lost in between |
+| | Crash recovery | Jobs left in the claimed list go back to the front of the queue when a worker starts (at-least-once delivery) |
+| | Poison jobs | A job that kills the worker 3 times is marked `failed` instead of looping forever |
+| | Errors | A job that raises an error is `failed` at once (not retried). Its `error` gives the job ID to find in the worker log, not internal details |
+| One writer | Exactly one worker | Only the worker writes the index. It runs in the API (`INGEST_WORKER=thread`) or as `local-rag worker` (`external`) |
+| | Startup guards | The API refuses to start in a setup with two writers (`thread` with `WEB_CONCURRENCY` > 1) or with no shared queue (`external` without `REDIS_URL`) |
+| | Worker heartbeat | `rag:jobs:worker` tells `local-rag ingest` that a worker is alive, so the CLI queues a job instead of writing the index itself |
+| | Safe to run twice | Stable chunk IDs, upsert then delete stale chunks, and an index version from a content hash: running a job again gives the same index |
+| | Other processes see the change | After each job the index version is published in Redis; API processes notice it and reload before their next chat |
+| Load protection | Queue limit | At most `MAX_QUEUED_JOBS` (20) waiting jobs. The next request gets **503** + `Retry-After: 30` |
+| | Deduplication | The same client and path, while the first job is still waiting, gets that job back (same ID) |
+| | Fails closed | Redis down: **503** + `Retry-After: 10`, never a 202 for a job that was not stored |
+| | Rate limit | `POST /api/ingest` counts toward each client's [rate limit](#rate-limiting) (429) |
+| Durability | Append-only file + snapshots | Redis logs every write and syncs it to disk each second: a Redis crash loses at most about 1 s of jobs |
+| | Never evicted | The queue and the records of unfinished jobs have no TTL, so a full Redis (`volatile-lru`) never drops them |
+| | Retention | Finished jobs stay readable for 7 days, then expire |
+| | Safe switch to AOF | [`deploy/redis-enable-aof.sh`](deploy/redis-enable-aof.sh) turns AOF on without Redis starting empty. The deploy runs it |
+| Shutdown | Graceful stop | On SIGTERM the running job finishes first: 2 min grace for the external worker; in thread mode the API waits up to 110 s |
+| Local use | Without Redis | No `REDIS_URL`: the queue lives in the API's memory. Same API, but jobs are lost when the API stops |
+
+### Redis keys
+
+| Key | Type | Holds | Expires |
+|---|---|---|---|
+| `rag:jobs:queue` | list | IDs of waiting jobs (pushed on the left, taken from the right) | Never |
+| `rag:jobs:claimed` | list | IDs of the jobs a worker is running | Never |
+| `rag:jobs:job:<id>` | string (JSON) | The job: `status`, `relative_path`, `client`, `attempts`, times, `result` or `error` | 7 days after it finishes; never before |
+| `rag:jobs:worker` | string | Set while a worker runs (the heartbeat) | 6 s, renewed every 2 s |
+
+To look at them on your local stack:
+
+```bash
+docker compose exec redis redis-cli LRANGE rag:jobs:queue 0 -1
+docker compose exec redis redis-cli LRANGE rag:jobs:claimed 0 -1
+docker compose exec redis redis-cli EXISTS rag:jobs:worker
+```
+
+### Not built yet
+
+- **Job timeout.** A job that hangs blocks the only worker (see the last row of the table below).
+- **Retries for errors.** Only crashes are retried; a job that raises an error fails at once.
+- **Queue metrics.** No queue depth, age of the oldest waiting job, or job duration in `/metrics` yet.
+- **Writer lease.** A worker that *starts* while `local-rag ingest` indexes in its own process becomes a second writer. A lock in Redis would close that gap.
+- **One Redis.** No failover: while Redis is down, ingest is down. Chat keeps working, because the caches fail open.
+- **More than one worker.** It needs a shared vector store first. Another queue (SQS, RabbitMQ, Kafka) would not help: the one-writer limit comes from embedded Chroma, not from Redis.
+
+### When things go wrong
 
 | Situation | What happens |
 |---|---|
