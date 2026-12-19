@@ -96,7 +96,7 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /health` | No | Status and chunk count |
 | `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
 | `GET /metrics` | No | Prometheus metrics (counts and timings only) |
-| `POST /api/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job; see [Background jobs](#background-jobs) |
+| `POST /api/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/chat` | Yes | Ask a question |
 
@@ -401,7 +401,7 @@ The API runs as **one process** by default (`WEB_CONCURRENCY=1` in the Dockerfil
 | Models (embedder, reranker) | Each process loads its own copy (GBs of RAM) |
 | BM25 index, Chroma vector index | Each process keeps an in-memory copy of the files |
 
-When another process changes the index (for example `python -m rag_assistant.cli ingest` while the API runs), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
+When another process changes the index (the `worker` service, or `local-rag ingest` when no worker is running), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
 
 More API processes are possible with `INGEST_WORKER=external` (as in `docker-compose.yml`): then only the separate worker writes to Chroma, and the API only reads. Set `WEB_CONCURRENCY` on the `api` service. Each extra process loads the models again (GBs of RAM), and `MAX_CONCURRENT_CHATS` counts per process. With `INGEST_WORKER=thread` the API refuses to start when `WEB_CONCURRENCY` > 1, because every process would get its own writer.
 
@@ -424,8 +424,9 @@ flowchart LR
 |---|---|---|
 | `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker); needs `REDIS_URL` |
 | `WEB_CONCURRENCY` | `1` | API processes (read by uvicorn). More than 1 needs `INGEST_WORKER=external` |
+| `MAX_QUEUED_JOBS` | `20` | Jobs that may wait in the queue. One more gets **503** + `Retry-After: 30`. 0 = no limit |
 
-**Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time.
+**Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time. `local-rag ingest` keeps to that rule too: see [the CLI and the worker](#the-cli-and-the-worker).
 
 **What happens when things go wrong:**
 
@@ -433,20 +434,36 @@ flowchart LR
 |---|---|
 | Bad path, or a file that does not exist | 400 / 404 at once; nothing is queued |
 | Redis down | `POST /api/ingest` answers **503** with `Retry-After`. The caches fail open, but the queue fails closed: no 202 for a job that was not stored |
+| Queue full (`MAX_QUEUED_JOBS` waiting) | **503** + `Retry-After: 30`; nothing is stored. Backpressure: the queue cannot grow without limit. 503 means the system is full; the per-client rate limit answers 429 |
+| The same request twice (double click, client retry) | While the first job is still waiting, the client gets **that job** back (same ID). A job that already started is never reused: it may have read the files before the change. Per client, so nobody gets a job they cannot read |
 | Ingest raises an error | The job is `failed`; its `error` gives the job ID to find the details in the worker log. The next job still runs |
-| Worker stopped (`docker compose stop`, deploy) | SIGTERM: it finishes the current job, then exits. Docker waits up to `stop_grace_period` (2 min) |
+| Worker stopped (`docker compose stop`, deploy) | SIGTERM: it finishes the current job, then exits. Docker waits up to `stop_grace_period` (2 min). In thread mode the API does the same: on shutdown it waits up to 110 s for the running job, and `deploy/compose.prod.yml` gives the `api` service a 2 min grace period (Docker's default is 10 s) |
 | Worker killed mid-job (crash, out of memory) | The job stays *claimed*. The next worker start puts it back at the front of the queue and runs it again (`attempts` = 2). Running ingest twice is safe: unchanged files are skipped |
 | A job that kills the worker every time | After 3 attempts it is marked `failed` instead of looping forever |
 | Redis crashes (killed, power loss) | Redis logs every write to its append-only file (AOF) and syncs it to disk every second, so at most about 1 s of jobs is lost. Snapshots alone could lose up to 60 s (dev) or an hour (prod) |
-| Worker hangs (stuck, not crashed) | Not handled yet: the job stays `running` until the worker restarts. There is no timeout or heartbeat |
+| `local-rag ingest` while a worker runs | The CLI queues a job for the worker and waits, instead of writing to the index itself |
+| Worker hangs (stuck, not crashed) | Not handled yet: the job stays `running` until the worker restarts. There is no job timeout, and the heartbeat does not help: it comes from its own thread and keeps going while a job hangs |
 
-**Redis eviction.** Redis runs with `--maxmemory-policy volatile-lru`: when it is full, it evicts only keys that have a TTL (caches, chat sessions, rate-limit counters). The queue has no TTL, so it is never evicted. With `allkeys-lru`, a full Redis could silently drop queued jobs. Finished jobs are kept for 7 days.
+**Redis eviction.** Redis runs with `--maxmemory-policy volatile-lru`: when it is full, it evicts only keys that have a TTL (caches, chat sessions, rate-limit counters). The queue has no TTL, so it is never evicted, and neither are the records of jobs that are waiting or running: they get their TTL only when they finish (kept 7 days). Otherwise a full Redis could evict a waiting job's record, and the worker would drop the job without a trace. With `allkeys-lru`, a full Redis could drop the queue itself. The queue's size limit also caps how much of Redis the jobs can use.
 
 **Redis persistence.** Redis keeps its data in memory and confirms a write before it is on disk. `--appendonly yes` makes it append every write to a log (the AOF, like a database's write-ahead log) and sync it each second. Careful when you turn it on for a Redis that already has data: a Redis that *starts* with `--appendonly yes` and finds no AOF starts **empty**, without reading its old snapshot (`dump.rdb`). Turn AOF on while Redis runs first; [`deploy/redis-enable-aof.sh`](deploy/redis-enable-aof.sh) does that and waits until the AOF is written. The deploy runs it before `docker compose up -d`. For your local stack, run it in Git Bash before `docker compose up -d`:
 
 ```bash
 sh deploy/redis-enable-aof.sh
 ```
+
+### The CLI and the worker
+
+`local-rag ingest` would be a second writer if it indexed while the worker is busy. So while a worker runs, it keeps a **heartbeat** in Redis: the key `rag:jobs:worker`, renewed every 2 s from its own thread, with a 6 s TTL. A worker that is killed cannot delete it, so it lapses by itself; a clean stop deletes it at once. The CLI checks it first:
+
+| Situation | What `local-rag ingest` does |
+|---|---|
+| A worker is running | Queues a job for it (client `cli`), waits, and prints the worker's result. Ctrl+C stops waiting; the job still runs |
+| No worker is running, or no `REDIS_URL` | Indexes in its own process, as before. Nothing else is writing |
+| Redis unreachable | Refuses. It cannot tell whether a worker is writing right now (fails closed, like the queue) |
+| The worker stops while the CLI waits | Exits with an error. The job stays queued and runs when a worker starts again |
+
+Limits: without Redis the CLI cannot see the worker thread of a running API (each process has its own memory), so do not run both without Redis. And a worker that *starts* while the CLI is already indexing in its own process becomes a second writer; a writer lock (lease) in Redis would close that gap.
 
 ## Monitoring
 

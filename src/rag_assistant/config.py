@@ -166,6 +166,9 @@ class Settings:
     # 503 instead of waiting. Keeps long LLM calls from taking every thread in
     # the server's pool (40). 0 = no limit.
     max_concurrent_chats: int = 8
+    # Ingest jobs waiting in the queue. One more gets a 503 + Retry-After:
+    # the queue cannot grow without limit (Redis memory, wait times). 0 = no limit.
+    max_queued_jobs: int = 20
     # thread: the API runs ingest jobs itself, in one background thread.
     # external: a separate `local-rag worker` process does (needs Redis).
     ingest_worker: str = "thread"
@@ -240,6 +243,7 @@ class Settings:
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
+            max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),
             ingest_worker=_ingest_worker_from_env(),
             log_level=_log_level_from_env(),
             llm_provider=llm_provider,

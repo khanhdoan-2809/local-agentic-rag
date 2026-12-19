@@ -23,6 +23,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 120s
+    # The API runs the ingest worker (INGEST_WORKER=thread). On a deploy it
+    # waits up to 110 s for the running job; give it that time before SIGKILL
+    # (Docker's default is 10 s).
+    stop_grace_period: 2m
     restart: unless-stopped
 
   ui:

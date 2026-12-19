@@ -9,6 +9,9 @@ It is the ONLY code that writes to the index, so there must be exactly one:
 Why exactly one: embedded Chroma supports one writing process, and
 requeue_abandoned() at startup assumes no other worker is in the middle of
 a job. Jobs run in order, so two ingests never race each other either.
+
+While it runs, the worker keeps a heartbeat in the queue. `local-rag ingest`
+checks it: with a worker running it queues a job instead of writing itself.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ class IngestWorker:
         index_sync: IndexVersionSync,
         poll_seconds: float = 0.5,
         max_attempts: int = 3,
+        heartbeat_seconds: float = 2.0,
     ) -> None:
 
         self.queue = queue
@@ -49,6 +53,9 @@ class IngestWorker:
         # A job that stopped the worker this many times (a "poison" job, say
         # a file that crashes the PDF parser) is failed instead of retried forever.
         self.max_attempts = max_attempts
+
+        # Renewed this often; it lapses after 3 missed beats (a killed worker).
+        self.heartbeat_seconds = heartbeat_seconds
 
     def run_once(self) -> Job | None:
         """Run the next job, if any. Returns it in its final state."""
@@ -106,8 +113,42 @@ class IngestWorker:
             # The details are in the worker log; the client gets the job ID to find them.
             job.fail(f"Ingest failed (job_id={job.id})")
 
+    def _beat(self) -> None:
+        try:
+            self.queue.worker_heartbeat(3 * self.heartbeat_seconds)
+        except Exception:
+            # Redis down: run() logs that already. The mark lapses meanwhile,
+            # and the CLI refuses to write while it cannot reach Redis.
+            logger.debug("Could not renew the worker heartbeat", exc_info=True)
+
+    def _beat_until(self, done: threading.Event) -> None:
+        while not done.wait(self.heartbeat_seconds):
+            self._beat()
+
     def run(self, stop: threading.Event) -> None:
         """Run jobs until stop is set. Finishes the current job before returning."""
+
+        # The heartbeat has its own thread: a job can take minutes, and the
+        # worker must not look dead meanwhile. It stops when run() RETURNS
+        # (`done`), not when `stop` is set: the current job is still writing.
+        done = threading.Event()
+        self._beat()
+        heartbeat = threading.Thread(
+            target=self._beat_until, args=(done,), name="ingest-worker-heartbeat", daemon=True
+        )
+        heartbeat.start()
+
+        try:
+            self._run_until(stop)
+        finally:
+            done.set()
+            heartbeat.join(timeout=5)  # so no late beat comes after the clear below
+            try:
+                self.queue.worker_stopped()
+            except Exception:
+                logger.debug("Could not clear the worker heartbeat", exc_info=True)
+
+    def _run_until(self, stop: threading.Event) -> None:
 
         try:
             requeued = self.queue.requeue_abandoned()

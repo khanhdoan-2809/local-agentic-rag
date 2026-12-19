@@ -13,6 +13,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 from fakes import build_app, make_settings
@@ -117,7 +118,7 @@ def test_a_failed_job_is_recorded_and_the_worker_keeps_going(monkeypatch, client
 
     monkeypatch.setattr(app.ingestion, "ingest", ingest_crashing_once)
     first = submit(client)
-    second = submit(client)
+    second = submit(client, "loan_policy.md")  # another path: the same one would join `first`
 
     app.ingest_worker.run_once()
     app.ingest_worker.run_once()
@@ -311,3 +312,92 @@ def test_the_worker_survives_redis_going_down(app):
     stop.set()
     thread.join(timeout=5)
     assert not thread.is_alive()
+
+
+# ---------- backpressure: the queue has a size limit ----------
+
+
+def test_a_full_queue_answers_503_and_stores_nothing(client, app):
+    app.settings = replace(app.settings, max_queued_jobs=2)
+    submit(client, "loan_policy.md")
+    submit(client, "api_standard.md")
+
+    response = client.post("/api/ingest", json={"relative_path": "."})
+
+    assert response.status_code == 503  # the system is full: 503, not the per-client 429
+    assert int(response.headers["Retry-After"]) > 0
+    assert app.job_queue.queued_count() == 2  # the refused job was never stored
+
+
+def test_space_frees_up_when_the_worker_takes_a_job(client, app):
+    app.settings = replace(app.settings, max_queued_jobs=1)
+    submit(client, "loan_policy.md")
+    app.ingest_worker.run_once()
+
+    submit(client, "api_standard.md")  # 202 again: the queue has room
+
+
+# ---------- deduplication: the same request joins the queued job ----------
+
+
+def test_the_same_request_while_queued_returns_the_same_job(client, app):
+    first = submit(client)
+    second = submit(client)  # double click, or a client retry
+
+    assert second == first
+    assert app.job_queue.queued_count() == 1
+    app.ingest_worker.run_once()
+    assert app.ingest_worker.run_once() is None  # it ran once
+
+
+def test_a_request_after_the_job_started_gets_its_own_job(client, app):
+    # The running job may have read the files before this request's change,
+    # so the request must not be merged into it.
+    first = submit(client)
+    app.job_queue.claim()  # the worker started it
+
+    assert submit(client) != first
+
+
+def test_requests_for_other_paths_or_other_clients_are_not_merged(client, app):
+    app.api_keys = parse_api_keys(f"alice:{ALICE_KEY},bob:{BOB_KEY}")
+    alice_all = submit(client, ".", key=ALICE_KEY)
+
+    assert submit(client, "loan_policy.md", key=ALICE_KEY) != alice_all
+    # Bob gets his own job: merged into Alice's, he could not even read it (404).
+    assert submit(client, ".", key=BOB_KEY) != alice_all
+
+
+def test_a_duplicate_still_gets_its_job_when_the_queue_is_full(client, app):
+    app.settings = replace(app.settings, max_queued_jobs=1)
+    first = submit(client)
+
+    assert submit(client) == first  # joining a job takes no new place in the queue
+
+
+# ---------- graceful shutdown in thread mode ----------
+
+
+def test_stopping_the_api_lets_the_running_job_finish(monkeypatch, app, documents):
+    # A deploy stops the API (SIGTERM). In thread mode the API runs the worker,
+    # so it must wait for the current job instead of cutting it off.
+    app.warm_up = lambda: None
+    monkeypatch.setattr(api, "get_application", lambda: app)
+    job_started = threading.Event()
+    real_ingest = app.ingestion.ingest
+
+    def slow_ingest(target=None):
+        job_started.set()
+        time.sleep(6)  # longer than the API used to wait (5 s)
+        return real_ingest(target)
+
+    monkeypatch.setattr(app.ingestion, "ingest", slow_ingest)
+
+    with TestClient(api.app) as client:
+        job_id = submit(client)
+        assert job_started.wait(5)
+    # Leaving the `with` ran the API's shutdown.
+
+    job = app.job_queue.get(job_id)
+    assert job is not None and job.status == DONE
+

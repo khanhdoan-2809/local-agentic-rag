@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -387,3 +388,59 @@ def test_finished_jobs_leave_the_claimed_list_and_expire(redis_client, prefix):
 
     assert redis_client.llen(queue.claimed_key) == 0
     assert 0 < redis_client.ttl(f"{queue.job_prefix}:{job.id}") <= JOB_TTL_SECONDS
+
+
+def test_the_worker_heartbeat_lapses_unless_renewed(redis_client, prefix):
+    worker = RedisJobQueue(redis_client, namespace=prefix)
+    cli = RedisJobQueue(redis_client, namespace=prefix)  # another process
+    assert not cli.worker_alive()
+
+    worker.worker_heartbeat(0.3)
+    assert cli.worker_alive()
+
+    time.sleep(0.5)  # a killed worker cannot clear it: it must lapse by itself
+    assert not cli.worker_alive()
+
+    worker.worker_heartbeat(5)
+    worker.worker_stopped()  # a clean stop clears it at once
+    assert not cli.worker_alive()
+
+
+def test_unfinished_jobs_have_no_ttl_so_redis_never_evicts_them(redis_client, prefix):
+    # volatile-lru evicts only keys WITH a TTL. A queued job whose record was
+    # evicted would be dropped silently, so the TTL comes only at the end.
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    job = Job.new("alice", ".")
+    key = f"{queue.job_prefix}:{job.id}"
+
+    queue.submit(job)
+    assert redis_client.ttl(key) == -1  # queued: no TTL
+
+    claimed = queue.claim()
+    assert claimed is not None and redis_client.ttl(key) == -1  # running
+
+    queue.requeue_abandoned()
+    assert redis_client.ttl(key) == -1  # back in the queue
+
+    claimed = queue.claim()
+    assert claimed is not None
+    claimed.succeed({"files": 1})
+    queue.finish(claimed)
+    assert 0 < redis_client.ttl(key) <= JOB_TTL_SECONDS  # finished: kept 7 days
+
+
+def test_queued_jobs_can_be_counted_and_found(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    alice, bob = Job.new("alice", "a.md"), Job.new("bob", "a.md")
+    queue.submit(alice)
+    queue.submit(bob)
+
+    assert queue.queued_count() == 2
+    found = queue.find_queued("alice", "a.md")
+    assert found is not None and found.id == alice.id
+    assert queue.find_queued("alice", "b.md") is None
+
+    queue.claim()  # the worker starts Alice's job
+    assert queue.find_queued("alice", "a.md") is None  # a running job is never reused
+    assert queue.queued_count() == 1
+

@@ -33,7 +33,9 @@ from redis import Redis
 
 logger = logging.getLogger(__name__)
 
-# How long a finished (or forgotten) job's status stays readable.
+# How long a FINISHED job's status stays readable. Unfinished jobs have no
+# TTL: Redis (volatile-lru) evicts only keys with one, and a queued job whose
+# record was evicted would be dropped without a trace.
 JOB_TTL_SECONDS = 7 * 24 * 3600
 
 QUEUED = "queued"
@@ -108,10 +110,37 @@ class JobQueue(Protocol):
     def get(self, job_id: str) -> Job | None:
         ...
 
+    def queued_count(self) -> int:
+        """Jobs waiting (not the one running). For the queue's size limit."""
+        ...
+
+    def find_queued(self, client: str, relative_path: str) -> Job | None:
+        """A job of this client for this path that is still WAITING, if any.
+
+        A waiting job has not read the files yet, so it also covers a new
+        request for the same path. A running one may have read them before
+        the change that request is about, so it is never returned."""
+        ...
+
     def requeue_abandoned(self) -> int:
         """Put back jobs a worker claimed but never finished (it crashed or was
         killed). Call when the ONLY worker starts: any job still claimed then
         belongs to a worker that is gone. Returns how many were put back."""
+        ...
+
+    # Worker heartbeat: lets other processes (the CLI) see that a worker is
+    # running, so they hand it their ingest instead of writing the index too.
+
+    def worker_heartbeat(self, ttl_seconds: float) -> None:
+        """Mark a worker as running for the next ttl_seconds. The worker repeats
+        it more often than that, so the mark only lapses when the worker is gone."""
+        ...
+
+    def worker_stopped(self) -> None:
+        """Clear the mark at once (clean stop), instead of waiting for it to lapse."""
+        ...
+
+    def worker_alive(self) -> bool:
         ...
 
 
@@ -122,6 +151,7 @@ class MemoryJobQueue:
         self._jobs: dict[str, Job] = {}
         self._queue: deque[str] = deque()
         self._claimed: list[str] = []
+        self._worker_alive_until = 0.0
         self._lock = threading.Lock()
 
     # Callers get copies, as with Redis: changing a Job they hold changes
@@ -152,6 +182,18 @@ class MemoryJobQueue:
             job = self._jobs.get(job_id)
             return replace(job) if job else None
 
+    def queued_count(self) -> int:
+        with self._lock:
+            return len(self._queue)
+
+    def find_queued(self, client: str, relative_path: str) -> Job | None:
+        with self._lock:
+            for job_id in self._queue:
+                job = self._jobs[job_id]
+                if job.client == client and job.relative_path == relative_path:
+                    return replace(job)
+            return None
+
     def requeue_abandoned(self) -> int:
         with self._lock:
             abandoned = self._claimed
@@ -164,6 +206,18 @@ class MemoryJobQueue:
 
             return len(abandoned)
 
+    def worker_heartbeat(self, ttl_seconds: float) -> None:
+        with self._lock:
+            self._worker_alive_until = time.monotonic() + ttl_seconds
+
+    def worker_stopped(self) -> None:
+        with self._lock:
+            self._worker_alive_until = 0.0
+
+    def worker_alive(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self._worker_alive_until
+
 
 class RedisJobQueue:
     """
@@ -171,7 +225,9 @@ class RedisJobQueue:
 
         rag:jobs:queue        list of job IDs waiting   (LPUSH in, taken from the right)
         rag:jobs:claimed      list of job IDs a worker is running
-        rag:jobs:job:<id>     the job as JSON, expires after JOB_TTL_SECONDS
+        rag:jobs:job:<id>     the job as JSON. No TTL until it finishes, then
+                              it expires after JOB_TTL_SECONDS
+        rag:jobs:worker       set while a worker runs (short TTL, renewed)
 
     claim() uses LMOVE: in ONE atomic step the ID leaves the queue and enters
     the claimed list. A worker that dies mid-job leaves its ID in the claimed
@@ -192,6 +248,7 @@ class RedisJobQueue:
         self.queue_key = f"{namespace}:queue"
         self.claimed_key = f"{namespace}:claimed"
         self.job_prefix = f"{namespace}:job"
+        self.worker_key = f"{namespace}:worker"
         self.ttl_seconds = ttl_seconds
 
     def _job_key(self, job_id: str) -> str:
@@ -199,7 +256,7 @@ class RedisJobQueue:
 
     def submit(self, job: Job) -> None:
         pipe = self.redis.pipeline()  # MULTI/EXEC: both or neither
-        pipe.set(self._job_key(job.id), job.to_json(), ex=self.ttl_seconds)
+        pipe.set(self._job_key(job.id), job.to_json())  # no TTL: see JOB_TTL_SECONDS
         pipe.lpush(self.queue_key, job.id)
         pipe.execute()
 
@@ -222,7 +279,7 @@ class RedisJobQueue:
             return None
 
         job.start()
-        self.redis.set(self._job_key(job.id), job.to_json(), ex=self.ttl_seconds)
+        self.redis.set(self._job_key(job.id), job.to_json())
         return job
 
     def finish(self, job: Job) -> None:
@@ -234,6 +291,30 @@ class RedisJobQueue:
     def get(self, job_id: str) -> Job | None:
         raw = cast("bytes | None", self.redis.get(self._job_key(job_id)))
         return Job.from_json(raw) if raw is not None else None
+
+    def queued_count(self) -> int:
+        return int(cast("int", self.redis.llen(self.queue_key)))
+
+    def find_queued(self, client: str, relative_path: str) -> Job | None:
+        # The queue is short (it has a size limit), so reading it all is cheap:
+        # one LRANGE, then one MGET for the records.
+        ids = cast("list[bytes]", self.redis.lrange(self.queue_key, 0, -1))
+        if not ids:
+            return None
+
+        records = cast(
+            "list[bytes | None]",
+            self.redis.mget([self._job_key(raw_id.decode()) for raw_id in ids]),
+        )
+
+        for raw in records:
+            if raw is None:
+                continue
+            job = Job.from_json(raw)
+            if job.status == QUEUED and job.client == client and job.relative_path == relative_path:
+                return job
+
+        return None
 
     def requeue_abandoned(self) -> int:
         count = 0
@@ -249,11 +330,22 @@ class RedisJobQueue:
 
             if job is not None:
                 job.status = QUEUED
-                self.redis.set(self._job_key(job.id), job.to_json(), ex=self.ttl_seconds)
+                self.redis.set(self._job_key(job.id), job.to_json())
 
             count += 1
 
         return count
+
+    def worker_heartbeat(self, ttl_seconds: float) -> None:
+        # A TTL, not a flag: a worker that is killed cannot clear it, so it
+        # must lapse by itself.
+        self.redis.set(self.worker_key, "1", px=max(1, int(ttl_seconds * 1000)))
+
+    def worker_stopped(self) -> None:
+        self.redis.delete(self.worker_key)
+
+    def worker_alive(self) -> bool:
+        return bool(self.redis.exists(self.worker_key))
 
 
 def create_job_queue(redis: Redis | None) -> JobQueue:
