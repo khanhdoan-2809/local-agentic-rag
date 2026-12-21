@@ -8,10 +8,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LLM_PROVIDERS = ("ollama", "bedrock")
+# Where ingest jobs run: a thread in the API, or a separate worker process.
+INGEST_WORKERS = ("thread", "external")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
-
 
 def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
@@ -73,6 +75,26 @@ def _keep_alive_from_env(default: str = "-1") -> str:
         f"like 30m or 24h; received {raw!r}"
     )
 
+def _llm_provider_from_env(default: str = "ollama") -> str:
+    value = os.getenv("LLM_PROVIDER", default).strip().lower()
+
+    if value not in LLM_PROVIDERS:
+        raise ValueError(
+            f"LLM_PROVIDER must be one of {', '.join(LLM_PROVIDERS)}; received {value!r}"
+        )
+
+    return value
+
+def _ingest_worker_from_env(default: str = "thread") -> str:
+    value = os.getenv("INGEST_WORKER", default).strip().lower()
+
+    if value not in INGEST_WORKERS:
+        raise ValueError(
+            f"INGEST_WORKER must be one of {', '.join(INGEST_WORKERS)}; received {value!r}"
+        )
+
+    return value
+
 
 def _log_level_from_env(default: str = "INFO") -> str:
     value = os.getenv("LOG_LEVEL", default).strip().upper()
@@ -131,19 +153,54 @@ class Settings:
     answer_cache_size: int = 256
     # Safe to keep long: the key changes when the documents, model or prompt change.
     answer_cache_ttl_seconds: int = 7 * 24 * 3600
+    # Chat history lives in Redis when redis_url is set. A session nobody used
+    # for this long is deleted.
+    session_ttl_seconds: int = 24 * 3600
 
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
 
     rate_limit_per_minute: int = 0
 
+    # Capacity. Chats running at once in THIS process; one more gets a fast
+    # 503 instead of waiting. Keeps long LLM calls from taking every thread in
+    # the server's pool (40). 0 = no limit.
+    max_concurrent_chats: int = 8
+    # Ingest jobs waiting in the queue. One more gets a 503 + Retry-After:
+    # the queue cannot grow without limit (Redis memory, wait times). 0 = no limit.
+    max_queued_jobs: int = 20
+    # thread: the API runs ingest jobs itself, in one background thread.
+    # external: a separate `local-rag worker` process does (needs Redis).
+    ingest_worker: str = "thread"
+
     # Observability.
     log_level: str = "INFO"
+    # Port of the external worker's own /metrics (job counters and durations;
+    # Prometheus scrapes worker:9101). 0 = off. Not used in thread mode: the
+    # API's /metrics already has them.
+    worker_metrics_port: int = 9101
+
+    # Chat LLM: "ollama" (local) or "bedrock" (AWS). Embeddings stay local.
+    llm_provider: str = "ollama"
+    aws_region: str = ""
+    bedrock_model_id: str = ""
+
+    @property
+    def chat_model(self) -> str:
+        if self.llm_provider == "bedrock":
+            return self.bedrock_model_id
+        return self.ollama_model
 
     @classmethod
     def from_env(cls) -> Settings:
         chunk_words = _int_from_env("CHUNK_WORDS", 180)
         chunk_overlap_words = _int_from_env("CHUNK_OVERLAP_WORDS", 35, minimum=0)
+        llm_provider = _llm_provider_from_env()
+        aws_region = os.getenv("AWS_REGION", "").strip()
+        bedrock_model_id = os.getenv("BEDROCK_MODEL_ID", "").strip()
+
+        if llm_provider == "bedrock" and not (aws_region and bedrock_model_id):
+            raise ValueError("LLM_PROVIDER=bedrock needs AWS_REGION and BEDROCK_MODEL_ID")
 
         if chunk_overlap_words >= chunk_words:
             raise ValueError("CHUNK_OVERLAP_WORDS must be smaller than CHUNK_WORDS")
@@ -186,7 +243,15 @@ class Settings:
             answer_cache_ttl_seconds=_int_from_env(
                 "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
+            session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
             api_keys=os.getenv("API_KEYS", ""),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
+            max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
+            max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),
+            ingest_worker=_ingest_worker_from_env(),
             log_level=_log_level_from_env(),
+            worker_metrics_port=_int_from_env("WORKER_METRICS_PORT", 9101, minimum=0),
+            llm_provider=llm_provider,
+            aws_region=aws_region,
+            bedrock_model_id=bedrock_model_id,
         )

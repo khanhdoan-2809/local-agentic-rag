@@ -64,7 +64,7 @@ class DocumentLoader:
             with fitz.open(path) as pdf:
 
                 for page_number, page in enumerate(
-                    pdf,
+                    pdf.pages(),
                     start=1
                 ):
 
@@ -88,7 +88,7 @@ class DocumentLoader:
 
             from docx import Document
 
-            document = Document(path)
+            document = Document(str(path))
 
             paragraphs = [
                 paragraph.text

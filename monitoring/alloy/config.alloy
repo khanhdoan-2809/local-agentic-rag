@@ -1,31 +1,32 @@
-// Alloy reads the API container's stdout from Docker and ships it to Loki.
-// Pipeline: find containers -> keep the api service -> parse JSON -> push.
+// Alloy reads the API and worker containers' stdout from Docker and ships it to Loki.
+// Pipeline: find containers -> keep api and worker -> parse JSON -> push.
 
 discovery.docker "containers" {
   host = "unix:///var/run/docker.sock"
 }
 
-discovery.relabel "api_only" {
+discovery.relabel "app_services" {
   targets = []
 
-  // Keep only the compose service called "api".
+  // Keep the compose services "api" and "worker". The ingest worker's errors
+  // and job lines exist only in its own container.
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    regex         = "api"
+    regex         = "api|worker"
     action        = "keep"
   }
 
-  // Label every line with its service name: {service="api"}.
+  // Label every line with its service name: {service="api"} or {service="worker"}.
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
     target_label  = "service"
   }
 }
 
-loki.source.docker "api" {
+loki.source.docker "app" {
   host          = "unix:///var/run/docker.sock"
   targets       = discovery.docker.containers.targets
-  relabel_rules = discovery.relabel.api_only.rules
+  relabel_rules = discovery.relabel.app_services.rules
   forward_to    = [loki.process.json_logs.receiver]
 }
 
@@ -38,7 +39,7 @@ loki.process "json_logs" {
   }
 
   // level has 5 possible values, so it is safe as a label.
-  // request_id is NOT a label (unbounded): search it with | json in LogQL.
+  // request_id and job_id are NOT labels (unbounded): search them with | json in LogQL.
   stage.labels {
     values = { level = "" }
   }

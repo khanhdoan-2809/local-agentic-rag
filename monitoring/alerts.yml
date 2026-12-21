@@ -1,0 +1,69 @@
+# Alert rules for the ingest queue, loaded by Prometheus (rule_files).
+# No Alertmanager yet: firing alerts show at http://localhost:9090/alerts.
+# Thresholds are a starting point: tighten them from real data.
+# Gauges use max(): every process that serves them reads the same Redis.
+groups:
+  - name: ingest-queue
+    rules:
+      - alert: MetricsTargetDown
+        # If a scrape fails, every alert below goes silent: watch the watcher.
+        expr: up{job=~"rag-api|rag-worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }} ({{ $labels.instance }})"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts
+
+      - alert: IngestQueueUnreadable
+        # The rag_jobs_* gauges are stale: the sampler cannot read Redis.
+        expr: max(rag_jobs_queue_up) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The ingest queue (Redis) cannot be read: ingest answers 503"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts
+
+      - alert: IngestWorkerDown
+        expr: max(rag_jobs_workers_active) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ingest worker heartbeat for 2 minutes: jobs wait, nothing is indexed"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts
+
+      - alert: IngestQueueStuck
+        # Age, not depth: 50 small files queued at once is fine; one job
+        # waiting 15 minutes is not.
+        expr: max(rag_jobs_oldest_wait_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The oldest ingest job has waited {{ $value | humanizeDuration }}"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts
+
+      - alert: IngestJobHung
+        # The heartbeat keeps beating while a job hangs (its own thread): only
+        # the run time shows it.
+        expr: max(rag_jobs_current_run_seconds) > 1800
+        labels:
+          severity: warning
+        annotations:
+          summary: "The running ingest job has run for {{ $value | humanizeDuration }}"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts
+
+      - alert: IngestJobsFailing
+        # More than 25% of jobs failed in 30 min, and enough jobs ran for
+        # that share to mean something.
+        expr: |
+          sum(increase(rag_jobs_finished_total{outcome!="done"}[30m]))
+            / sum(increase(rag_jobs_finished_total[30m])) > 0.25
+          and sum(increase(rag_jobs_finished_total[30m])) >= 4
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of ingest jobs failed in the last 30 minutes"
+          runbook: https://github.com/khanhdoan-2809/local-agentic-rag/blob/master/README.md#runbook-ingest-queue-alerts

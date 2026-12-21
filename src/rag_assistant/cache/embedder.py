@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import cast
 
 import numpy as np
 
-from .backends import Cache, make_key
+from ..interfaces import Cache, Embedder
+from .backends import make_key
 
 
 class CachedEmbedder:
-    def __init__(self, embedder: Any, cache: Cache) -> None:
+    """An Embedder that wraps another Embedder (decorator pattern):
+    same interface, plus a cache in front."""
+
+    def __init__(self, embedder: Embedder, cache: Cache) -> None:
         self.embedder = embedder
         self.cache = cache
 
@@ -51,4 +55,6 @@ class CachedEmbedder:
                 {keys[index]: vectors[index] for index in missing}
             )
 
-        return np.stack(vectors).astype(np.float32, copy=False)
+        # Every miss was filled above, so no None is left.
+        filled = cast("list[np.ndarray]", vectors)
+        return np.stack(filled).astype(np.float32, copy=False)

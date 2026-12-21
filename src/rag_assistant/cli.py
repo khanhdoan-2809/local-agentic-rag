@@ -3,12 +3,30 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 import time
+from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+from redis.exceptions import RedisError
 
 from .application import Application
 from .evaluation import evaluate_retrieval
-from .observability import clean_request_id, end_request, get_timings, start_request
+from .jobs import DONE, FAILED, Job, run_worker_process
+from .observability import (
+    clean_request_id,
+    end_request,
+    get_timings,
+    setup_logging,
+    start_request,
+)
+
+logger = logging.getLogger(__name__)
+
+# How often `local-rag ingest` asks about a job it handed to the worker.
+JOB_POLL_SECONDS = 0.5
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,6 +38,49 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         required=True
+    )
+
+    # Worker command: runs ingest jobs submitted through the API.
+    subparsers.add_parser(
+        "worker",
+        help="Run ingest jobs from the queue until stopped (needs REDIS_URL)"
+    )
+
+    # Jobs commands: look at the ingest queue in Redis.
+    jobs_parser = subparsers.add_parser(
+        "jobs",
+        help="Look at the ingest queue: stats, failed jobs, retry (needs REDIS_URL)"
+    )
+
+    jobs_commands = jobs_parser.add_subparsers(
+        dest="jobs_command",
+        required=True
+    )
+
+    jobs_commands.add_parser(
+        "stats",
+        help="Waiting and running jobs, oldest wait, worker heartbeat, failed jobs"
+    )
+
+    failed_parser = jobs_commands.add_parser(
+        "failed",
+        help="Failed jobs a human should look at (last 7 days), newest first"
+    )
+
+    failed_parser.add_argument(
+        "--limit",
+        type=int,
+        default=20
+    )
+
+    retry_parser = jobs_commands.add_parser(
+        "retry",
+        help="Queue a new job for a failed job's path; the old one stays as history"
+    )
+
+    retry_parser.add_argument(
+        "job_id",
+        help="ID from `local-rag jobs failed`"
     )
 
     # Ingest command
@@ -89,28 +150,23 @@ def main() -> None:
 
     app = Application()
 
-    if args.command == "ingest":
+    if args.command == "worker":
 
-        target = (
-            app.settings.documents_path
-            / args.path
-        ).resolve()
-
-        summary = app.ingestion.ingest(
-            target
-        )
-
-        print(
-            json.dumps(
-                {
-                    **summary,
-                    "indexed_chunks_total": (
-                        app.store.count()
-                    )
-                },
-                indent=2
+        if app.redis is None:
+            raise SystemExit(
+                "The worker needs REDIS_URL: it takes jobs from the queue the API writes to."
             )
-        )
+
+        setup_logging(app.settings.log_level)
+        run_worker_process(app.ingest_worker, app.settings.worker_metrics_port)
+
+    elif args.command == "jobs":
+
+        _jobs(app, args)
+
+    elif args.command == "ingest":
+
+        print(json.dumps(_ingest(app, args.path), indent=2))
 
     elif args.command == "ask":
 
@@ -183,6 +239,123 @@ def main() -> None:
                 ensure_ascii=False
             )
         )
+
+
+def _jobs(app: Application, args: argparse.Namespace) -> None:
+    """`local-rag jobs stats | failed | retry <id>`: the queue as an operator sees it."""
+
+    if app.redis is None:
+        # Without Redis the queue lives in the API process's memory: this
+        # process would only see its own, empty one.
+        raise SystemExit("`local-rag jobs` reads the queue in Redis: set REDIS_URL.")
+
+    queue = app.job_queue
+
+    try:
+        if args.jobs_command == "stats":
+            print(json.dumps(asdict(queue.stats()), indent=2))
+
+        elif args.jobs_command == "failed":
+            print(json.dumps([_failed_job(job) for job in queue.dead_letters(args.limit)], indent=2))
+
+        elif args.jobs_command == "retry":
+            job = queue.retry_dead_letter(args.job_id)
+
+            if job is None:
+                raise SystemExit(f"Not on the failed list: {args.job_id} (see `local-rag jobs failed`)")
+
+            print(f"Queued job {job.id} for {job.relative_path} (replaces {args.job_id}).")
+
+    except RedisError as exc:
+        raise SystemExit(f"Redis (REDIS_URL) is unreachable: {exc}") from None
+
+
+def _failed_job(job: Job) -> dict[str, Any]:
+    finished = datetime.fromtimestamp(job.finished_at or 0, tz=timezone.utc)
+
+    return {
+        "id": job.id,
+        "failed_at": finished.isoformat(timespec="seconds"),
+        "attempts": job.attempts,
+        "path": job.relative_path,
+        "client": job.client,
+        "error": job.error,
+    }
+
+
+def _ingest(app: Application, path: str) -> dict[str, Any]:
+    """Index documents without becoming a second index writer.
+
+    Embedded Chroma supports one writing process: the ingest worker. If one
+    is running (its heartbeat is in the queue), hand it a job and wait. If
+    none is, nothing else is writing, so index here.
+    """
+
+    root = app.settings.documents_path.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / path).resolve()
+
+    if target != root and root not in target.parents:
+        raise SystemExit(f"--path must be inside the documents folder: {root}")
+
+    if not target.exists():
+        raise SystemExit(f"Not found: {target}")
+
+    try:
+        worker_running = app.job_queue.worker_alive()
+    except RedisError as exc:
+        # Like the queue, fail CLOSED: maybe a worker is writing right now.
+        raise SystemExit(
+            "Redis (REDIS_URL) is unreachable, so it is unknown whether the ingest "
+            "worker is writing to the index right now. Start Redis and try again, "
+            f"or run without REDIS_URL to index without it. ({exc})"
+        ) from None
+
+    if worker_running:
+        return _ingest_through_worker(app, target.relative_to(root).as_posix())
+
+    logger.info("No ingest worker is running: indexing in this process")
+    return {**app.ingestion.ingest(target), "indexed_chunks_total": app.store.count()}
+
+
+def _ingest_through_worker(app: Application, relative_path: str) -> dict[str, Any]:
+
+    job = Job.new("cli", relative_path)
+
+    try:
+        app.job_queue.submit(job)
+        print(
+            f"An ingest worker is running: queued job {job.id} for it. Waiting...",
+            file=sys.stderr,
+        )
+
+        while True:
+            time.sleep(JOB_POLL_SECONDS)
+            current = app.job_queue.get(job.id)
+
+            if current is None:
+                raise SystemExit(f"Ingest job {job.id} disappeared from the queue.")
+
+            if current.status == DONE:
+                return current.result or {}
+
+            if current.status == FAILED:
+                raise SystemExit(f"Ingest job {job.id} failed: {current.error}")
+
+            if not app.job_queue.worker_alive():
+                raise SystemExit(
+                    f"The ingest worker stopped before finishing job {job.id}. "
+                    "It stays queued and runs when a worker starts again."
+                )
+
+    except KeyboardInterrupt:
+        raise SystemExit(
+            f"Stopped waiting. Job {job.id} keeps going in the worker: "
+            f"GET /api/jobs/{job.id} shows its status."
+        ) from None
+
+    except RedisError as exc:
+        raise SystemExit(f"Lost Redis while waiting for job {job.id}: {exc}") from None
 
 
 if __name__ == "__main__":

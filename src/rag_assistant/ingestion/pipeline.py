@@ -4,7 +4,8 @@ import logging
 from pathlib import Path
 
 from ..config import Settings
-from ..retrieval import ChromaStore, HybridRetriever, LocalEmbedder
+from ..interfaces import Embedder
+from ..retrieval import ChromaStore, HybridRetriever, IndexVersionSync
 from .chunking import chunk_documents
 from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
 
@@ -30,9 +31,10 @@ class IngestionPipeline:
         self,
         settings: Settings,
         loader: DocumentLoader,
-        embedder: LocalEmbedder,
+        embedder: Embedder,
         store: ChromaStore,
         retriever: HybridRetriever,
+        index_sync: IndexVersionSync | None = None,
     ) -> None:
 
         self.settings = settings
@@ -40,6 +42,13 @@ class IngestionPipeline:
         self.embedder = embedder
         self.store = store
         self.retriever = retriever
+
+        # Tells other processes (API workers, the CLI) that the index changed.
+        # Without one: a sync with no Redis, which does nothing (a "null
+        # object"), so ingest() needs no `if` for it.
+        self.index_sync = index_sync or IndexVersionSync(
+            None, retriever=retriever, store=store
+        )
 
     def ingest(
         self,
@@ -193,5 +202,7 @@ class IngestionPipeline:
                     )
 
         self.retriever.refresh()
+
+        self.index_sync.publish()
 
         return summary

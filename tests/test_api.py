@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from fakes import ScriptedLLM, cite_first_evidence, search_call
 from fastapi.testclient import TestClient
@@ -22,6 +24,15 @@ def test_health_reports_indexed_chunks(client, indexed_app):
     assert response.json()["indexed_chunks"] == indexed_app.store.count()
 
 
+def test_metrics_include_the_ingest_queue(client):
+    body = client.get("/metrics").text
+
+    assert "rag_jobs_queued" in body
+    assert "rag_jobs_oldest_wait_seconds" in body
+    # Every outcome is there from the start, so rate() sees the first failure.
+    assert 'rag_jobs_finished_total{outcome="gave_up"} ' in body
+
+
 def test_ready_is_503_when_the_llm_is_unreachable(client):
     response = client.get("/ready")
 
@@ -30,6 +41,31 @@ def test_ready_is_503_when_the_llm_is_unreachable(client):
     assert body["ready"] is False
     assert body["vector_store"] == "ok"
     assert body["llm"].startswith("unreachable")
+
+
+@pytest.mark.parametrize(
+    ("credentials", "status", "llm"),
+    [(object(), 200, "ok"), (None, 503, "no AWS credentials")],
+)
+def test_ready_on_bedrock_checks_aws_credentials(
+    monkeypatch, client, indexed_app, credentials, status, llm
+):
+    import boto3
+
+    # A fake session: the test never looks for real credentials or calls AWS.
+    class FakeSession:
+        def get_credentials(self):
+            return credentials
+
+    monkeypatch.setattr(boto3, "Session", FakeSession)
+    monkeypatch.setattr(
+        indexed_app, "settings", replace(indexed_app.settings, llm_provider="bedrock")
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == status
+    assert response.json()["llm"] == llm
 
 
 def test_ingest_rejects_path_traversal(client):

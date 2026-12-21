@@ -20,9 +20,10 @@ import numpy as np
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
 from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
+from rag_assistant.jobs import IngestWorker, MemoryJobQueue
 from rag_assistant.models import RetrievedChunk
-from rag_assistant.retrieval import ChromaStore, HybridRetriever, tokenize
-from rag_assistant.security import RateLimiter, parse_api_keys
+from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
+from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
 
 FAKE_DIMENSION = 64
 EVIDENCE_ID_RE = re.compile(r'<evidence id="([a-f0-9]{24})"')
@@ -79,6 +80,7 @@ class FakeRetriever:
     def __init__(self, results: list[RetrievedChunk], chunk_count: int = 10) -> None:
         self.results = results
         self.chunk_count = chunk_count
+        self.index_version = "fake-index"
         self.queries: list[str] = []
 
     def search(self, query: str) -> list[RetrievedChunk]:
@@ -236,22 +238,31 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         rerank_candidates=settings.rerank_candidates,
         final_top_k=settings.final_top_k,
     )
+    # No Redis in unit tests: one process, so syncing is a no-op.
+    index_sync = IndexVersionSync(None, retriever=retriever, store=store)
     ingestion = IngestionPipeline(
         settings=settings,
         loader=DocumentLoader(),
         embedder=embedder,
         store=store,
         retriever=retriever,
+        index_sync=index_sync,
     )
     agent = AgenticRAG(settings=settings, retriever=retriever, llm=llm or ScriptedLLM([]))
+    job_queue = MemoryJobQueue()
 
     return SimpleNamespace(
         settings=settings,
+        redis=None,  # as Application without REDIS_URL
         embedder=embedder,
         store=store,
         retriever=retriever,
         ingestion=ingestion,
+        index_sync=index_sync,
+        job_queue=job_queue,
+        ingest_worker=IngestWorker(job_queue, ingestion, index_sync, poll_seconds=0.05),
         agent=agent,
         api_keys=parse_api_keys(settings.api_keys),
         rate_limiter=RateLimiter(settings.rate_limit_per_minute),
+        chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),
     )

@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
 
+from ..interfaces import DocumentStore, Embedder, Reranker
 from ..models import RetrievedChunk
 from ..observability import timed
 from .bm25 import BM25Index
-from .embeddings import LocalEmbedder
-from .reranking import CrossEncoderReranker
-from .store import ChromaStore
 
 TOKEN_RE = re.compile(
     r"[\w'-]+",
@@ -54,13 +57,60 @@ def reciprocal_rank_fusion(
     )
 
 
+def _index_version(records: list[dict[str, Any]]) -> str:
+    """Chunk IDs are hashes of source + text, so hashing the sorted IDs gives
+    a fingerprint of the whole index content (the same in every process)."""
+
+    return hashlib.sha256(
+        "|".join(
+            sorted(item["id"] for item in records)
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexSnapshot:
+    """One consistent view of the index: the records, the BM25 index built
+    from exactly those records, and their version.
+
+    Never modified after it is built (copy-on-write). refresh() builds a whole
+    new snapshot and swaps it in with ONE assignment, so a search sees either
+    the old snapshot or the new one, never half of each.
+    """
+
+    records: tuple[dict[str, Any], ...]
+    by_id: Mapping[str, dict[str, Any]]
+    bm25: BM25Index | None
+    version: str
+
+    @classmethod
+    def build(cls, records: list[dict[str, Any]]) -> _IndexSnapshot:
+
+        tokenized = [
+            tokenize(item["text"])
+            for item in records
+        ]
+
+        return cls(
+            records=tuple(records),
+            # Built once per refresh, not once per search.
+            by_id=MappingProxyType({item["id"]: item for item in records}),
+            bm25=BM25Index(tokenized) if tokenized and any(tokenized) else None,
+            version=_index_version(records),
+        )
+
+
 class HybridRetriever:
+    """Dense + BM25 search over an in-memory snapshot of the index.
+
+    Thread-safe: searches run in parallel with each other and with refresh().
+    """
 
     def __init__(
         self,
-        store: ChromaStore,
-        embedder: LocalEmbedder,
-        reranker: CrossEncoderReranker,
+        store: DocumentStore,
+        embedder: Embedder,
+        reranker: Reranker,
         dense_top_k: int = 20,
         bm25_top_k: int = 20,
         rerank_candidates: int = 30,
@@ -76,12 +126,13 @@ class HybridRetriever:
         self.rerank_candidates = rerank_candidates
         self.final_top_k = final_top_k
 
-        self._records: list[dict] = []
-        self._bm25: BM25Index | None = None
+        # Replaced only by refresh(), in one assignment (atomic in Python).
+        # Readers take ONE reference (snapshot = self._snapshot) and use only it.
+        self._snapshot = _IndexSnapshot.build([])
 
-        # Changes whenever the indexed content changes.
-        # Answer-cache keys include it, so re-ingesting invalidates old answers.
-        self.index_version = ""
+        # One refresh at a time, so an older refresh cannot finish last and
+        # overwrite a newer one. Searches never take this lock.
+        self._refresh_lock = threading.Lock()
 
         self.refresh()
 
@@ -89,37 +140,33 @@ class HybridRetriever:
     def chunk_count(self) -> int:
         """Number of indexed chunks. 0 means no documents were ingested yet."""
 
-        return len(self._records)
+        return len(self._snapshot.records)
+
+    @property
+    def index_version(self) -> str:
+        """Changes whenever the indexed content changes.
+
+        Answer-cache keys include it, so re-ingesting invalidates old answers.
+        """
+
+        return self._snapshot.version
 
     def refresh(self) -> None:
+        """Reload the index from the store and swap it in."""
 
-        self._records = self.store.get_all()
-
-        tokenized = [
-            tokenize(item["text"])
-            for item in self._records
-        ]
-
-        self._bm25 = (
-            BM25Index(tokenized)
-            if tokenized and any(tokenized)
-            else None
-        )
-
-        # Chunk IDs are hashes of source + text, so hashing the sorted IDs
-        # gives a fingerprint of the whole index content.
-        self.index_version = hashlib.sha256(
-            "|".join(
-                sorted(item["id"] for item in self._records)
-            ).encode("utf-8")
-        ).hexdigest()[:16]
+        with self._refresh_lock:
+            # Read the store INSIDE the lock: the refresh that finishes last
+            # is also the one that read the newest data.
+            snapshot = _IndexSnapshot.build(self.store.get_all())
+            self._snapshot = snapshot
 
     def _sparse_search(
         self,
+        snapshot: _IndexSnapshot,
         query: str
     ) -> list[str]:
 
-        if self._bm25 is None:
+        if snapshot.bm25 is None:
             return []
 
         tokens = tokenize(query)
@@ -127,7 +174,7 @@ class HybridRetriever:
         if not tokens:
             return []
 
-        scores = self._bm25.get_scores(tokens)
+        scores = snapshot.bm25.get_scores(tokens)
 
         ranked_indices = sorted(
             (
@@ -140,7 +187,7 @@ class HybridRetriever:
         )[:self.bm25_top_k]
 
         return [
-            self._records[index]["id"]
+            snapshot.records[index]["id"]
             for index in ranked_indices
         ]
 
@@ -157,7 +204,11 @@ class HybridRetriever:
                 "Search query cannot be empty"
             )
 
-        if not self._records:
+        # One consistent view for this whole search, even if a refresh
+        # swaps in a new snapshot halfway through.
+        snapshot = self._snapshot
+
+        if not snapshot.records:
             return []
 
         # Step 1: Query embedding (fast when the embedding cache hits)
@@ -180,7 +231,7 @@ class HybridRetriever:
 
         # Step 3: Sparse retrieval
         with timed("bm25"):
-            sparse_ids = self._sparse_search(query)
+            sparse_ids = self._sparse_search(snapshot, query)
 
         # Step 4: Reciprocal Rank Fusion
         fused = reciprocal_rank_fusion(
@@ -190,16 +241,11 @@ class HybridRetriever:
             ]
         )[:self.rerank_candidates]
 
-        by_id = {
-            item["id"]: item
-            for item in self._records
-        }
-
         candidates: list[RetrievedChunk] = []
 
         for chunk_id, rrf_score in fused:
 
-            record = by_id.get(chunk_id)
+            record = snapshot.by_id.get(chunk_id)
 
             if not record:
                 continue

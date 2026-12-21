@@ -11,6 +11,8 @@ services:
       HF_HOME: /models/hf
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
       REDIS_URL: redis://redis:6379/0
+      # Ingest jobs run in the `worker` service, not in the API.
+      INGEST_WORKER: external
     volumes:
       - ./data/documents:/app/data/documents:ro
       - ./data/evaluation:/app/data/evaluation:ro
@@ -24,6 +26,32 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    restart: unless-stopped
+
+  # Runs ingest jobs from the Redis queue, one at a time: the ONLY process
+  # that writes to the Chroma index. Keep exactly one (no `replicas`).
+  worker:
+    build: .
+    image: local-agentic-rag:dev
+    command: [ "python", "-m", "rag_assistant.cli", "worker" ]
+    env_file: .env
+    environment:
+      CHROMA_PATH: /app/data/chroma
+      DOCUMENTS_PATH: /app/data/documents
+      HF_HOME: /models/hf
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./data/documents:/app/data/documents:ro
+      - chroma-data:/app/data/chroma
+      - hf-cache:/models/hf
+    depends_on:
+      redis:
+        condition: service_healthy
+      api: # the API creates the Chroma collection first
+        condition: service_healthy
+    # `docker compose stop` sends SIGTERM: the worker finishes its job first.
+    # Past this, Docker kills it; the job is put back in the queue at the next start.
+    stop_grace_period: 2m
     restart: unless-stopped
 
   ui:
@@ -48,11 +76,18 @@ services:
 
   redis:
     image: redis:7.4-alpine
+    # volatile-lru: when full, evict only keys with a TTL (caches, sessions,
+    # rate-limit counters), never the job queue, which has none.
+    # appendonly: log every write and sync it to disk each second, so a crash
+    # loses at most ~1 s (snapshots alone could lose up to 60 s of jobs).
+    # Turning it on for a Redis that already has data: run
+    # deploy/redis-enable-aof.sh first, or Redis restarts empty.
     command: >
       redis-server
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy volatile-lru
       --save 60 1
+      --appendonly yes
     ports:
       - "127.0.0.1:6379:6379" # only this machine, for running the API outside Docker
     volumes:
@@ -82,6 +117,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     restart: unless-stopped
 
