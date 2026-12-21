@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 
 def make_key(*parts: str) -> str:
-    """Stable cache key from several parts (like a composite primary key)."""
 
     raw = "\x1f".join(parts).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
