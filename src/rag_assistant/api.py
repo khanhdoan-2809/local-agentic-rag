@@ -22,7 +22,7 @@ from redis.exceptions import RedisError
 
 from .application import Application
 from .config import Settings
-from .jobs import Job
+from .jobs import Job, QueueStatsSampler
 from .observability import (
     DeadlineExceeded,
     bounded_method,
@@ -109,9 +109,18 @@ async def lifespan(app: FastAPI):
     stop_worker = threading.Event()
     worker = _start_ingest_worker(application, stop_worker)
 
+    # Queue depth, age and worker heartbeat for /metrics, read from Redis in
+    # this thread so /metrics itself never waits on Redis. In every mode: the
+    # state must stay visible when the worker is dead.
+    stop_sampler = threading.Event()
+    sampler = QueueStatsSampler(application.job_queue).start(stop_sampler)
+
     yield
 
     logger.info("API stopping")
+
+    stop_sampler.set()
+    await asyncio.to_thread(sampler.join, 2)
 
     # The worker finishes its current job first. Wait for it in a thread, so
     # the event loop stays free meanwhile. A job cut off anyway (it ran past

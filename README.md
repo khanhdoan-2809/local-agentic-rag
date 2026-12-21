@@ -95,7 +95,7 @@ Open `http://127.0.0.1:8000/docs`.
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
 | `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
-| `GET /metrics` | No | Prometheus metrics (counts and timings only) |
+| `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
 | `POST /api/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/chat` | Yes | Ask a question |
@@ -123,7 +123,9 @@ $job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Hea
 Invoke-RestMethod -Uri "http://localhost:8000/api/jobs/$($job.id)" -Headers $h
 ```
 
-The `worker` service runs the job. It loads the embedding model on its first job (about 2 GB more RAM). Follow it with `docker compose logs -f worker`.
+The `worker` service runs the job. It loads the embedding model on its first job (about 2 GB more RAM). Follow it with `docker compose logs -f worker`. It also serves its own `/metrics` on port 9101 inside the Docker network (not published to your machine); with `--profile monitoring`, Prometheus scrapes it and Loki keeps its logs.
+
+To look at the queue, or at jobs that failed: `docker compose exec worker python -m rag_assistant.cli jobs stats` (see [Failed jobs](#failed-jobs-dead-letter-list)).
 
 On the first start, the API downloads about 3 GB of models into the `hf-cache` volume while it warms up. This can take a long time (about 25 minutes in one test); later starts take about 35–40 s. Follow it with `docker compose logs -f api` and wait for `Warm-up finished`.
 
@@ -357,7 +359,7 @@ FastAPI runs every `def` endpoint in one pool of **40 threads**. A chat holds it
 
 | Endpoint | Runs as | Why |
 |---|---|---|
-| `/health`, `/metrics` | `async def`, on the event loop | Never wait for a thread. A health check stuck behind chats gets a healthy server restarted |
+| `/health`, `/metrics` | `async def`, on the event loop | Never wait for a thread. A health check stuck behind chats gets a healthy server restarted. They never call Redis either: the queue numbers in `/metrics` are read by a background thread (see [Ingest jobs](#ingest-jobs)) |
 | `/api/chat`, `/api/ingest`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama) |
 
 **Chat limit.** At most `MAX_CONCURRENT_CHATS` chats run at once in the API. One more gets an immediate **503** with `Retry-After: 5` instead of waiting. Refusing fast is better than queueing: a waiting request still holds a thread and a connection, and the client can retry or go elsewhere. Refused chats count as `rag_chat_failures_total{reason="busy"}`.
@@ -425,12 +427,13 @@ flowchart LR
 | `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker); needs `REDIS_URL` |
 | `WEB_CONCURRENCY` | `1` | API processes (read by uvicorn). More than 1 needs `INGEST_WORKER=external` |
 | `MAX_QUEUED_JOBS` | `20` | Jobs that may wait in the queue. One more gets **503** + `Retry-After: 30`. 0 = no limit |
+| `WORKER_METRICS_PORT` | `9101` | Port of `local-rag worker`'s own `/metrics` (job counters and durations). 0 = off. Unused in `thread` mode: the API's `/metrics` has them |
 
 **Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time. `local-rag ingest` keeps to that rule too: see [the CLI and the worker](#the-cli-and-the-worker).
 
 ### Queue features at a glance
 
-The queue is four Redis keys and one worker. This is everything it does; the sections below explain each part.
+The queue is five Redis keys and one worker. This is everything it does; the sections below explain each part.
 
 | Area | Feature | What it does |
 |---|---|---|
@@ -443,6 +446,7 @@ The queue is four Redis keys and one worker. This is everything it does; the sec
 | | Crash recovery | Jobs left in the claimed list go back to the front of the queue when a worker starts (at-least-once delivery) |
 | | Poison jobs | A job that kills the worker 3 times is marked `failed` instead of looping forever |
 | | Errors | A job that raises an error is `failed` at once (not retried). Its `error` gives the job ID to find in the worker log, not internal details |
+| | Dead-letter list | Jobs that raised or were given up go on a list of failures a human must look at: `local-rag jobs failed`, then `local-rag jobs retry <id>` |
 | One writer | Exactly one worker | Only the worker writes the index. It runs in the API (`INGEST_WORKER=thread`) or as `local-rag worker` (`external`) |
 | | Startup guards | The API refuses to start in a setup with two writers (`thread` with `WEB_CONCURRENCY` > 1) or with no shared queue (`external` without `REDIS_URL`) |
 | | Worker heartbeat | `rag:jobs:worker` tells `local-rag ingest` that a worker is alive, so the CLI queues a job instead of writing the index itself |
@@ -457,6 +461,9 @@ The queue is four Redis keys and one worker. This is everything it does; the sec
 | | Retention | Finished jobs stay readable for 7 days, then expire |
 | | Safe switch to AOF | [`deploy/redis-enable-aof.sh`](deploy/redis-enable-aof.sh) turns AOF on without Redis starting empty. The deploy runs it |
 | Shutdown | Graceful stop | On SIGTERM the running job finishes first: 2 min grace for the external worker; in thread mode the API waits up to 110 s |
+| Observability | Metrics | Queue depth, oldest wait, running time, worker heartbeat, outcomes, retries, wait and run times: see [Ingest jobs](#ingest-jobs) in Monitoring |
+| | Alerts | Worker down, queue stuck, job hung, jobs failing, queue unreadable: see the [runbook](#runbook-ingest-queue-alerts) |
+| | One ID in every log line | The API's "Ingest job queued" line has the `request_id` and the `job_id`; every worker line has the `job_id` |
 | Local use | Without Redis | No `REDIS_URL`: the queue lives in the API's memory. Same API, but jobs are lost when the API stops |
 
 ### Redis keys
@@ -467,6 +474,7 @@ The queue is four Redis keys and one worker. This is everything it does; the sec
 | `rag:jobs:claimed` | list | IDs of the jobs a worker is running | Never |
 | `rag:jobs:job:<id>` | string (JSON) | The job: `status`, `relative_path`, `client`, `attempts`, times, `result` or `error` | 7 days after it finishes; never before |
 | `rag:jobs:worker` | string | Set while a worker runs (the heartbeat) | 6 s, renewed every 2 s |
+| `rag:jobs:failed` | sorted set | The dead-letter list: IDs of failed jobs a human should look at, scored by when they failed. Only an index: the records stay in `rag:jobs:job:<id>` | Never as a key; an entry leaves when its job record expires (7 days) |
 
 To look at them on your local stack:
 
@@ -474,13 +482,28 @@ To look at them on your local stack:
 docker compose exec redis redis-cli LRANGE rag:jobs:queue 0 -1
 docker compose exec redis redis-cli LRANGE rag:jobs:claimed 0 -1
 docker compose exec redis redis-cli EXISTS rag:jobs:worker
+docker compose exec redis redis-cli ZRANGE rag:jobs:failed 0 -1 WITHSCORES
 ```
+
+### Failed jobs (dead-letter list)
+
+A job that **raised an error** or was **given up** (it stopped the worker 3 times) goes on the dead-letter list: failures a human must look at. A job whose file was deleted before it ran (`Document path was not found`) does not: the client already got the error, and retrying cannot bring the file back. The job record and its list entry are saved in one atomic step, so they never disagree.
+
+```bash
+local-rag jobs stats            # waiting, running, oldest wait, worker heartbeat, failed (JSON)
+local-rag jobs failed           # ID, failed at, attempts, path, error, newest first (JSON)
+local-rag jobs retry <job_id>   # queue a NEW job for the same path
+```
+
+They need `REDIS_URL` (without Redis the queue lives in the API's memory). In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
+
+`retry` takes the job off the list and queues a new job for the same client and path. The old job stays `failed` as history. Find out why it failed first: search its `job_id` in the [job_id box](#ingest-jobs) of the dashboard.
 
 ### Not built yet
 
-- **Job timeout.** A job that hangs blocks the only worker (see the last row of the table below).
-- **Retries for errors.** Only crashes are retried; a job that raises an error fails at once.
-- **Queue metrics.** No queue depth, age of the oldest waiting job, or job duration in `/metrics` yet.
+- **Job timeout.** A job that hangs blocks the only worker. It now shows on the dashboard and fires `IngestJobHung`, but nothing stops it (see the last row of the table below).
+- **Retries for errors.** Only crashes are retried; a job that raises an error fails at once and goes on the [dead-letter list](#failed-jobs-dead-letter-list).
+- **Alert notifications.** Alerts show in Prometheus only: no Alertmanager, Slack or email yet.
 - **Writer lease.** A worker that *starts* while `local-rag ingest` indexes in its own process becomes a second writer. A lock in Redis would close that gap.
 - **One Redis.** No failover: while Redis is down, ingest is down. Chat keeps working, because the caches fail open.
 - **More than one worker.** It needs a shared vector store first. Another queue (SQS, RabbitMQ, Kafka) would not help: the one-writer limit comes from embedded Chroma, not from Redis.
@@ -493,13 +516,13 @@ docker compose exec redis redis-cli EXISTS rag:jobs:worker
 | Redis down | `POST /api/ingest` answers **503** with `Retry-After`. The caches fail open, but the queue fails closed: no 202 for a job that was not stored |
 | Queue full (`MAX_QUEUED_JOBS` waiting) | **503** + `Retry-After: 30`; nothing is stored. Backpressure: the queue cannot grow without limit. 503 means the system is full; the per-client rate limit answers 429 |
 | The same request twice (double click, client retry) | While the first job is still waiting, the client gets **that job** back (same ID). A job that already started is never reused: it may have read the files before the change. Per client, so nobody gets a job they cannot read |
-| Ingest raises an error | The job is `failed`; its `error` gives the job ID to find the details in the worker log. The next job still runs |
+| Ingest raises an error | The job is `failed` and goes on the [dead-letter list](#failed-jobs-dead-letter-list); its `error` gives the job ID to find the details in the worker log. The next job still runs |
 | Worker stopped (`docker compose stop`, deploy) | SIGTERM: it finishes the current job, then exits. Docker waits up to `stop_grace_period` (2 min). In thread mode the API does the same: on shutdown it waits up to 110 s for the running job, and `deploy/compose.prod.yml` gives the `api` service a 2 min grace period (Docker's default is 10 s) |
 | Worker killed mid-job (crash, out of memory) | The job stays *claimed*. The next worker start puts it back at the front of the queue and runs it again (`attempts` = 2). Running ingest twice is safe: unchanged files are skipped |
-| A job that kills the worker every time | After 3 attempts it is marked `failed` instead of looping forever |
+| A job that kills the worker every time | After 3 attempts it is marked `failed` (outcome `gave_up`) and goes on the dead-letter list, instead of looping forever |
 | Redis crashes (killed, power loss) | Redis logs every write to its append-only file (AOF) and syncs it to disk every second, so at most about 1 s of jobs is lost. Snapshots alone could lose up to 60 s (dev) or an hour (prod) |
 | `local-rag ingest` while a worker runs | The CLI queues a job for the worker and waits, instead of writing to the index itself |
-| Worker hangs (stuck, not crashed) | Not handled yet: the job stays `running` until the worker restarts. There is no job timeout, and the heartbeat does not help: it comes from its own thread and keeps going while a job hangs |
+| Worker hangs (stuck, not crashed) | Visible, not fixed: `rag_jobs_current_run_seconds` keeps climbing and `IngestJobHung` fires after 30 min. The job stays `running` until the worker restarts (no job timeout). The heartbeat cannot show it: it comes from its own thread and keeps going while a job hangs |
 
 **Redis eviction.** Redis runs with `--maxmemory-policy volatile-lru`: when it is full, it evicts only keys that have a TTL (caches, chat sessions, rate-limit counters). The queue has no TTL, so it is never evicted, and neither are the records of jobs that are waiting or running: they get their TTL only when they finish (kept 7 days). Otherwise a full Redis could evict a waiting job's record, and the worker would drop the job without a trace. With `allkeys-lru`, a full Redis could drop the queue itself. The queue's size limit also caps how much of Redis the jobs can use.
 
@@ -531,11 +554,11 @@ docker compose --profile monitoring up -d --build
 | Tool | URL | Role |
 |---|---|---|
 | Grafana | http://localhost:3000/d/rag-api/rag-api | Dashboard (view without login) |
-| Prometheus | http://localhost:9090/targets | Scrapes `api:8000/metrics` every 15 s |
-| Loki | via Grafana | Stores the API's JSON logs |
-| Alloy | http://localhost:12345 | Ships container logs to Loki |
+| Prometheus | http://localhost:9090/targets | Scrapes `api:8000/metrics` and `worker:9101/metrics` every 15 s. Firing alerts: http://localhost:9090/alerts |
+| Loki | via Grafana | Stores the API's and the worker's JSON logs |
+| Alloy | http://localhost:12345 | Ships the `api` and `worker` container logs to Loki |
 
-The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), and the API logs.
+The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), the API logs, and an [Ingest jobs](#ingest-jobs) row.
 
 Grafana loads the dashboard from `monitoring/grafana/dashboards/` when it starts. After editing that file, run `docker compose restart grafana` to see the change.
 
@@ -543,7 +566,81 @@ Every log line is one JSON object with a `request_id`. Type a request ID in the 
 
 ![Logs filtered by one request ID](docs/images/grafana-request-id.png)
 
-Logs hold IDs, counts, lengths and timings, never question or answer text, keys or headers. Metric labels have a small fixed set of values: unknown URLs are counted as `other`, and request IDs are never labels.
+Logs hold IDs, counts, lengths and timings, never question or answer text, keys or headers. Metric labels have a small fixed set of values: unknown URLs are counted as `other`, and request IDs and job IDs are never labels.
+
+### Ingest jobs
+
+The **Ingest jobs** row answers four questions: is the worker alive, is the queue keeping up, are jobs failing, and which jobs need a human.
+
+![The Ingest jobs row after the break-it checks](docs/images/grafana-ingest-jobs.png)
+
+This is the row after the [break-it checks](#check-it-by-breaking-it) below: 3 jobs waited while the worker was stopped, then drained; one job ran again after the worker was killed (Retries); a corrupt PDF failed (`error`) and is on the dead-letter list. With so few jobs the p95 lines are rough bucket estimates (the real waits were about 3 min): read them next to the average.
+
+| Panel | Metric | Where it is measured |
+|---|---|---|
+| Queued · Running | `rag_jobs_queued`, `rag_jobs_running` | Read from Redis by the API |
+| Worker | `rag_jobs_workers_active` (heartbeat in Redis) | Read from Redis by the API |
+| Oldest wait | `rag_jobs_oldest_wait_seconds`: age of the next job to run | Read from Redis by the API |
+| Dead-letter list | `rag_jobs_dead_letter`: failed jobs to look at | Read from Redis by the API |
+| Throughput (jobs/min) by outcome | `rag_jobs_finished_total{outcome}`: `done`, `not_found`, `error`, `gave_up` | Counted by the worker |
+| Processing time (p95 and average) | `rag_job_duration_seconds` | Counted by the worker |
+| p95 wait in the queue | `rag_job_wait_seconds` (first attempt only) | Counted by the worker |
+| Retries | `rag_jobs_retried_total`: jobs run again after the worker stopped mid-job | Counted by the worker |
+| Dropped jobs | `rag_jobs_dropped_total`: queued jobs whose record was gone. Should stay 0 | Counted by the worker |
+| Ingest job logs | API and worker lines; type a job ID in the `job_id` box | Loki |
+
+Also on `/metrics`: `rag_jobs_current_run_seconds` (how long the running job has run: catches a hung job) and `rag_jobs_queue_up` (0 when Redis cannot be read, so stale numbers do not look healthy).
+
+Why the state comes **from Redis**, not from the worker: when the worker dies, its own metrics die with it, at the exact moment you need the queue depth. A background thread in the API reads Redis every 15 s and sets the gauges; `/metrics` only reads memory, so a slow Redis can never freeze it (or `/health`). The external worker serves its own counters on `WORKER_METRICS_PORT` (9101) and reads the same gauges too, so every query uses `max()` for gauges and `sum()` for counters.
+
+Search one `job_id` to follow a job end to end: the API's "Ingest job queued" line (it also has the `request_id`), then the worker's "Ingest job started" and "Ingest job finished" lines (`outcome`, `attempts`, `wait_seconds`, `seconds`). Here, a job whose worker was killed mid-run: started (attempt 1), started again (attempt 2), then `done`:
+
+![Logs of one ingest job, filtered by its job_id](docs/images/grafana-job-id.png)
+
+### Alerts
+
+Rules in [`monitoring/alerts.yml`](monitoring/alerts.yml). No Alertmanager yet: firing alerts show at http://localhost:9090/alerts. The thresholds are a starting point; tighten them from real data.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `MetricsTargetDown` | Prometheus cannot scrape the API or the worker for 2 min (then the alerts below go silent) | critical |
+| `IngestQueueUnreadable` | The API cannot read the queue in Redis for 1 min | critical |
+| `IngestWorkerDown` | No worker heartbeat for 2 min | critical |
+| `IngestQueueStuck` | The oldest waiting job is older than 15 min, for 5 min. Age, not depth: 50 small files queued at once is fine | warning |
+| `IngestJobHung` | The running job has run for more than 30 min | warning |
+| `IngestJobsFailing` | More than 25% of jobs failed in 30 min, with at least 4 jobs | warning |
+
+With the worker stopped, two alerts fire: `IngestWorkerDown` (no heartbeat in Redis, seen by the API) and `MetricsTargetDown` (Prometheus cannot scrape the worker):
+
+![Prometheus alerts page with IngestWorkerDown and MetricsTargetDown firing](docs/images/prometheus-alerts.png)
+
+### Runbook: ingest queue alerts
+
+| You see | Likely cause | Do |
+|---|---|---|
+| Depth ↑, worker down (`IngestWorkerDown`) | Worker stopped or crashed | `docker compose ps worker`, read the worker logs, start it. Jobs wait safely meanwhile |
+| Depth ↑, worker up and busy ~100%, duration normal (`IngestQueueStuck`) | More work than one worker can do | Not more workers (one Chroma writer). Faster ingest (bigger `EMBEDDING_BATCH_SIZE`, a faster model), or ingest off-peak |
+| Current run ↑ for 30 min, no new worker logs (`IngestJobHung`) | Hung job | Restart the worker. The job goes back to the queue with `attempts + 1` |
+| Retries ↑ | Worker killed mid-job (out of memory, a deploy longer than `stop_grace_period`) | Check container restarts and memory; raise the grace period if deploys cause it |
+| `outcome="gave_up"` | Poison file (it crashes the parser every time) | `local-rag jobs failed`, inspect the file, fix or remove it |
+| `outcome="error"` ↑ (`IngestJobsFailing`) | Embedder, Chroma or disk problem | Worker logs for that `job_id`, then `local-rag jobs retry <id>` once fixed |
+| Dropped jobs > 0 | Job records evicted: Redis is full | Check Redis memory; raise `maxmemory` |
+| Queue readable = 0 (`IngestQueueUnreadable`) | Redis down | Ingest already answers 503; fix Redis |
+| `MetricsTargetDown` | API or worker container down, or Prometheus cannot reach it | `docker compose ps`; http://localhost:9090/targets shows the error |
+
+### Check it by breaking it
+
+Run `docker compose --profile monitoring up -d --build` first. Last run: 2026-12-21, all five passed; the screenshots above come from that run.
+
+| Do | Expect | Seen |
+|---|---|---|
+| `docker compose stop worker`, then queue 3 ingests | Queued 3, oldest wait climbs, worker down, `IngestWorkerDown` fires after 2 min | As expected, plus `MetricsTargetDown` for the worker's own target |
+| `docker compose start worker` | Queued drains to 0; throughput shows 3 `done` | Drained in about 10 s; each job had waited about 3 min |
+| Queue a big file, `docker compose kill worker` mid-job, start it | Retries +1, the job has `attempts: 2`, then `done` | As expected; the worker logs "Requeued jobs left unfinished" on start |
+| Ingest a corrupt PDF | `outcome="error"`, dead-letter list 1, `local-rag jobs failed` lists it | As expected. `jobs retry` queued a new job (it failed again: same file). With 2 of 6 jobs failed, `IngestJobsFailing` fired too |
+| `docker compose stop redis` | `rag_jobs_queue_up` 0, `IngestQueueUnreadable` fires, `/health` still answers fast | `/health` in about 5 ms, `/metrics` in about 8 ms. After the restart the dead-letter entry was still there (AOF) |
+
+`IngestQueueStuck` (15 min) and `IngestJobHung` (30 min) take too long to fire in a quick run.
 
 ## CI
 
@@ -830,7 +927,7 @@ terraform destroy
 ```text
 src/rag_assistant/
 ├── api.py          # FastAPI endpoints
-├── cli.py          # local-rag commands (ingest, ask, eval, worker)
+├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs)
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
@@ -840,7 +937,7 @@ src/rag_assistant/
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
-├── jobs/           # Ingest job queue (Redis / in-memory) and the ingest worker
+├── jobs/           # Ingest job queue (Redis / in-memory), dead-letter list, the ingest worker, queue stats sampler
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)
@@ -849,7 +946,7 @@ data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`
 └── chroma/         # Local vector database
-monitoring/         # Prometheus, Loki, Alloy and Grafana configs + dashboard
+monitoring/         # Prometheus (+ alerts.yml), Loki, Alloy and Grafana configs + dashboard
 infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC
 deploy/             # compose.prod.yml: the stack the server runs
 docs/images/        # Screenshots for this README

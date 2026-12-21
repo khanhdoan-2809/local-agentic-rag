@@ -253,6 +253,7 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
 
     return SimpleNamespace(
         settings=settings,
+        redis=None,  # as Application without REDIS_URL
         embedder=embedder,
         store=store,
         retriever=retriever,

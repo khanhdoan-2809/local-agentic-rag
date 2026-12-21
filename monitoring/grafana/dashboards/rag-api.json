@@ -17,6 +17,14 @@
         "query": ".*",
         "current": {"text": ".*", "value": ".*"},
         "description": "Paste a request ID to see only its log lines. .* = all lines."
+      },
+      {
+        "name": "job_id",
+        "label": "job_id",
+        "type": "textbox",
+        "query": ".*",
+        "current": {"text": ".*", "value": ".*"},
+        "description": "Paste an ingest job ID to see its API line (with the request_id) and every worker line. .* = all lines."
       }
     ]
   },
@@ -204,6 +212,275 @@
         }
       ],
       "options": {"showTime": true, "wrapLogMessage": false, "prettifyLogMessage": false, "sortOrder": "Descending"}
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Ingest jobs",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 39, "w": 24, "h": 1},
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Queued",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 40, "w": 5, "h": 4},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_queued)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Jobs waiting in the queue now. Read from Redis by the API, so it stays visible when the worker is down.",
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Running",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 5, "y": 40, "w": 5, "h": 4},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_running)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Jobs the worker is running now: 0 or 1 (there is exactly one worker).",
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Worker",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 10, "y": 40, "w": 5, "h": 4},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_workers_active)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Whether the worker's heartbeat is in Redis. A hung job does NOT show here (the heartbeat has its own thread): watch Oldest wait and the current run time.",
+      "options": {"colorMode": "background"},
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{"type": "value", "options": {"0": {"text": "down"}, "1": {"text": "up"}}}],
+          "color": {"mode": "thresholds"},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Oldest wait",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 15, "y": 40, "w": 5, "h": 4},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_oldest_wait_seconds)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Age of the next job to run. The best single \"are we keeping up\" signal: depth says how many, age says how bad. Alert at 15 min.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {"mode": "thresholds"},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 300}, {"color": "red", "value": 900}]}
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Dead-letter list",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 20, "y": 40, "w": 4, "h": 4},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_dead_letter)",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Failed jobs (error or gave_up) from the last 7 days a human should look at: local-rag jobs failed.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "thresholds"},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Queue depth and running jobs",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 44, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "max(rag_jobs_queued)",
+          "legendFormat": "queued",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        },
+        {
+          "expr": "max(rag_jobs_running)",
+          "legendFormat": "running",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "B"
+        }
+      ],
+      "description": "Queued rising while running stays at 1: more work than one worker can do. Faster ingest helps; more workers do not (one Chroma writer).",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Throughput (jobs per minute) by outcome",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 12, "y": 44, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(rag_jobs_finished_total[$__rate_interval])) * 60",
+          "legendFormat": "{{outcome}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Per minute, not per second: jobs take seconds to minutes.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Job processing time (last hour)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 52, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_job_duration_seconds_bucket[1h])))",
+          "legendFormat": "p95",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(rag_job_duration_seconds_sum[1h])) / sum(rate(rag_job_duration_seconds_count[1h]))",
+          "legendFormat": "average",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "B"
+        }
+      ],
+      "description": "Over a 1 h window: there are few jobs, so a short window is mostly empty. With few jobs the p95 is noisy; read it next to the average.",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "p95 wait in the queue (last hour)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 12, "y": 52, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_job_wait_seconds_bucket[1h])))",
+          "legendFormat": "p95 wait",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Time from queued to started, first attempt only (a job run again after a crash would count its first run too).",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Failed jobs by outcome",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 60, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "sum by (outcome) (increase(rag_jobs_finished_total{outcome!=\"done\"}[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "error: ingest raised (embedder, Chroma, disk). gave_up: a file that stopped the worker 3 times. not_found: the file was deleted before the job ran.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Retries (worker stopped mid-job)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 8, "y": 60, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_jobs_retried_total[$__rate_interval]))",
+          "legendFormat": "retries",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Errors are never retried: a job runs again only after the worker crashed or was killed mid-job. Check container restarts and memory.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 23,
+      "type": "stat",
+      "title": "Dropped jobs",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 16, "y": 60, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "round(sum(increase(rag_jobs_dropped_total[$__range])))",
+          "instant": true,
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        }
+      ],
+      "description": "Queued jobs whose record was gone (expired, or evicted because Redis was full). Should always be 0: anything else is lost work. Check Redis memory.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {"mode": "thresholds"},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "type": "logs",
+      "title": "Ingest job logs (filter with the job_id box above)",
+      "datasource": {"type": "loki", "uid": "loki"},
+      "gridPos": {"x": 0, "y": 68, "w": 24, "h": 12},
+      "targets": [
+        {
+          "expr": "{service=~\"api|worker\"} | json | job_id=~\"$job_id\"",
+          "datasource": {"type": "loki", "uid": "loki"},
+          "refId": "A"
+        }
+      ],
+      "description": "Wrapped, so attempts, outcome and wait_seconds at the end of each line stay visible.",
+      "options": {"showTime": true, "wrapLogMessage": true, "prettifyLogMessage": false, "sortOrder": "Descending"}
     }
   ]
 }

@@ -5,6 +5,8 @@ import json
 import logging
 import sys
 import time
+from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +44,43 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "worker",
         help="Run ingest jobs from the queue until stopped (needs REDIS_URL)"
+    )
+
+    # Jobs commands: look at the ingest queue in Redis.
+    jobs_parser = subparsers.add_parser(
+        "jobs",
+        help="Look at the ingest queue: stats, failed jobs, retry (needs REDIS_URL)"
+    )
+
+    jobs_commands = jobs_parser.add_subparsers(
+        dest="jobs_command",
+        required=True
+    )
+
+    jobs_commands.add_parser(
+        "stats",
+        help="Waiting and running jobs, oldest wait, worker heartbeat, failed jobs"
+    )
+
+    failed_parser = jobs_commands.add_parser(
+        "failed",
+        help="Failed jobs a human should look at (last 7 days), newest first"
+    )
+
+    failed_parser.add_argument(
+        "--limit",
+        type=int,
+        default=20
+    )
+
+    retry_parser = jobs_commands.add_parser(
+        "retry",
+        help="Queue a new job for a failed job's path; the old one stays as history"
+    )
+
+    retry_parser.add_argument(
+        "job_id",
+        help="ID from `local-rag jobs failed`"
     )
 
     # Ingest command
@@ -119,7 +158,11 @@ def main() -> None:
             )
 
         setup_logging(app.settings.log_level)
-        run_worker_process(app.ingest_worker)
+        run_worker_process(app.ingest_worker, app.settings.worker_metrics_port)
+
+    elif args.command == "jobs":
+
+        _jobs(app, args)
 
     elif args.command == "ingest":
 
@@ -196,6 +239,48 @@ def main() -> None:
                 ensure_ascii=False
             )
         )
+
+
+def _jobs(app: Application, args: argparse.Namespace) -> None:
+    """`local-rag jobs stats | failed | retry <id>`: the queue as an operator sees it."""
+
+    if app.redis is None:
+        # Without Redis the queue lives in the API process's memory: this
+        # process would only see its own, empty one.
+        raise SystemExit("`local-rag jobs` reads the queue in Redis: set REDIS_URL.")
+
+    queue = app.job_queue
+
+    try:
+        if args.jobs_command == "stats":
+            print(json.dumps(asdict(queue.stats()), indent=2))
+
+        elif args.jobs_command == "failed":
+            print(json.dumps([_failed_job(job) for job in queue.dead_letters(args.limit)], indent=2))
+
+        elif args.jobs_command == "retry":
+            job = queue.retry_dead_letter(args.job_id)
+
+            if job is None:
+                raise SystemExit(f"Not on the failed list: {args.job_id} (see `local-rag jobs failed`)")
+
+            print(f"Queued job {job.id} for {job.relative_path} (replaces {args.job_id}).")
+
+    except RedisError as exc:
+        raise SystemExit(f"Redis (REDIS_URL) is unreachable: {exc}") from None
+
+
+def _failed_job(job: Job) -> dict[str, Any]:
+    finished = datetime.fromtimestamp(job.finished_at or 0, tz=timezone.utc)
+
+    return {
+        "id": job.id,
+        "failed_at": finished.isoformat(timespec="seconds"),
+        "attempts": job.attempts,
+        "path": job.relative_path,
+        "client": job.client,
+        "error": job.error,
+    }
 
 
 def _ingest(app: Application, path: str) -> dict[str, Any]:

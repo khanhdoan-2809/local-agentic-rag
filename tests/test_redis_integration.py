@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fakes import FakeEmbedder
+from prometheus_client import REGISTRY
 from redis import Redis
 from redis.exceptions import RedisError
 
@@ -40,7 +41,7 @@ from rag_assistant.cache import (
     load_answer,
     load_vector,
 )
-from rag_assistant.jobs import JOB_TTL_SECONDS, QUEUED, RUNNING, Job, RedisJobQueue
+from rag_assistant.jobs import JOB_TTL_SECONDS, QUEUED, RUNNING, Job, QueueStats, RedisJobQueue
 from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import IndexVersionSync
 from rag_assistant.security import RateLimiter
@@ -444,3 +445,74 @@ def test_queued_jobs_can_be_counted_and_found(redis_client, prefix):
     assert queue.find_queued("alice", "a.md") is None  # a running job is never reused
     assert queue.queued_count() == 1
 
+
+
+# ---------- Queue observability on Redis ----------
+
+
+def test_stats_read_the_queue_state_in_one_snapshot(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    assert queue.stats() == QueueStats(0, 0, 0, 0.0, 0.0, False)
+
+    first, second = Job.new("alice", "a.md"), Job.new("alice", "b.md")
+    first.created_at -= 120
+    second.created_at -= 60
+    for job in (first, second, Job.new("alice", "c.md")):
+        queue.submit(job)
+    queue.claim()  # first starts running
+    queue.worker_heartbeat(5)
+
+    stats = RedisJobQueue(redis_client, namespace=prefix).stats()  # the API process
+
+    assert (stats.queued, stats.running, stats.dead_letter, stats.worker_alive) == (2, 1, 0, True)
+    assert 60 <= stats.oldest_wait_seconds < 70  # LINDEX -1: the next to run
+    assert 0 <= stats.current_run_seconds < 5
+
+
+def fail_into_dead_letter(queue: RedisJobQueue, job: Job, failed_at: float | None = None) -> None:
+    queue.submit(job)
+    claimed = queue.claim()
+    assert claimed is not None
+    claimed.fail("boom")
+    claimed.finished_at = failed_at or claimed.finished_at
+    queue.finish(claimed, dead_letter=True)
+
+
+def test_the_dead_letter_list_is_pruned_when_its_jobs_expire(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix, ttl_seconds=60)
+    old, recent = Job.new("alice", "a.md"), Job.new("alice", "b.md")
+
+    # Failed longer ago than the TTL: every finish() prunes such entries.
+    fail_into_dead_letter(queue, old, failed_at=time.time() - 120)
+    fail_into_dead_letter(queue, recent)
+
+    assert [job.id for job in queue.dead_letters()] == [recent.id]
+    assert redis_client.zcard(queue.failed_key) == 1
+    assert redis_client.ttl(queue.failed_key) == -1  # never evicted by volatile-lru
+
+
+def test_retrying_a_dead_letter_on_redis(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    old = Job.new("alice", "a.md")
+    fail_into_dead_letter(queue, old)
+
+    new = queue.retry_dead_letter(old.id)
+
+    assert new is not None and new.client == "alice" and new.relative_path == "a.md"
+    assert queue.dead_letters() == []
+    assert queue.retry_dead_letter(old.id) is None
+    claimed = queue.claim()
+    assert claimed is not None and claimed.id == new.id
+
+
+def test_a_queued_job_without_a_record_is_counted_as_dropped(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    job = Job.new("alice", "a.md")
+    queue.submit(job)
+    redis_client.delete(f"{queue.job_prefix}:{job.id}")  # as if Redis evicted it
+    before = REGISTRY.get_sample_value("rag_jobs_dropped_total") or 0.0
+
+    assert queue.claim() is None
+
+    assert REGISTRY.get_sample_value("rag_jobs_dropped_total") == before + 1
+    assert redis_client.llen(queue.claimed_key) == 0

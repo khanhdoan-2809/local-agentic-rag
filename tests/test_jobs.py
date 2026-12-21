@@ -18,6 +18,7 @@ from dataclasses import replace
 import pytest
 from fakes import build_app, make_settings
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from redis import Redis
 
 from rag_assistant import api
@@ -28,9 +29,12 @@ from rag_assistant.jobs import (
     IngestWorker,
     Job,
     MemoryJobQueue,
+    QueueStats,
+    QueueStatsSampler,
     RedisJobQueue,
     run_worker_process,
 )
+from rag_assistant.observability import mark_queue_unreadable
 from rag_assistant.observability.metrics import HTTP_REQUESTS
 from rag_assistant.security import RateLimiter, parse_api_keys
 
@@ -57,6 +61,18 @@ def status(client: TestClient, job_id: str, key: str | None = None) -> dict:
     response = client.get(f"/api/jobs/{job_id}", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def metric(name: str, **labels: str) -> float:
+    """A metric's current value. Metrics are global: compare before and after."""
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+def crash_until_given_up(app, job_id: str) -> None:
+    """The worker dies during this job max_attempts times: the next run gives up."""
+    for _ in range(app.ingest_worker.max_attempts):
+        app.job_queue.claim()
+        app.job_queue.requeue_abandoned()
 
 
 # ---------- the contract ----------
@@ -157,9 +173,7 @@ def test_a_job_left_by_a_crashed_worker_runs_again(client, app):
 
 def test_a_job_that_keeps_killing_the_worker_is_given_up(monkeypatch, client, app):
     job_id = submit(client)
-    for _ in range(app.ingest_worker.max_attempts):
-        app.job_queue.claim()  # the worker dies during this job...
-        app.job_queue.requeue_abandoned()  # ...and restarts
+    crash_until_given_up(app, job_id)
 
     monkeypatch.setattr(
         app.ingestion, "ingest", lambda target=None: pytest.fail("a poison job must not run again")
@@ -298,6 +312,24 @@ def test_a_stop_signal_lets_the_current_job_finish(monkeypatch, client, app):
     assert status(client, job_id)["status"] == DONE
 
 
+def test_an_external_worker_serves_its_own_metrics(monkeypatch, app):
+    # In Docker the worker is its own process: the API's /metrics cannot show
+    # its job counters, so it serves them itself (WORKER_METRICS_PORT).
+    from rag_assistant.jobs import worker as worker_module
+
+    served: list[int] = []
+    monkeypatch.setattr(worker_module, "start_metrics_server", served.append)
+    monkeypatch.setattr(app.ingest_worker, "run", lambda stop: None)
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        run_worker_process(app.ingest_worker, metrics_port=9101)
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+    assert served == [9101]
+
+
 def test_the_worker_survives_redis_going_down(app):
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.1)
     worker = IngestWorker(RedisJobQueue(down), app.ingestion, app.index_sync, poll_seconds=0.05)
@@ -401,3 +433,191 @@ def test_stopping_the_api_lets_the_running_job_finish(monkeypatch, app, document
     job = app.job_queue.get(job_id)
     assert job is not None and job.status == DONE
 
+
+
+# ---------- observability: metrics and the dead-letter list ----------
+
+
+def test_stats_show_waiting_running_and_how_old_the_next_job_is():
+    queue = MemoryJobQueue()
+    assert queue.stats() == QueueStats(0, 0, 0, 0.0, 0.0, False)
+
+    first, second = Job.new("c", "a.md"), Job.new("c", "b.md")
+    first.created_at -= 120
+    second.created_at -= 60
+    queue.submit(first)
+    queue.submit(second)
+    queue.submit(Job.new("c", "c.md"))
+    queue.claim()  # first starts running
+    queue.worker_heartbeat(5)
+
+    stats = queue.stats()
+
+    assert (stats.queued, stats.running, stats.dead_letter, stats.worker_alive) == (2, 1, 0, True)
+    assert 60 <= stats.oldest_wait_seconds < 70  # the next to run, not the running one
+    assert 0 <= stats.current_run_seconds < 5
+
+
+def test_a_finished_job_is_counted_with_its_wait_and_duration(client, app):
+    done = metric("rag_jobs_finished_total", outcome="done")
+    runs = metric("rag_job_duration_seconds_count")
+    waits = metric("rag_job_wait_seconds_count")
+
+    submit(client)
+    app.ingest_worker.run_once()
+
+    assert metric("rag_jobs_finished_total", outcome="done") == done + 1
+    assert metric("rag_job_duration_seconds_count") == runs + 1
+    assert metric("rag_job_wait_seconds_count") == waits + 1
+
+
+def test_a_job_run_again_after_a_crash_is_a_retry_not_a_second_wait(client, app):
+    submit(client)
+    app.job_queue.claim()  # the worker dies during this job...
+    app.job_queue.requeue_abandoned()  # ...and restarts
+    retries = metric("rag_jobs_retried_total")
+    waits = metric("rag_job_wait_seconds_count")
+
+    app.ingest_worker.run_once()
+
+    assert metric("rag_jobs_retried_total") == retries + 1
+    # Its created_at is from before the first run: that "wait" would include it.
+    assert metric("rag_job_wait_seconds_count") == waits
+
+
+def test_a_job_that_raised_goes_to_the_dead_letter_list(monkeypatch, client, app):
+    def broken_ingest(target=None):
+        raise RuntimeError("corrupt PDF")
+
+    monkeypatch.setattr(app.ingestion, "ingest", broken_ingest)
+    errors = metric("rag_jobs_finished_total", outcome="error")
+    job_id = submit(client)
+
+    app.ingest_worker.run_once()
+
+    assert [job.id for job in app.job_queue.dead_letters()] == [job_id]
+    assert app.job_queue.stats().dead_letter == 1
+    assert metric("rag_jobs_finished_total", outcome="error") == errors + 1
+
+
+def test_a_given_up_job_goes_to_the_dead_letter_list_without_a_duration(client, app):
+    job_id = submit(client)
+    crash_until_given_up(app, job_id)
+    gave_up = metric("rag_jobs_finished_total", outcome="gave_up")
+    runs = metric("rag_job_duration_seconds_count")
+
+    app.ingest_worker.run_once()
+
+    assert [job.id for job in app.job_queue.dead_letters()] == [job_id]
+    assert metric("rag_jobs_finished_total", outcome="gave_up") == gave_up + 1
+    assert metric("rag_job_duration_seconds_count") == runs  # it never ran
+
+
+def test_a_job_whose_file_vanished_stays_off_the_dead_letter_list(client, app, documents):
+    not_found = metric("rag_jobs_finished_total", outcome="not_found")
+    submit(client, "loan_policy.md")
+    (documents / "loan_policy.md").unlink()
+
+    app.ingest_worker.run_once()
+
+    # The client already got the error, and retrying cannot bring the file back.
+    assert app.job_queue.dead_letters() == []
+    assert metric("rag_jobs_finished_total", outcome="not_found") == not_found + 1
+
+
+def test_retrying_a_dead_letter_queues_a_new_job_and_keeps_the_old_one(
+    monkeypatch, client, app
+):
+    real_ingest = app.ingestion.ingest
+    monkeypatch.setattr(app.ingestion, "ingest", lambda target=None: 1 / 0)
+    old_id = submit(client, "loan_policy.md")
+    app.ingest_worker.run_once()
+    monkeypatch.setattr(app.ingestion, "ingest", real_ingest)  # the file is fixed
+
+    new = app.job_queue.retry_dead_letter(old_id)
+
+    assert new is not None and new.id != old_id
+    assert new.relative_path == "loan_policy.md" and new.status == QUEUED
+    assert app.job_queue.dead_letters() == []
+    assert status(client, old_id)["status"] == FAILED  # kept as history
+    assert app.job_queue.retry_dead_letter(old_id) is None  # retried once only
+
+    app.ingest_worker.run_once()
+    assert status(client, new.id)["status"] == DONE
+
+
+def test_dead_letters_leave_the_list_when_their_jobs_expire():
+    queue = MemoryJobQueue(ttl_seconds=60)
+    old, recent = Job.new("c", "a.md"), Job.new("c", "b.md")
+    for job in (old, recent):
+        queue.submit(job)
+        claimed = queue.claim()
+        assert claimed is not None
+        claimed.fail("boom")
+        if claimed.id == old.id:
+            claimed.finished_at = time.time() - 120  # failed two minutes ago
+        queue.finish(claimed, dead_letter=True)
+
+    assert [job.id for job in queue.dead_letters()] == [recent.id]
+
+
+class FlakyQueue(MemoryJobQueue):
+    """A queue whose first `failures` reads fail, like Redis going down."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures = failures
+
+    def stats(self) -> QueueStats:
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("Redis is down")
+        return super().stats()
+
+
+def test_the_sampler_says_when_the_queue_cannot_be_read():
+    queue = FlakyQueue(failures=1)
+    queue.submit(Job.new("c", "a.md"))
+    sampler = QueueStatsSampler(queue)
+
+    sampler.sample()
+    # Without it, the last values would stay and look like a healthy queue.
+    assert metric("rag_jobs_queue_up") == 0
+
+    sampler.sample()  # Redis is back
+    assert metric("rag_jobs_queue_up") == 1
+    assert metric("rag_jobs_queued") == 1
+
+
+def test_the_sampler_thread_keeps_going_while_the_queue_is_down():
+    stop = threading.Event()
+    thread = QueueStatsSampler(FlakyQueue(failures=1000), every_seconds=0.01).start(stop)
+    time.sleep(0.1)  # several failed reads
+
+    assert thread.is_alive()
+    assert metric("rag_jobs_queue_up") == 0
+
+    stop.set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+
+
+def test_the_api_serves_queue_metrics_without_reading_redis(monkeypatch, app):
+    # /metrics only reads gauges; the sampler thread started by the API sets them.
+    app.warm_up = lambda: None
+    monkeypatch.setattr(api, "get_application", lambda: app)
+    app.ingest_worker.run = lambda stop: None  # no worker: the jobs keep waiting
+    app.job_queue.submit(Job.new("c", "a.md"))
+    app.job_queue.submit(Job.new("c", "b.md"))
+    mark_queue_unreadable()  # metrics are global: only the API's sampler can set 1 now
+
+    with TestClient(api.app) as client:
+        deadline = time.monotonic() + 5
+        while metric("rag_jobs_queue_up") != 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        body = client.get("/metrics").text
+
+    assert "rag_jobs_queued 2.0" in body
+    assert "rag_jobs_queue_up 1.0" in body
+    assert "rag_jobs_workers_active 0.0" in body

@@ -2,8 +2,19 @@ global:
   scrape_interval: 15s # collects metrics
   evaluation_interval: 15s # evaluates configured alerting rules
 
+# Alert rules. No Alertmanager yet: firing alerts show at http://localhost:9090/alerts
+rule_files:
+  - /etc/prometheus/alerts.yml
+
 scrape_configs:
   - job_name: rag-api
     metrics_path: /metrics
     static_configs:
       - targets: ["api:8000"]
+
+  # The ingest worker is its own process here (INGEST_WORKER=external), so its
+  # job counters and durations are on its own /metrics (WORKER_METRICS_PORT).
+  - job_name: rag-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:9101"]

@@ -1,6 +1,13 @@
 # Plan: ingest queue observability
 
-Status: **plan, not built** (written 2026-12-19).
+Status: **built** on `feat/queue-observability` (2026-12-21). The "break it" checks in
+section 11 ran on the Docker stack the same day and all passed (results and screenshots
+in the README, Monitoring section). Written 2026-12-19.
+
+One change from the plan: the external worker also runs the queue stats sampler.
+Without it, its `/metrics` would serve the queue gauges as 0 (`rag_jobs_queue_up 0`,
+`rag_jobs_workers_active 0`), and `max()` over both targets would raise
+`IngestWorkerDown` and `IngestQueueUnreadable` whenever only the API is down.
 Builds on: the background-jobs work on `feat/background-jobs`, including the
 uncommitted worker heartbeat (`worker_heartbeat` / `worker_alive`). Commit that first.
 Suggested branch: `feat/queue-observability`.
@@ -345,9 +352,12 @@ With `docker compose --profile monitoring up -d --build`:
 
 ## Done when
 
-- [ ] All 8 requested metrics and the 5 extras are on `/metrics` (API or worker)
-- [ ] Dashboard row shows them; worker logs searchable by `job_id`
-- [ ] 6 alert rules load and fire in the "break it" checks
-- [ ] `local-rag jobs failed` and `jobs retry` work
-- [ ] Tests pass, coverage gate (85%) holds, pyright and ruff clean
-- [ ] README updated (Monitoring, Background jobs, runbook)
+- [x] All 8 requested metrics and the 5 extras are on `/metrics` (API or worker)
+- [x] Dashboard row shows them; worker logs searchable by `job_id`
+- [ ] 6 alert rules load and fire in the "break it" checks. All 6 load. 4 fired live
+      (`MetricsTargetDown`, `IngestWorkerDown`, `IngestJobsFailing`,
+      `IngestQueueUnreadable`). `IngestQueueStuck` (15 min) and `IngestJobHung` (30 min)
+      were not waited for
+- [x] `local-rag jobs failed` and `jobs retry` work
+- [x] Tests pass, coverage gate (85%) holds, pyright and ruff clean
+- [x] README updated (Monitoring, Background jobs, runbook)

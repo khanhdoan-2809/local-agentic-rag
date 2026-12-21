@@ -24,6 +24,15 @@ def test_health_reports_indexed_chunks(client, indexed_app):
     assert response.json()["indexed_chunks"] == indexed_app.store.count()
 
 
+def test_metrics_include_the_ingest_queue(client):
+    body = client.get("/metrics").text
+
+    assert "rag_jobs_queued" in body
+    assert "rag_jobs_oldest_wait_seconds" in body
+    # Every outcome is there from the start, so rate() sees the first failure.
+    assert 'rag_jobs_finished_total{outcome="gave_up"} ' in body
+
+
 def test_ready_is_503_when_the_llm_is_unreachable(client):
     response = client.get("/ready")
 

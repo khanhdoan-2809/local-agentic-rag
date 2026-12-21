@@ -20,11 +20,17 @@ from .logs import JsonFormatter, log_fields, setup_logging
 from .metrics import (
     bounded_method,
     bounded_route,
+    mark_queue_unreadable,
     record_chat,
     record_chat_failure,
     record_http_request,
+    record_job_claimed,
+    record_job_dropped,
+    record_job_finished,
+    record_queue_stats,
     record_step,
     render_metrics,
+    start_metrics_server,
 )
 from .timing import timed
 
@@ -40,13 +46,19 @@ __all__ = [
     "get_request_id",
     "get_timings",
     "log_fields",
+    "mark_queue_unreadable",
     "record_chat",
     "record_chat_failure",
     "record_http_request",
+    "record_job_claimed",
+    "record_job_dropped",
+    "record_job_finished",
+    "record_queue_stats",
     "record_step",
     "remaining_seconds",
     "render_metrics",
     "setup_logging",
+    "start_metrics_server",
     "start_request",
     "timed",
 ]

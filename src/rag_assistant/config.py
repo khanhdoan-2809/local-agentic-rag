@@ -175,6 +175,10 @@ class Settings:
 
     # Observability.
     log_level: str = "INFO"
+    # Port of the external worker's own /metrics (job counters and durations;
+    # Prometheus scrapes worker:9101). 0 = off. Not used in thread mode: the
+    # API's /metrics already has them.
+    worker_metrics_port: int = 9101
 
     # Chat LLM: "ollama" (local) or "bedrock" (AWS). Embeddings stay local.
     llm_provider: str = "ollama"
@@ -246,6 +250,7 @@ class Settings:
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),
             ingest_worker=_ingest_worker_from_env(),
             log_level=_log_level_from_env(),
+            worker_metrics_port=_int_from_env("WORKER_METRICS_PORT", 9101, minimum=0),
             llm_provider=llm_provider,
             aws_region=aws_region,
             bedrock_model_id=bedrock_model_id,

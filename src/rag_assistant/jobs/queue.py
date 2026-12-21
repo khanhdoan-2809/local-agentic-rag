@@ -31,6 +31,8 @@ from typing import Any, Protocol, cast
 
 from redis import Redis
 
+from ..observability import record_job_dropped
+
 logger = logging.getLogger(__name__)
 
 # How long a FINISHED job's status stays readable. Unfinished jobs have no
@@ -92,6 +94,33 @@ class Job:
         return data
 
 
+@dataclass(frozen=True)
+class QueueStats:
+    """The queue's state at one moment, for the metrics sampler and the CLI."""
+
+    queued: int
+    running: int
+    # Failed jobs a human should look at (the dead-letter list).
+    dead_letter: int
+    # Age of the next job to run. 0 when the queue is empty.
+    oldest_wait_seconds: float
+    # How long the running job has been running. 0 when idle. A hung job
+    # shows here: the heartbeat (its own thread) keeps beating meanwhile.
+    current_run_seconds: float
+    worker_alive: bool
+
+
+def _oldest_wait(job: Job | None, now: float) -> float:
+    return max(0.0, now - job.created_at) if job is not None else 0.0
+
+
+def _longest_run(jobs: list[Job], now: float) -> float:
+    return max(
+        (now - job.started_at for job in jobs if job.started_at is not None),
+        default=0.0,
+    )
+
+
 class JobQueue(Protocol):
     """First in, first out. One worker takes jobs; the API submits and reads them."""
 
@@ -103,11 +132,28 @@ class JobQueue(Protocol):
         """Take the next job, already marked running. None when the queue is empty."""
         ...
 
-    def finish(self, job: Job) -> None:
-        """Save the job's final state (done or failed)."""
+    def finish(self, job: Job, dead_letter: bool = False) -> None:
+        """Save the job's final state (done or failed).
+
+        dead_letter=True also lists it as a failure a human must look at, in
+        the same atomic step, so the record and the list never disagree."""
         ...
 
     def get(self, job_id: str) -> Job | None:
+        ...
+
+    def stats(self) -> QueueStats:
+        ...
+
+    def dead_letters(self, limit: int = 50) -> list[Job]:
+        """Failed jobs a human should look at, newest first. A job whose record
+        already expired is left out."""
+        ...
+
+    def retry_dead_letter(self, job_id: str) -> Job | None:
+        """Queue a NEW job for the same client and path, and take the old one
+        off the dead-letter list (it stays `failed`, as history). None when
+        the ID is not on the list."""
         ...
 
     def queued_count(self) -> int:
@@ -147,11 +193,14 @@ class JobQueue(Protocol):
 class MemoryJobQueue:
     """In-process queue. Jobs are lost when the process stops: local use only."""
 
-    def __init__(self) -> None:
+    def __init__(self, ttl_seconds: int = JOB_TTL_SECONDS) -> None:
         self._jobs: dict[str, Job] = {}
         self._queue: deque[str] = deque()
         self._claimed: list[str] = []
+        # Dead-letter list: job ID -> when it failed.
+        self._dead: dict[str, float] = {}
         self._worker_alive_until = 0.0
+        self.ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
 
     # Callers get copies, as with Redis: changing a Job they hold changes
@@ -172,15 +221,54 @@ class MemoryJobQueue:
             self._jobs[job_id].start()
             return replace(self._jobs[job_id])
 
-    def finish(self, job: Job) -> None:
+    def finish(self, job: Job, dead_letter: bool = False) -> None:
         with self._lock:
             self._jobs[job.id] = replace(job)
             self._claimed.remove(job.id)
+
+            now = time.time()
+            if dead_letter:
+                self._dead[job.id] = job.finished_at or now
+
+            # Same rule as Redis: an entry leaves when its job would expire.
+            cutoff = now - self.ttl_seconds
+            self._dead = {job_id: at for job_id, at in self._dead.items() if at > cutoff}
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
             job = self._jobs.get(job_id)
             return replace(job) if job else None
+
+    def stats(self) -> QueueStats:
+        now = time.time()
+        alive = self.worker_alive()
+
+        with self._lock:
+            oldest = self._jobs[self._queue[0]] if self._queue else None
+            return QueueStats(
+                queued=len(self._queue),
+                running=len(self._claimed),
+                dead_letter=len(self._dead),
+                oldest_wait_seconds=_oldest_wait(oldest, now),
+                current_run_seconds=_longest_run([self._jobs[i] for i in self._claimed], now),
+                worker_alive=alive,
+            )
+
+    def dead_letters(self, limit: int = 50) -> list[Job]:
+        with self._lock:
+            newest_first = sorted(self._dead, key=self._dead.__getitem__, reverse=True)
+            return [replace(self._jobs[job_id]) for job_id in newest_first[:limit]]
+
+    def retry_dead_letter(self, job_id: str) -> Job | None:
+        with self._lock:
+            if self._dead.pop(job_id, None) is None:
+                return None
+
+            old = self._jobs[job_id]
+            job = Job.new(old.client, old.relative_path)
+            self._jobs[job.id] = job
+            self._queue.append(job.id)
+            return replace(job)
 
     def queued_count(self) -> int:
         with self._lock:
@@ -221,13 +309,17 @@ class MemoryJobQueue:
 
 class RedisJobQueue:
     """
-    Three kinds of keys (namespace "rag:jobs"):
+    Keys (namespace "rag:jobs"):
 
         rag:jobs:queue        list of job IDs waiting   (LPUSH in, taken from the right)
         rag:jobs:claimed      list of job IDs a worker is running
         rag:jobs:job:<id>     the job as JSON. No TTL until it finishes, then
                               it expires after JOB_TTL_SECONDS
         rag:jobs:worker       set while a worker runs (short TTL, renewed)
+        rag:jobs:failed       dead-letter list: sorted set of failed job IDs,
+                              scored by when they failed. Only an index: the
+                              records stay in rag:jobs:job:<id>. An entry
+                              leaves when its record expires
 
     claim() uses LMOVE: in ONE atomic step the ID leaves the queue and enters
     the claimed list. A worker that dies mid-job leaves its ID in the claimed
@@ -249,10 +341,22 @@ class RedisJobQueue:
         self.claimed_key = f"{namespace}:claimed"
         self.job_prefix = f"{namespace}:job"
         self.worker_key = f"{namespace}:worker"
+        self.failed_key = f"{namespace}:failed"
         self.ttl_seconds = ttl_seconds
 
     def _job_key(self, job_id: str) -> str:
         return f"{self.job_prefix}:{job_id}"
+
+    def _get_many(self, raw_ids: list[bytes]) -> list[Job | None]:
+        """One MGET for many records, in the same order. None for a missing one."""
+        if not raw_ids:
+            return []
+
+        records = cast(
+            "list[bytes | None]",
+            self.redis.mget([self._job_key(raw_id.decode()) for raw_id in raw_ids]),
+        )
+        return [Job.from_json(raw) if raw is not None else None for raw in records]
 
     def submit(self, job: Job) -> None:
         pipe = self.redis.pipeline()  # MULTI/EXEC: both or neither
@@ -275,6 +379,7 @@ class RedisJobQueue:
         if job is None:
             # Its record expired or was evicted: nothing left to run.
             logger.warning("Dropping queued job with no record: %s", job_id)
+            record_job_dropped()  # silent data loss otherwise: should stay 0
             self.redis.lrem(self.claimed_key, 1, job_id)
             return None
 
@@ -282,15 +387,68 @@ class RedisJobQueue:
         self.redis.set(self._job_key(job.id), job.to_json())
         return job
 
-    def finish(self, job: Job) -> None:
-        pipe = self.redis.pipeline()
+    def finish(self, job: Job, dead_letter: bool = False) -> None:
+        now = time.time()
+        pipe = self.redis.pipeline()  # MULTI/EXEC: record and dead-letter list agree
         pipe.set(self._job_key(job.id), job.to_json(), ex=self.ttl_seconds)
         pipe.lrem(self.claimed_key, 1, job.id)
+
+        if dead_letter:
+            pipe.zadd(self.failed_key, {job.id: job.finished_at or now})
+
+        # Entries leave with their records: anything older has expired.
+        pipe.zremrangebyscore(self.failed_key, 0, now - self.ttl_seconds)
         pipe.execute()
 
     def get(self, job_id: str) -> Job | None:
         raw = cast("bytes | None", self.redis.get(self._job_key(job_id)))
         return Job.from_json(raw) if raw is not None else None
+
+    def stats(self) -> QueueStats:
+        # One MULTI (a consistent snapshot), then one MGET for the records.
+        pipe = self.redis.pipeline()
+        pipe.llen(self.queue_key)
+        pipe.lrange(self.claimed_key, 0, -1)
+        pipe.zcard(self.failed_key)
+        pipe.lindex(self.queue_key, -1)  # claim() takes from the right: the oldest
+        pipe.exists(self.worker_key)
+        queued, claimed_ids, dead_letter, oldest_id, alive = pipe.execute()
+
+        claimed_ids = cast("list[bytes]", claimed_ids)
+        records = self._get_many([*claimed_ids, *([oldest_id] if oldest_id else [])])
+        running_jobs = [job for job in records[: len(claimed_ids)] if job is not None]
+        oldest = records[-1] if oldest_id else None
+        now = time.time()
+
+        return QueueStats(
+            queued=int(queued),
+            running=len(claimed_ids),
+            dead_letter=int(dead_letter),
+            oldest_wait_seconds=_oldest_wait(oldest, now),
+            current_run_seconds=_longest_run(running_jobs, now),
+            worker_alive=bool(alive),
+        )
+
+    def dead_letters(self, limit: int = 50) -> list[Job]:
+        ids = cast("list[bytes]", self.redis.zrevrange(self.failed_key, 0, limit - 1))
+        return [job for job in self._get_many(ids) if job is not None]
+
+    def retry_dead_letter(self, job_id: str) -> Job | None:
+        if self.redis.zscore(self.failed_key, job_id) is None:
+            return None
+
+        old = self.get(job_id)
+        if old is None:  # expired: nothing to retry
+            self.redis.zrem(self.failed_key, job_id)
+            return None
+
+        job = Job.new(old.client, old.relative_path)
+        pipe = self.redis.pipeline()  # the new job and the list change together
+        pipe.set(self._job_key(job.id), job.to_json())  # no TTL: see JOB_TTL_SECONDS
+        pipe.lpush(self.queue_key, job.id)
+        pipe.zrem(self.failed_key, job_id)
+        pipe.execute()
+        return job
 
     def queued_count(self) -> int:
         return int(cast("int", self.redis.llen(self.queue_key)))
