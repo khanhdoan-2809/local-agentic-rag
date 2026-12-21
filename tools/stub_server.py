@@ -96,7 +96,8 @@ def main() -> None:
     (settings.documents_path / "loan_policy.md").write_text(DOCUMENT, encoding="utf-8")
     app.ingestion.ingest()
 
-    api.get_application = lambda: app
+    # The test seam: every route reads the Application through this module.
+    api.dependencies.get_application = lambda: app
     print(
         f"Stub API on http://127.0.0.1:{args.port}: LLM sleeps {args.llm_seconds} s, "
         f"max {args.max_chats or 'unlimited'} chats at once. Data in {workdir}"

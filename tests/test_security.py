@@ -148,7 +148,7 @@ def secured_client(monkeypatch, tmp_path):
         rate_limit_per_minute=2,
     )
     app = build_app(settings)  # empty index: chat answers without the LLM
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     return TestClient(api.app)
 
 

@@ -148,7 +148,7 @@ def test_small_talk_does_not_check_the_cache(tmp_path):
 def test_chat_log_has_the_cache_status(monkeypatch, caplog, indexed_app):
     indexed_app.agent.answer_cache = TTLCache(max_size=10)
     indexed_app.agent.llm = ScriptedLLM([cited()])
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
     client = TestClient(api.app)
 
     with caplog.at_level(logging.INFO, logger="rag_assistant.api"):
