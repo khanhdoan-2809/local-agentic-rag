@@ -63,7 +63,7 @@ def server(monkeypatch, tmp_path, documents):
         app = build_app(make_settings(tmp_path, warmup_on_startup=False, **settings))
         app.ingestion.ingest()
         app.agent.llm = BlockingLLM()
-        monkeypatch.setattr(api, "get_application", lambda: app)
+        monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
         return app
 
     return start

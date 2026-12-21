@@ -45,7 +45,7 @@ BOB_KEY = "test-key-bob-1111111111"
 @pytest.fixture
 def client(monkeypatch, app, documents):
     """API over an EMPTY index, with two documents waiting in the folder."""
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     return TestClient(api.app)
 
 
@@ -252,7 +252,7 @@ def test_job_polls_share_one_metrics_label(client):
 
 def test_the_api_runs_the_worker_in_a_thread_by_default(monkeypatch, app, documents):
     app.warm_up = lambda: None  # no models to load in tests
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
     with TestClient(api.app) as client:  # `with`: startup runs, the worker thread starts
         job_id = submit(client)
@@ -266,7 +266,7 @@ def test_the_api_runs_the_worker_in_a_thread_by_default(monkeypatch, app, docume
 
 def test_thread_mode_refuses_to_start_in_several_api_processes(monkeypatch, app):
     app.warm_up = lambda: None
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
 
     with pytest.raises(RuntimeError, match="only one writer"):
@@ -276,7 +276,7 @@ def test_thread_mode_refuses_to_start_in_several_api_processes(monkeypatch, app)
 
 def test_an_external_worker_needs_redis(monkeypatch, tmp_path):
     app = build_app(make_settings(tmp_path, ingest_worker="external", warmup_on_startup=False))
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
     with pytest.raises(RuntimeError, match="needs REDIS_URL"):
         with TestClient(api.app):
@@ -414,7 +414,7 @@ def test_stopping_the_api_lets_the_running_job_finish(monkeypatch, app, document
     # A deploy stops the API (SIGTERM). In thread mode the API runs the worker,
     # so it must wait for the current job instead of cutting it off.
     app.warm_up = lambda: None
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     job_started = threading.Event()
     real_ingest = app.ingestion.ingest
 
@@ -605,7 +605,7 @@ def test_the_sampler_thread_keeps_going_while_the_queue_is_down():
 def test_the_api_serves_queue_metrics_without_reading_redis(monkeypatch, app):
     # /metrics only reads gauges; the sampler thread started by the API sets them.
     app.warm_up = lambda: None
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     app.ingest_worker.run = lambda stop: None  # no worker: the jobs keep waiting
     app.job_queue.submit(Job.new("c", "a.md"))
     app.job_queue.submit(Job.new("c", "b.md"))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+import urllib.request
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -145,7 +146,7 @@ def test_a_failed_warm_up_step_does_not_stop_the_others():
 def test_api_startup_warms_up_in_the_background(monkeypatch, app):
     warmed = threading.Event()
     app.warm_up = warmed.set
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
     with TestClient(api.app):
         assert warmed.wait(timeout=5)
@@ -154,7 +155,7 @@ def test_api_startup_warms_up_in_the_background(monkeypatch, app):
 def test_api_startup_skips_warm_up_when_turned_off(monkeypatch, tmp_path):
     app = build_app(make_settings(tmp_path, warmup_on_startup=False))
     app.warm_up = lambda: pytest.fail("warm-up should not run")
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
     with TestClient(api.app) as client:
         assert client.get("/health").status_code == 200
@@ -170,8 +171,8 @@ def fake_ollama_models(*args, **kwargs):
 )
 def test_ready_waits_only_while_models_are_loading(monkeypatch, indexed_app, status, ready):
     indexed_app.warmup_status = status
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
-    monkeypatch.setattr(api.urllib.request, "urlopen", fake_ollama_models)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_ollama_models)
 
     body = TestClient(api.app).get("/ready").json()
 

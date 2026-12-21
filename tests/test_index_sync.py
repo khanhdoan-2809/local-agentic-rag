@@ -192,7 +192,7 @@ def test_an_ingest_publishes_the_new_version(app, documents, redis):
 def test_every_chat_checks_for_a_newer_index_first(monkeypatch, indexed_app):
     checks: list[bool] = []
     monkeypatch.setattr(indexed_app.index_sync, "ensure_fresh", lambda: checks.append(True))
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
 
     response = TestClient(api.app).post("/api/chat", json={"message": "hello"})
 

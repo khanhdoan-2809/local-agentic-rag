@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 
 from rag_assistant import api
 from rag_assistant.agent.rag_agent import EMPTY_INDEX_MESSAGE
+from rag_assistant.api.main import _known_routes
 
 
 @pytest.fixture
 def client(monkeypatch, indexed_app):
     """API client whose endpoints use the fake-wired app instead of real models."""
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
     return TestClient(api.app)
 
 
@@ -22,6 +23,15 @@ def test_health_reports_indexed_chunks(client, indexed_app):
 
     assert response.status_code == 200
     assert response.json()["indexed_chunks"] == indexed_app.store.count()
+
+
+@pytest.mark.parametrize(
+    "path", ["/health", "/ready", "/api/ingest", "/api/jobs/{job_id}", "/api/chat"]
+)
+def test_every_route_has_its_own_metrics_label(path):
+    # Routes live in routers (api/routes/). A path missing from the allowlist
+    # would have all its metrics lumped under route="other".
+    assert path in _known_routes()
 
 
 def test_metrics_include_the_ingest_queue(client):
@@ -95,7 +105,7 @@ def test_chat_returns_an_answer_with_sources(client, indexed_app):
 
 def test_chat_on_an_empty_index_says_so_without_the_llm(monkeypatch, app):
     app.agent.llm = ScriptedLLM([])  # the API would return 502 if the LLM were called
-    monkeypatch.setattr(api, "get_application", lambda: app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
     response = TestClient(api.app).post("/api/chat", json={"message": "What is the max LTV?"})
 

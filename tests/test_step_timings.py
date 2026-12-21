@@ -23,7 +23,7 @@ def test_steps_are_listed_in_request_order():
 
 def test_chat_log_has_time_per_step_in_order(monkeypatch, caplog, indexed_app):
     indexed_app.agent.llm = ScriptedLLM([cite_first_evidence("80% [[{chunk_id}]]")])
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
 
     with caplog.at_level(logging.INFO, logger="rag_assistant.api"):
         body = TestClient(api.app).post("/api/chat", json={"message": LTV}).json()
@@ -50,7 +50,7 @@ def _context_count(metrics_text: str) -> float:
 
 def test_context_step_is_a_metric(monkeypatch, indexed_app):
     indexed_app.agent.llm = ScriptedLLM([cite_first_evidence("80% [[{chunk_id}]]")])
-    monkeypatch.setattr(api, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
     client = TestClient(api.app)
 
     before = _context_count(client.get("/metrics").text)
