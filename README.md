@@ -126,13 +126,39 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /health` | No | Status and chunk count |
 | `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
 | `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
-| `POST /api/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
-| `GET /api/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
-| `POST /api/chat` | Yes | Ask a question |
+| `POST /api/v1/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
+| `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
+| `POST /api/v1/chat` | Yes | Ask a question |
 
 Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
 
 When it starts, the API loads its models in the background, and `/ready` returns 503 until they are loaded. See [Response time](#response-time).
+
+### API contract
+
+`/api/v1/...` is the contract, written down in [docs/openapi.json](docs/openapi.json). Errors have one format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)), sent as `application/problem+json`:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Service Unavailable",
+  "status": 503,
+  "code": "queue_full",
+  "detail": "Too many ingest jobs waiting. Retry later.",
+  "request_id": "3f0c9a"
+}
+```
+
+- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full` or `queue_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
+- **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
+- **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
+- **Changing the API:** a test fails when the code and `docs/openapi.json` differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
+
+```powershell
+python tools/export_openapi.py
+```
+
+Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md).
 
 ## Run with Docker
 
@@ -146,11 +172,11 @@ The Chroma database in Docker starts empty, so index the sample documents once. 
 
 ```powershell
 $h = @{ "X-API-Key" = "<your key>" }
-$job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/ingest -Headers $h -ContentType "application/json" -Body '{}'
+$job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8000/api/jobs/$($job.id)" -Headers $h
+Invoke-RestMethod -Uri "http://localhost:8000/api/v1/jobs/$($job.id)" -Headers $h
 ```
 
 The `worker` service runs the job. It loads the embedding model on its first job (about 2 GB more RAM). Follow it with `docker compose logs -f worker`. It also serves its own `/metrics` on port 9101 inside the Docker network (not published to your machine); with `--profile monitoring`, Prometheus scrapes it and Loki keeps its logs.
@@ -209,7 +235,7 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU), each question in a new chat, ans
 - **Reranking is next, at about 1.4 s.** The cross-encoder scores up to 30 found chunks (`RERANK_CANDIDATES`). A lower number is faster, but the right chunk may then be dropped before it is scored.
 - **Search and context take milliseconds.** Embedding is about 0.2 s, or about 0.1 ms when the question's vector is already in the [embedding cache](#caching).
 
-Where to see the times (for developers; the chat UI and the `/api/chat` response don't show them):
+Where to see the times (for developers; the chat UI and the `/api/v1/chat` response don't show them):
 
 - **Logs:** the `Chat completed` line has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
 - **CLI:** `local-rag ask "..."` prints a `Timings:` list and the total. The first question after the CLI starts also includes loading the models.
@@ -341,11 +367,11 @@ It opens the files directly (Chroma runs embedded, there is no server), so it sh
 
 ## Rate limiting
 
-Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/chat` and `/api/ingest` together. Polling `GET /api/jobs/<id>` is not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
+Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` is not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
 
 ```mermaid
 flowchart TD
-    A["Request<br/>POST /api/chat or /api/ingest"] --> B{"Valid X-API-Key?"}
+    A["Request<br/>POST /api/v1/chat or /api/v1/ingest"] --> B{"Valid X-API-Key?"}
     B -->|no| R1["401 Unauthorized<br/>not counted"]
     B -->|"yes: client = demo"| C["Count this request<br/>Redis INCR, one key per minute"]
     C <--> S[("Redis<br/>key expires after 60 s")]
@@ -377,7 +403,7 @@ Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without call
 ```powershell
 $h = @{ "X-API-Key" = "<your key>" }
 1..4 | ForEach-Object {
-  try { Invoke-WebRequest -Method Post -Uri http://localhost:8000/api/chat -Headers $h -ContentType "application/json" -Body '{"message":""}' | Out-Null }
+  try { Invoke-WebRequest -Method Post -Uri http://localhost:8000/api/v1/chat -Headers $h -ContentType "application/json" -Body '{"message":""}' | Out-Null }
   catch { "$($_.Exception.Response.StatusCode.value__) Retry-After=$($_.Exception.Response.Headers['Retry-After'])" }
 }
 # 422, 422, 422, 429 Retry-After=37
@@ -390,7 +416,7 @@ FastAPI runs every `def` endpoint in one pool of **40 threads**. A chat holds it
 | Endpoint | Runs as | Why |
 |---|---|---|
 | `/health`, `/metrics` | `async def`, on the event loop | Never wait for a thread. A health check stuck behind chats gets a healthy server restarted. They never call Redis either: the queue numbers in `/metrics` are read by a background thread (see [Ingest jobs](#ingest-jobs)) |
-| `/api/chat`, `/api/ingest`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama) |
+| `/api/v1/chat`, `/api/v1/ingest`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama) |
 
 **Chat limit.** At most `MAX_CONCURRENT_CHATS` chats run at once in the API. One more gets an immediate **503** with `Retry-After: 5` instead of waiting. Refusing fast is better than queueing: a waiting request still holds a thread and a connection, and the client can retry or go elsewhere. Refused chats count as `rag_chat_failures_total{reason="busy"}`.
 
@@ -439,17 +465,17 @@ More API processes are possible with `INGEST_WORKER=external` (as in `docker-com
 
 ## Background jobs
 
-Indexing can take minutes: every new chunk is embedded. So `POST /api/ingest` does not index. It checks the path, stores a **job**, and answers **202 Accepted** with the job and a `Location: /api/jobs/<id>` header. One **ingest worker** runs the jobs, in order, one at a time. The client (the UI too) asks `GET /api/jobs/<id>` until the job is `done` or `failed`.
+Indexing can take minutes: every new chunk is embedded. So `POST /api/v1/ingest` does not index. It checks the path, stores a **job**, and answers **202 Accepted** with the job and a `Location: /api/v1/jobs/<id>` header. One **ingest worker** runs the jobs, in order, one at a time. The client (the UI too) asks `GET /api/v1/jobs/<id>` until the job is `done` or `failed`.
 
 ```mermaid
 flowchart LR
-    C["Client / UI"] -->|"POST /api/ingest"| A["API"]
+    C["Client / UI"] -->|"POST /api/v1/ingest"| A["API"]
     A -->|"202 + job ID"| C
     A -->|"store job"| Q[("Queue<br/>Redis")]
     W["Ingest worker<br/>exactly one"] -->|"take the next job"| Q
     W -->|"embed + write"| DB[("Chroma")]
     W -->|"publish index version"| Q
-    C -->|"GET /api/jobs/id"| A
+    C -->|"GET /api/v1/jobs/id"| A
 ```
 
 | Setting | Default | Meaning |
@@ -467,8 +493,8 @@ The queue is five Redis keys and one worker. This is everything it does; the sec
 
 | Area | Feature | What it does |
 |---|---|---|
-| API | Answers at once | `POST /api/ingest` returns **202** + `Location: /api/jobs/<id>`. The indexing happens in the worker |
-| | Job status | `GET /api/jobs/<id>`: `queued` → `running` → `done` (with `result`) or `failed` (with `error`). Polling is not rate-limited |
+| API | Answers at once | `POST /api/v1/ingest` returns **202** + `Location: /api/v1/jobs/<id>`. The indexing happens in the worker |
+| | Job status | `GET /api/v1/jobs/<id>`: `queued` → `running` → `done` (with `result`) or `failed` (with `error`). Polling is not rate-limited |
 | | Client isolation | A client sees only its own jobs. Another client's job ID answers 404 |
 | | Checked before queueing | A path outside `data/documents` (400) or a missing one (404) is refused at once and never takes a place in the queue |
 | Delivery | First in, first out | Jobs run in the order they arrived, one at a time |
@@ -485,7 +511,7 @@ The queue is five Redis keys and one worker. This is everything it does; the sec
 | Load protection | Queue limit | At most `MAX_QUEUED_JOBS` (20) waiting jobs. The next request gets **503** + `Retry-After: 30` |
 | | Deduplication | The same client and path, while the first job is still waiting, gets that job back (same ID) |
 | | Fails closed | Redis down: **503** + `Retry-After: 10`, never a 202 for a job that was not stored |
-| | Rate limit | `POST /api/ingest` counts toward each client's [rate limit](#rate-limiting) (429) |
+| | Rate limit | `POST /api/v1/ingest` counts toward each client's [rate limit](#rate-limiting) (429) |
 | Durability | Append-only file + snapshots | Redis logs every write and syncs it to disk each second: a Redis crash loses at most about 1 s of jobs |
 | | Never evicted | The queue and the records of unfinished jobs have no TTL, so a full Redis (`volatile-lru`) never drops them |
 | | Retention | Finished jobs stay readable for 7 days, then expire |
@@ -543,7 +569,7 @@ They need `REDIS_URL` (without Redis the queue lives in the API's memory). In Do
 | Situation | What happens |
 |---|---|
 | Bad path, or a file that does not exist | 400 / 404 at once; nothing is queued |
-| Redis down | `POST /api/ingest` answers **503** with `Retry-After`. The caches fail open, but the queue fails closed: no 202 for a job that was not stored |
+| Redis down | `POST /api/v1/ingest` answers **503** with `Retry-After`. The caches fail open, but the queue fails closed: no 202 for a job that was not stored |
 | Queue full (`MAX_QUEUED_JOBS` waiting) | **503** + `Retry-After: 30`; nothing is stored. Backpressure: the queue cannot grow without limit. 503 means the system is full; the per-client rate limit answers 429 |
 | The same request twice (double click, client retry) | While the first job is still waiting, the client gets **that job** back (same ID). A job that already started is never reused: it may have read the files before the change. Per client, so nobody gets a job they cannot read |
 | Ingest raises an error | The job is `failed` and goes on the [dead-letter list](#failed-jobs-dead-letter-list); its `error` gives the job ID to find the details in the worker log. The next job still runs |
@@ -892,11 +918,11 @@ After the first deploy, index the documents once, then check the job until `stat
 
 ```powershell
 $h = @{ "X-API-Key" = "<key1>" }
-$job = Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/ingest -Headers $h -ContentType "application/json" -Body '{}'
+$job = Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/v1/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
 
 ```powershell
-Invoke-RestMethod -Uri "http://<public_ip>:8000/api/jobs/$($job.id)" -Headers $h
+Invoke-RestMethod -Uri "http://<public_ip>:8000/api/v1/jobs/$($job.id)" -Headers $h
 ```
 
 The server runs the ingest worker as a thread inside the API (`INGEST_WORKER=thread`, the default).
@@ -956,7 +982,7 @@ terraform destroy
 
 ```text
 src/rag_assistant/
-├── api.py          # FastAPI endpoints
+├── api/            # FastAPI app: routes, API versions, error format, request and response bodies
 ├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs)
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
@@ -971,7 +997,9 @@ src/rag_assistant/
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 └── security/       # API key auth, rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)
-tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py
+tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py, export_openapi.py
+docs/openapi.json   # The API contract (generated, checked by a test)
+docs/adr/           # Why we decided things
 data/
 ├── documents/      # Your files
 ├── evaluation/     # Test questions for `local-rag eval`

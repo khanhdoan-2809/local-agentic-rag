@@ -79,7 +79,7 @@ def test_health_answers_while_every_worker_thread_is_busy(server):
         assert client.portal is not None  # set inside `with`: the server is running
         client.portal.call(one_worker_thread)
 
-        chat, chat_result = in_background(client.post, "/api/chat", json=CHAT)
+        chat, chat_result = in_background(client.post, "/api/v1/chat", json=CHAT)
         assert app.agent.llm.entered.wait(timeout=5)  # the only thread is now busy
 
         health, health_result = in_background(client.get, "/health")
@@ -102,14 +102,14 @@ def test_chat_over_the_limit_gets_a_fast_503_with_retry_after(server):
     busy_before = CHAT_FAILURES.labels(reason="busy")._value.get()
 
     with TestClient(api.app) as client:
-        first, first_result = in_background(client.post, "/api/chat", json=CHAT)
+        first, first_result = in_background(client.post, "/api/v1/chat", json=CHAT)
         assert app.agent.llm.entered.wait(timeout=5)  # the one slot is taken
 
-        second = client.post("/api/chat", json=CHAT)
+        second = client.post("/api/v1/chat", json=CHAT)
 
         app.agent.llm.release.set()
         first.join(timeout=5)
-        third = client.post("/api/chat", json=CHAT)  # the slot was given back
+        third = client.post("/api/v1/chat", json=CHAT)  # the slot was given back
 
     assert second.status_code == 503
     assert int(second.headers["Retry-After"]) > 0
@@ -125,7 +125,7 @@ def test_a_failed_chat_gives_its_slot_back(server):
     app.agent.llm.complete = lambda *args, **kwargs: 1 / 0  # the LLM call crashes
 
     with TestClient(api.app) as client:
-        assert client.post("/api/chat", json=CHAT).status_code == 502
+        assert client.post("/api/v1/chat", json=CHAT).status_code == 502
 
     assert app.chat_slots.in_use == 0
 

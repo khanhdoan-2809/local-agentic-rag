@@ -1,6 +1,14 @@
-"""Request bodies. FastAPI validates them before the endpoint runs (422 if invalid)."""
+"""
+Request and response bodies: the data part of the API contract.
+
+Requests are validated before the endpoint runs (422 if invalid). Responses
+are filtered through these models, so a new internal field cannot leak out,
+and a removed one fails loudly. Errors are in api/errors.py.
+"""
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -24,3 +32,36 @@ class IngestRequest(BaseModel):
         default=".",
         max_length=500
     )
+
+
+class ActivityResponse(BaseModel):
+    action: str
+    query: str
+    result_count: int
+    detail: str
+
+
+class SourceResponse(BaseModel):
+    chunk_id: str
+    source: str
+    page: int = Field(description="0 when the file has no pages")
+    score: float
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    session_id: str = Field(description="Send it back to continue the conversation")
+    activities: list[ActivityResponse]
+    sources: list[SourceResponse]
+
+
+class JobResponse(BaseModel):
+    id: str
+    relative_path: str
+    status: Literal["queued", "running", "done", "failed"]
+    attempts: int
+    created_at: float = Field(description="Unix time, like the other times")
+    started_at: float | None
+    finished_at: float | None
+    result: dict[str, int] | None = Field(description="Set when status is done")
+    error: str | None = Field(description="Set when status is failed")

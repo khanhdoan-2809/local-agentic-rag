@@ -26,7 +26,7 @@ def test_chat_log_has_time_per_step_in_order(monkeypatch, caplog, indexed_app):
     monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
 
     with caplog.at_level(logging.INFO, logger="rag_assistant.api"):
-        body = TestClient(api.app).post("/api/chat", json={"message": LTV}).json()
+        body = TestClient(api.app).post("/api/v1/chat", json={"message": LTV}).json()
 
     [timings] = [
         record.fields["timings_ms"]
@@ -54,7 +54,7 @@ def test_context_step_is_a_metric(monkeypatch, indexed_app):
     client = TestClient(api.app)
 
     before = _context_count(client.get("/metrics").text)
-    client.post("/api/chat", json={"message": LTV})
+    client.post("/api/v1/chat", json={"message": LTV})
     after = _context_count(client.get("/metrics").text)
 
     # Counted as its own step, not under "other".

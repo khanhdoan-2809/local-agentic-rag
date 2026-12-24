@@ -230,7 +230,7 @@ Not created, with reasons: `roles`, `permissions`, `user_roles` and `role_permis
 
 ## 6. API endpoints
 
-Kept under `/api/` (versioning is Module 8). Errors keep FastAPI's `{"detail": ...}`. Status codes: 401 = missing or invalid token (`WWW-Authenticate: Bearer`), 403 = missing permission, 404 = not found **or not yours**, 409 = conflict, 413/415 = upload rejected, 422 = validation, 429 = rate limit with `Retry-After`.
+**Update 2026-12-24 (Module 8 is built):** serve these under `/api/v1/`, raise `ApiError` with an `ErrorCode`, and regenerate `docs/openapi.json`; the paths below still show the old prefix. Status codes: 401 = missing or invalid token (`WWW-Authenticate: Bearer`), 403 = missing permission, 404 = not found **or not yours**, 409 = conflict, 413/415 = upload rejected, 422 = validation, 429 = rate limit with `Retry-After`.
 
 | Method & path | Auth | Purpose |
 |---|---|---|

@@ -1,0 +1,273 @@
+"""Module 8: the API contract.
+
+What clients may rely on: versioned paths (/api/v1), one error format with a
+stable `code`, and an OpenAPI file that matches the code. The old /api/...
+paths must keep answering exactly as before.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fakes import ScriptedLLM, cite_first_evidence, search_call
+from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
+
+from rag_assistant import api
+from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
+
+KEY = "test-key-alice-000000"
+OPENAPI_FILE = Path(__file__).parent.parent / "docs" / "openapi.json"
+
+
+@pytest.fixture
+def client(monkeypatch, indexed_app):
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
+    return TestClient(api.app)
+
+
+def assert_problem(response, status: int, code: str) -> dict:
+    """The one error format of /api/v1 (RFC 9457 + `code` and `request_id`)."""
+
+    body = response.json()
+
+    assert response.status_code == status, body
+    assert response.headers["content-type"] == "application/problem+json"
+    assert body["type"] == "about:blank"
+    assert body["title"]
+    assert body["status"] == status
+    assert body["code"] == code
+    assert isinstance(body["detail"], str)
+    assert body["request_id"] == response.headers["X-Request-ID"]
+    return body
+
+
+# --- Errors: every failure has a code a program can branch on ---
+
+
+def test_missing_key(client, indexed_app):
+    indexed_app.api_keys = parse_api_keys(f"alice:{KEY}")
+
+    response = client.post("/api/v1/chat", json={"message": "hi"})
+
+    assert_problem(response, 401, "invalid_api_key")
+    assert response.headers["WWW-Authenticate"] == "ApiKey"
+
+
+def test_rate_limited(client, indexed_app):
+    indexed_app.rate_limiter = RateLimiter(1)
+    client.post("/api/v1/ingest", json={})
+
+    response = client.post("/api/v1/ingest", json={})
+
+    assert_problem(response, 429, "rate_limited")
+    assert int(response.headers["Retry-After"]) > 0
+
+
+# Three different 503s: same status, different codes.
+
+
+def test_server_busy(client, indexed_app):
+    indexed_app.chat_slots = ConcurrencyLimit(1)
+    indexed_app.chat_slots.try_acquire()
+
+    response = client.post("/api/v1/chat", json={"message": "hi"})
+
+    assert_problem(response, 503, "server_busy")
+    assert response.headers["Retry-After"] == "5"
+
+
+def test_queue_full(client, monkeypatch, indexed_app):
+    monkeypatch.setattr(indexed_app.job_queue, "queued_count", lambda: 10_000)
+
+    response = client.post("/api/v1/ingest", json={})
+
+    assert_problem(response, 503, "queue_full")
+
+
+def test_queue_unavailable(client, monkeypatch, indexed_app):
+    def down(*args):
+        raise RedisError("secret-host:6379 refused")
+
+    monkeypatch.setattr(indexed_app.job_queue, "find_queued", down)
+    monkeypatch.setattr(indexed_app.job_queue, "get", down)
+
+    for response in (
+        client.post("/api/v1/ingest", json={}),
+        client.get(f"/api/v1/jobs/{'0' * 32}"),
+    ):
+        body = assert_problem(response, 503, "queue_unavailable")
+        assert "secret-host" not in json.dumps(body)
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "code"),
+    [("../", 400, "path_not_allowed"), ("missing.md", 404, "document_not_found")],
+)
+def test_bad_ingest_paths(client, path, status, code):
+    response = client.post("/api/v1/ingest", json={"relative_path": path})
+
+    assert_problem(response, status, code)
+
+
+def test_unknown_job(client):
+    assert_problem(client.get("/api/v1/jobs/nope"), 404, "job_not_found")
+
+
+def test_validation_error_names_the_field_and_does_not_echo_the_input(client):
+    response = client.post("/api/v1/chat", json={"message": "", "session_id": "s" * 101})
+
+    body = assert_problem(response, 422, "validation_failed")
+    assert {error["field"] for error in body["errors"]} == {"body.message", "body.session_id"}
+    assert all(error["message"] for error in body["errors"])
+    assert "s" * 101 not in response.text
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (TimeoutError("slow"), 504, "chat_timeout"),
+        (ValueError("bad question"), 400, "chat_rejected"),
+        (RuntimeError("secret detail"), 502, "chat_failed"),
+    ],
+)
+def test_chat_failures(client, monkeypatch, indexed_app, error, status, code):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(indexed_app.agent, "run", fail)
+
+    response = client.post("/api/v1/chat", json={"message": "hi"})
+
+    assert_problem(response, status, code)
+    assert "secret detail" not in response.text
+
+
+def test_errors_the_framework_raises_use_the_same_format(client):
+    assert_problem(client.get("/api/v1/nope"), 404, "not_found")
+
+    response = client.get("/api/v1/chat")
+    assert_problem(response, 405, "method_not_allowed")
+    assert response.headers["Allow"] == "POST"
+
+
+def test_a_crash_is_a_problem_too(monkeypatch, indexed_app):
+    def crash(*args):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
+    monkeypatch.setattr(indexed_app.job_queue, "get", crash)
+    client = TestClient(api.app, raise_server_exceptions=False)
+
+    response = client.get(f"/api/v1/jobs/{'0' * 32}", headers={"X-Request-ID": "trace-me"})
+
+    body = assert_problem(response, 500, "internal_error")
+    assert body["request_id"] == "trace-me"
+    assert "secret detail" not in response.text
+
+
+# --- Versions: v1 is current, the old paths still work unchanged ---
+
+
+def test_v1_job_flow(client):
+    submitted = client.post("/api/v1/ingest", json={})
+    job = submitted.json()
+
+    assert submitted.status_code == 202
+    assert submitted.headers["Location"] == f"/api/v1/jobs/{job['id']}"
+    assert client.get(submitted.headers["Location"]).json()["id"] == job["id"]
+    assert "client" not in job
+    assert "Deprecation" not in submitted.headers
+
+
+def test_old_job_flow_stays_on_the_old_paths(client):
+    submitted = client.post("/api/ingest", json={})
+    job = submitted.json()
+
+    assert submitted.status_code == 202
+    assert submitted.headers["Location"] == f"/api/jobs/{job['id']}"
+
+    polled = client.get(submitted.headers["Location"])
+    assert polled.json() == job
+    assert polled.headers["Link"] == f'</api/v1/jobs/{job["id"]}>; rel="successor-version"'
+
+
+def test_old_and_new_chat_return_the_same_fields(client, indexed_app):
+    bodies = []
+
+    for path in ("/api/chat", "/api/v1/chat"):
+        indexed_app.agent.llm = ScriptedLLM(
+            [search_call("loan-to-value"), cite_first_evidence("80% [[{chunk_id}]]")]
+        )
+        bodies.append(client.post(path, json={"message": "Max LTV?", "session_id": path}).json())
+
+    old, new = bodies
+    assert set(old) == set(new) == {"answer", "session_id", "activities", "sources"}
+    assert set(old["sources"][0]) == {"chunk_id", "source", "page", "score"}
+    assert set(old["activities"][0]) == {"action", "query", "result_count", "detail"}
+    assert old["sources"] == new["sources"]
+
+
+def test_old_errors_keep_the_old_shape(client):
+    missing = client.post("/api/ingest", json={"relative_path": "missing.md"})
+    assert missing.status_code == 404
+    assert missing.headers["content-type"] == "application/json"
+    assert missing.json() == {"detail": "Document path was not found"}
+
+    invalid = client.post("/api/chat", json={"message": ""})
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "message"]
+
+
+def test_old_paths_announce_their_replacement_even_on_errors(client):
+    response = client.post("/api/chat", json={"message": ""})
+
+    # RFC 9745: "@" + the Unix time the path became deprecated (2026-12-24 UTC).
+    assert response.headers["Deprecation"] == "@1798070400"
+    assert response.headers["Link"] == '</api/v1/chat>; rel="successor-version"'
+
+
+def test_a_path_that_never_existed_is_not_called_deprecated(client):
+    assert "Deprecation" not in client.get("/api/nope").headers
+
+
+# --- OpenAPI: the written contract matches the code ---
+
+
+def test_openapi_file_is_up_to_date():
+    assert json.loads(OPENAPI_FILE.read_text(encoding="utf-8")) == api.app.openapi(), (
+        "The API contract changed. Is the change safe for existing clients? "
+        "If yes: python tools/export_openapi.py, then commit docs/openapi.json. "
+        "If no (field removed, renamed, now required...): it belongs in /api/v2."
+    )
+
+
+def test_openapi_describes_v1_only():
+    paths = api.app.openapi()["paths"]
+
+    assert {path for path in paths if path.startswith("/api/")} == {
+        "/api/v1/chat",
+        "/api/v1/ingest",
+        "/api/v1/jobs/{job_id}",
+    }
+
+
+def test_openapi_documents_every_error_as_a_problem():
+    spec = api.app.openapi()
+
+    for path, operations in spec["paths"].items():
+        if not path.startswith("/api/"):
+            continue
+        for operation in operations.values():
+            errors = {s: r for s, r in operation["responses"].items() if s >= "400"}
+            assert {"401", "422", "500", "503"} <= set(errors)
+            for response in errors.values():
+                assert response["content"] == {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"}
+                    }
+                }
+
+    assert "HTTPValidationError" not in spec["components"]["schemas"]

@@ -1,10 +1,10 @@
-"""POST /api/ingest: queue an ingest job for a path in data/documents."""
+"""POST /ingest: queue an ingest job for a path in data/documents."""
 
 from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Request, Response
 from redis.exceptions import RedisError
 
 from ...application import Application
@@ -12,7 +12,9 @@ from ...jobs import Job
 from ...observability import log_fields
 from .. import dependencies
 from ..dependencies import Client
-from ..schemas import IngestRequest
+from ..errors import ApiError, ErrorCode, error_responses
+from ..schemas import IngestRequest, JobResponse
+from ..versioning import version_prefix
 from .jobs import QUEUE_RETRY_AFTER_SECONDS
 
 logger = logging.getLogger("rag_assistant.api")
@@ -24,9 +26,22 @@ QUEUE_FULL_RETRY_AFTER_SECONDS = 30
 router = APIRouter()
 
 
-@router.post("/api/ingest", status_code=202)
+@router.post(
+    "/ingest",
+    status_code=202,
+    response_model=JobResponse,
+    responses=error_responses(
+        {
+            400: [ErrorCode.PATH_NOT_ALLOWED],
+            404: [ErrorCode.DOCUMENT_NOT_FOUND],
+            429: [ErrorCode.RATE_LIMITED],
+            503: [ErrorCode.QUEUE_FULL, ErrorCode.QUEUE_UNAVAILABLE],
+        }
+    ),
+)
 def ingest(
     request: IngestRequest,
+    http_request: Request,
     client: Client,
     response: Response,
 ) -> dict:
@@ -34,7 +49,7 @@ def ingest(
     Queue an ingest job and answer at once (202 Accepted).
 
     Indexing can take minutes, so it runs in the ingest worker, not in this
-    request. Poll the Location header (GET /api/jobs/<id>) until the status
+    request. Poll the Location header (GET .../jobs/<id>) until the status
     is "done" or "failed".
     """
 
@@ -50,8 +65,9 @@ def ingest(
     # and never takes a place in the queue.
     if target != root and root not in target.parents:
 
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
+            code=ErrorCode.PATH_NOT_ALLOWED,
             detail="Path must be inside data/documents"
         )
 
@@ -62,8 +78,9 @@ def ingest(
             extra=log_fields(client=client),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=404,
+            code=ErrorCode.DOCUMENT_NOT_FOUND,
             detail="Document path was not found"
         )
 
@@ -77,13 +94,16 @@ def ingest(
             extra=log_fields(client=client, error_type=type(exc).__name__),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=503,
+            code=ErrorCode.QUEUE_UNAVAILABLE,
             detail="Job queue unavailable. Retry shortly.",
             headers={"Retry-After": str(QUEUE_RETRY_AFTER_SECONDS)},
         ) from exc
 
-    response.headers["Location"] = f"/api/jobs/{job.id}"
+    # Same API version as the request: a client never switches by accident.
+    prefix = version_prefix(http_request.url.path)
+    response.headers["Location"] = f"{prefix}/jobs/{job.id}"
 
     return job.public()
 
@@ -116,8 +136,9 @@ def _queue_ingest_job(application: Application, client: str, relative_path: str)
             "Ingest job refused: queue full",
             extra=log_fields(client=client, limit=limit),
         )
-        raise HTTPException(
+        raise ApiError(
             status_code=503,
+            code=ErrorCode.QUEUE_FULL,
             detail="Too many ingest jobs waiting. Retry later.",
             headers={"Retry-After": str(QUEUE_FULL_RETRY_AFTER_SECONDS)},
         )

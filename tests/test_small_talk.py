@@ -107,7 +107,7 @@ def test_chat_api_answers_small_talk_without_the_llm(monkeypatch, app):
     app.agent.llm = ScriptedLLM([])  # the API would return 502 if the LLM were called
     monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
-    response = TestClient(api.app).post("/api/chat", json={"message": "tên bạn là gì?"})
+    response = TestClient(api.app).post("/api/v1/chat", json={"message": "tên bạn là gì?"})
 
     body = response.json()
     assert response.status_code == 200

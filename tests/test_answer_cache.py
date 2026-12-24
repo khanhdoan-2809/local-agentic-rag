@@ -152,8 +152,8 @@ def test_chat_log_has_the_cache_status(monkeypatch, caplog, indexed_app):
     client = TestClient(api.app)
 
     with caplog.at_level(logging.INFO, logger="rag_assistant.api"):
-        client.post("/api/chat", json={"message": LTV})
-        client.post("/api/chat", json={"message": LTV})
+        client.post("/api/v1/chat", json={"message": LTV})
+        client.post("/api/v1/chat", json={"message": LTV})
 
     statuses = [
         record.fields["cache_status"]

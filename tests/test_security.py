@@ -154,7 +154,7 @@ def secured_client(monkeypatch, tmp_path):
 
 def chat(client: TestClient, key: str | None):
     headers = {"X-API-Key": key} if key else {}
-    return client.post("/api/chat", json={"message": "hello there"}, headers=headers)
+    return client.post("/api/v1/chat", json={"message": "hello there"}, headers=headers)
 
 
 @pytest.mark.parametrize("key", [None, "wrong-key-0000000000"])

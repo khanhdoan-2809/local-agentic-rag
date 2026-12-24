@@ -178,12 +178,12 @@ def ingest_and_wait() -> dict:
     """
     Start an ingest job, then ask about it until it finishes.
 
-    The API answers POST /api/ingest at once (202 + a job ID); the indexing
+    The API answers POST /api/v1/ingest at once (202 + a job ID); the indexing
     itself runs in the API's ingest worker.
     """
 
     started = time.perf_counter()
-    submitted = call_api("POST", "/api/ingest", json={})
+    submitted = call_api("POST", "/api/v1/ingest", json={})
 
     if not submitted["ok"]:
         return submitted
@@ -191,7 +191,7 @@ def ingest_and_wait() -> dict:
     job_id = submitted["data"]["id"]
 
     while time.perf_counter() - started < TIMEOUT_SECONDS:
-        result = call_api("GET", f"/api/jobs/{job_id}")
+        result = call_api("GET", f"/api/v1/jobs/{job_id}")
 
         if not result["ok"] or result["data"]["status"] in ("done", "failed"):
             return result
@@ -279,7 +279,7 @@ def main() -> None:
         with st.spinner("Đang tìm kiếm và suy nghĩ... (câu trả lời mới có thể mất khoảng một phút)"):
             result = call_api(
                 "POST",
-                "/api/chat",
+                "/api/v1/chat",
                 json={"message": question, "session_id": st.session_state.session_id},
             )
 
