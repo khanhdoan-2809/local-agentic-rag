@@ -39,7 +39,7 @@ async def one_chat(client: httpx.AsyncClient, number: int, message: str) -> tupl
     started = time.perf_counter()
 
     try:
-        response = await client.post("/api/chat", json={"message": f"{message} (#{number})"})
+        response = await client.post("/api/v1/chat", json={"message": f"{message} (#{number})"})
         outcome = str(response.status_code)
     except httpx.HTTPError as exc:
         outcome = type(exc).__name__

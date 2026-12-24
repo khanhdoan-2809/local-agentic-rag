@@ -1,11 +1,11 @@
-"""POST /api/chat: one question to the agent, answered with its sources."""
+"""POST /chat: one question to the agent, answered with its sources."""
 
 from __future__ import annotations
 
 import logging
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from ...observability import (
     DeadlineExceeded,
@@ -18,14 +18,27 @@ from ...observability import (
 )
 from .. import dependencies
 from ..dependencies import ChatSlot, Client
-from ..schemas import ChatRequest
+from ..errors import ApiError, ErrorCode, error_responses
+from ..schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger("rag_assistant.api")
 
 router = APIRouter()
 
 
-@router.post("/api/chat")
+@router.post(
+    "/chat",
+    response_model=ChatResponse,
+    responses=error_responses(
+        {
+            400: [ErrorCode.CHAT_REJECTED],
+            429: [ErrorCode.RATE_LIMITED],
+            502: [ErrorCode.CHAT_FAILED],
+            503: [ErrorCode.SERVER_BUSY],
+            504: [ErrorCode.CHAT_TIMEOUT],
+        }
+    ),
+)
 def chat(
     request: ChatRequest,
     client: Client,
@@ -71,8 +84,9 @@ def chat(
             ),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=504,
+            code=ErrorCode.CHAT_TIMEOUT,
             detail=f"Request timed out: {reason} (request_id={get_request_id()})"
         ) from exc
 
@@ -89,8 +103,9 @@ def chat(
             ),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
+            code=ErrorCode.CHAT_REJECTED,
             detail=str(exc)
         ) from exc
 
@@ -110,8 +125,9 @@ def chat(
         )
 
         # The details are in the log; the caller gets the request ID to find them.
-        raise HTTPException(
+        raise ApiError(
             status_code=502,
+            code=ErrorCode.CHAT_FAILED,
             detail=f"Local RAG request failed (request_id={get_request_id()})"
         ) from exc
 

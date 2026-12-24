@@ -1,7 +1,7 @@
 """Module 7: ingest as a background job.
 
 The HTTP request only records the job (202 + job ID). A worker runs jobs
-one at a time; the client polls GET /api/jobs/<id>.
+one at a time; the client polls GET /api/v1/jobs/<id>.
 
 Most tests use TestClient WITHOUT `with`, so the API's startup does not
 run and no worker thread starts: the test runs the worker by hand
@@ -51,14 +51,14 @@ def client(monkeypatch, app, documents):
 
 def submit(client: TestClient, path: str = ".", key: str | None = None) -> str:
     headers = {"X-API-Key": key} if key else {}
-    response = client.post("/api/ingest", json={"relative_path": path}, headers=headers)
+    response = client.post("/api/v1/ingest", json={"relative_path": path}, headers=headers)
     assert response.status_code == 202, response.text
     return response.json()["id"]
 
 
 def status(client: TestClient, job_id: str, key: str | None = None) -> dict:
     headers = {"X-API-Key": key} if key else {}
-    response = client.get(f"/api/jobs/{job_id}", headers=headers)
+    response = client.get(f"/api/v1/jobs/{job_id}", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -79,14 +79,14 @@ def crash_until_given_up(app, job_id: str) -> None:
 
 
 def test_ingest_answers_before_doing_the_work(client, app):
-    response = client.post("/api/ingest", json={})
+    response = client.post("/api/v1/ingest", json={})
 
     assert response.status_code == 202
     assert app.store.count() == 0  # nothing indexed yet: that is the worker's job
 
     job = response.json()
     assert job["status"] == QUEUED
-    assert response.headers["Location"] == f"/api/jobs/{job['id']}"
+    assert response.headers["Location"] == f"/api/v1/jobs/{job['id']}"
     assert "client" not in job
 
 
@@ -114,8 +114,8 @@ def test_jobs_run_one_at_a_time_in_order(client, app):
 
 
 def test_bad_requests_are_refused_at_once_and_never_queued(client, app):
-    assert client.post("/api/ingest", json={"relative_path": "../"}).status_code == 400
-    assert client.post("/api/ingest", json={"relative_path": "missing.md"}).status_code == 404
+    assert client.post("/api/v1/ingest", json={"relative_path": "../"}).status_code == 400
+    assert client.post("/api/v1/ingest", json={"relative_path": "missing.md"}).status_code == 404
     assert app.ingest_worker.run_once() is None
 
 
@@ -202,19 +202,19 @@ def test_queue_down_means_503_not_a_job_that_was_never_stored(client, app):
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
     app.job_queue = RedisJobQueue(down)
 
-    response = client.post("/api/ingest", json={})
+    response = client.post("/api/v1/ingest", json={})
 
     assert response.status_code == 503
     assert int(response.headers["Retry-After"]) > 0
-    assert client.get(f"/api/jobs/{'0' * 32}").status_code == 503
+    assert client.get(f"/api/v1/jobs/{'0' * 32}").status_code == 503
 
 
 # ---------- who can see a job ----------
 
 
 def test_unknown_and_malformed_job_ids_are_404(client):
-    assert client.get(f"/api/jobs/{'0' * 32}").status_code == 404
-    assert client.get("/api/jobs/not-a-job-id").status_code == 404
+    assert client.get(f"/api/v1/jobs/{'0' * 32}").status_code == 404
+    assert client.get("/api/v1/jobs/not-a-job-id").status_code == 404
 
 
 def test_a_client_cannot_read_another_clients_job(client, app):
@@ -222,7 +222,7 @@ def test_a_client_cannot_read_another_clients_job(client, app):
 
     job_id = submit(client, key=ALICE_KEY)
 
-    assert client.get(f"/api/jobs/{job_id}", headers={"X-API-Key": BOB_KEY}).status_code == 404
+    assert client.get(f"/api/v1/jobs/{job_id}", headers={"X-API-Key": BOB_KEY}).status_code == 404
     assert status(client, job_id, key=ALICE_KEY)["status"] == QUEUED
 
 
@@ -233,15 +233,15 @@ def test_polling_a_job_does_not_use_up_the_rate_limit(client, app):
 
     for _ in range(5):
         status(client, job_id)
-    assert client.post("/api/ingest", json={}).status_code == 429
+    assert client.post("/api/v1/ingest", json={}).status_code == 429
 
 
 def test_job_polls_share_one_metrics_label(client):
-    route = "/api/jobs/{job_id}"
+    route = "/api/v1/jobs/{job_id}"
     before = HTTP_REQUESTS.labels(method="GET", route=route, status="404")._value.get()
 
-    client.get(f"/api/jobs/{'1' * 32}")
-    client.get(f"/api/jobs/{'2' * 32}")
+    client.get(f"/api/v1/jobs/{'1' * 32}")
+    client.get(f"/api/v1/jobs/{'2' * 32}")
 
     # One series for every job ID, not one per ID (which would grow forever).
     assert HTTP_REQUESTS.labels(method="GET", route=route, status="404")._value.get() == before + 2
@@ -354,7 +354,7 @@ def test_a_full_queue_answers_503_and_stores_nothing(client, app):
     submit(client, "loan_policy.md")
     submit(client, "api_standard.md")
 
-    response = client.post("/api/ingest", json={"relative_path": "."})
+    response = client.post("/api/v1/ingest", json={"relative_path": "."})
 
     assert response.status_code == 503  # the system is full: 503, not the per-client 429
     assert int(response.headers["Retry-After"]) > 0

@@ -26,7 +26,18 @@ def test_health_reports_indexed_chunks(client, indexed_app):
 
 
 @pytest.mark.parametrize(
-    "path", ["/health", "/ready", "/api/ingest", "/api/jobs/{job_id}", "/api/chat"]
+    "path",
+    [
+        "/health",
+        "/ready",
+        "/api/v1/ingest",
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/chat",
+        # The old paths have their own labels: that shows who still uses them.
+        "/api/ingest",
+        "/api/jobs/{job_id}",
+        "/api/chat",
+    ],
 )
 def test_every_route_has_its_own_metrics_label(path):
     # Routes live in routers (api/routes/). A path missing from the allowlist
@@ -79,13 +90,13 @@ def test_ready_on_bedrock_checks_aws_credentials(
 
 
 def test_ingest_rejects_path_traversal(client):
-    response = client.post("/api/ingest", json={"relative_path": "../"})
+    response = client.post("/api/v1/ingest", json={"relative_path": "../"})
 
     assert response.status_code == 400
 
 
 def test_ingest_missing_path_is_404(client):
-    response = client.post("/api/ingest", json={"relative_path": "missing.md"})
+    response = client.post("/api/v1/ingest", json={"relative_path": "missing.md"})
 
     assert response.status_code == 404
 
@@ -95,7 +106,7 @@ def test_chat_returns_an_answer_with_sources(client, indexed_app):
         [search_call("loan-to-value"), cite_first_evidence("80% [[{chunk_id}]]")]
     )
 
-    response = client.post("/api/chat", json={"message": "What is the max LTV?"})
+    response = client.post("/api/v1/chat", json={"message": "What is the max LTV?"})
 
     body = response.json()
     assert response.status_code == 200
@@ -107,7 +118,7 @@ def test_chat_on_an_empty_index_says_so_without_the_llm(monkeypatch, app):
     app.agent.llm = ScriptedLLM([])  # the API would return 502 if the LLM were called
     monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
 
-    response = TestClient(api.app).post("/api/chat", json={"message": "What is the max LTV?"})
+    response = TestClient(api.app).post("/api/v1/chat", json={"message": "What is the max LTV?"})
 
     body = response.json()
     assert response.status_code == 200
@@ -116,7 +127,7 @@ def test_chat_on_an_empty_index_says_so_without_the_llm(monkeypatch, app):
 
 
 def test_chat_rejects_an_empty_message(client):
-    response = client.post("/api/chat", json={"message": ""})
+    response = client.post("/api/v1/chat", json={"message": ""})
 
     assert response.status_code == 422
 
@@ -124,6 +135,6 @@ def test_chat_rejects_an_empty_message(client):
 def test_chat_returns_502_when_the_llm_fails(client, indexed_app):
     indexed_app.agent.llm = ScriptedLLM([])  # raises on the first call
 
-    response = client.post("/api/chat", json={"message": "What is the max LTV?"})
+    response = client.post("/api/v1/chat", json={"message": "What is the max LTV?"})
 
     assert response.status_code == 502

@@ -11,12 +11,13 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Security
+from fastapi import Depends, Security
 from fastapi.security import APIKeyHeader
 
 from ..application import Application
 from ..observability import log_fields, record_chat_failure
 from ..security import identify_client
+from .errors import ApiError, ErrorCode
 
 logger = logging.getLogger("rag_assistant.api")
 
@@ -60,8 +61,9 @@ def authenticate(
     client = identify_client(application.api_keys, api_key)
 
     if client is None:
-        raise HTTPException(
+        raise ApiError(
             status_code=401,
+            code=ErrorCode.INVALID_API_KEY,
             detail="Missing or invalid API key",
             headers={"WWW-Authenticate": "ApiKey"},
         )
@@ -91,8 +93,9 @@ def require_client(
             extra=log_fields(client=client, limit=limit.limit, retry_after=limit.retry_after),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=429,
+            code=ErrorCode.RATE_LIMITED,
             detail=f"Rate limit exceeded: {limit.limit} requests per minute",
             headers={"Retry-After": str(limit.retry_after)},
         )
@@ -126,8 +129,9 @@ async def require_chat_slot() -> AsyncIterator[None]:
             extra=log_fields(max_concurrent_chats=slots.limit),
         )
 
-        raise HTTPException(
+        raise ApiError(
             status_code=503,
+            code=ErrorCode.SERVER_BUSY,
             detail=f"Server busy: {slots.limit} chats already running. Retry shortly.",
             headers={"Retry-After": str(BUSY_RETRY_AFTER_SECONDS)},
         )

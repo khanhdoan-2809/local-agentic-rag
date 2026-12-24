@@ -2,7 +2,8 @@
 The FastAPI app: startup and shutdown, request logging and metrics, routers.
 
 The endpoints live in api/routes/, the dependencies they share in
-api/dependencies.py, the request bodies in api/schemas.py.
+api/dependencies.py, the bodies in api/schemas.py, the error format in
+api/errors.py and the API versions in api/versioning.py.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from functools import cache
+from typing import Any
 
 from fastapi import FastAPI, Request
 
@@ -32,7 +34,15 @@ from ..observability import (
     start_request,
 )
 from . import dependencies
+from .errors import install_error_handlers, use_problem_media_type
 from .routes import chat, health, ingest, jobs
+from .versioning import (
+    LEGACY_PREFIX,
+    V1_PREFIX,
+    deprecation_headers,
+    is_legacy,
+    version_prefix,
+)
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
@@ -156,13 +166,27 @@ def _start_ingest_worker(
     return thread
 
 
-app = FastAPI(
+# The version of the CONTRACT (docs/openapi.json), not of the app: raise the
+# minor number when something is added. A breaking change is a new URL prefix.
+CONTRACT_VERSION = "1.0.0"
+
+
+class RagAPI(FastAPI):
+
+    def openapi(self) -> dict[str, Any]:
+        if self.openapi_schema is None:
+            use_problem_media_type(super().openapi())
+
+        return super().openapi()
+
+
+app = RagAPI(
     title="Local Agentic RAG API",
     description=(
         "Local document search and grounded chat "
         "powered by Ollama."
     ),
-    version="0.1.0",
+    version=CONTRACT_VERSION,
     lifespan=lifespan,
 )
 
@@ -173,11 +197,17 @@ app = FastAPI(
 #   makes blocking LLM calls. A long chat holds its thread the whole time.
 # So /health and /metrics are `async def` and do no blocking work: they keep
 # answering even when every thread is busy with chats.
-ROUTERS = (health.router, ingest.router, jobs.router, chat.router)
+API_ROUTERS = (ingest.router, jobs.router, chat.router)
 
-for router in ROUTERS:
-    # No prefix: each router's paths are the paths served.
-    app.include_router(router)
+# Probes and scrapes have no version: Docker and Prometheus call fixed paths.
+app.include_router(health.router)
+
+for router in API_ROUTERS:
+    app.include_router(router, prefix=V1_PREFIX)
+    # The old paths: still served, but not in the contract for new clients.
+    app.include_router(router, prefix=LEGACY_PREFIX, include_in_schema=False)
+
+install_error_handlers(app)
 
 
 def _elapsed_ms(started: float) -> float:
@@ -190,21 +220,39 @@ def _known_routes() -> frozenset[str]:
     # FastAPI keeps each included router as ONE entry in app.routes, without
     # its paths, so read them from the routers as well. Missing here, a route's
     # metrics would all be labelled "other".
-    routes = [*app.routes, *(route for router in ROUTERS for route in router.routes)]
+    mounted = [("", app.routes), ("", health.router.routes)]
+
+    for router in API_ROUTERS:
+        mounted += [(V1_PREFIX, router.routes), (LEGACY_PREFIX, router.routes)]
 
     # getattr, not hasattr: the type checker can't narrow BaseRoute on hasattr.
     return frozenset(
-        path
+        prefix + path
+        for prefix, routes in mounted
         for route in routes
         if isinstance(path := getattr(route, "path", None), str)
     )
 
 
+def _route_template(request: Request) -> str | None:
+    """The matched route with its version, e.g. "/api/v1/jobs/{job_id}"."""
+
+    path = getattr(request.scope.get("route"), "path", None)
+
+    if path is None:
+        return None
+
+    # The route object knows only "/jobs/{job_id}". Without the prefix, old and
+    # new paths would share one metrics label, and nobody could see whether the
+    # old ones are still used.
+    return version_prefix(request.url.path) + path
+
+
 def _record_metrics(request: Request, status: int, started: float) -> None:
 
-    # The matched route's template ("/api/jobs/{job_id}"), not the raw URL:
-    # one label for every job ID, so the metric's series stay bounded.
-    path = getattr(request.scope.get("route"), "path", None) or request.url.path
+    # The matched route's template, not the raw URL: one label for every job
+    # ID, so the metric's series stay bounded.
+    path = _route_template(request) or request.url.path
 
     if path in UNMEASURED_PATHS:
         return
@@ -220,6 +268,8 @@ def _record_metrics(request: Request, status: int, started: float) -> None:
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     request_id = clean_request_id(request.headers.get("X-Request-ID"))
+    # For the crash handler, which runs after end_request() below.
+    request.state.request_id = request_id
     tokens = start_request(request_id)
     started = time.perf_counter()
 
@@ -241,6 +291,9 @@ async def log_requests(request: Request, call_next):
 
     else:
         response.headers["X-Request-ID"] = request_id
+
+        if is_legacy(request.url.path) and _route_template(request):
+            response.headers.update(deprecation_headers(request.url.path))
 
         _record_metrics(request, response.status_code, started)
 

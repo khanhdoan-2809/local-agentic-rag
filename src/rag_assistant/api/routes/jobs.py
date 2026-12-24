@@ -1,14 +1,16 @@
-"""GET /api/jobs/{job_id}: the status of an ingest job."""
+"""GET /jobs/{job_id}: the status of an ingest job."""
 
 from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from redis.exceptions import RedisError
 
 from .. import dependencies
 from ..dependencies import Authenticated
+from ..errors import ApiError, ErrorCode, error_responses
+from ..schemas import JobResponse
 
 # Sent with a 503 when the job queue (Redis) is unreachable.
 QUEUE_RETRY_AFTER_SECONDS = 10
@@ -19,7 +21,16 @@ JOB_ID = re.compile(r"[0-9a-f]{32}")
 router = APIRouter()
 
 
-@router.get("/api/jobs/{job_id}")
+@router.get(
+    "/jobs/{job_id}",
+    response_model=JobResponse,
+    responses=error_responses(
+        {
+            404: [ErrorCode.JOB_NOT_FOUND],
+            503: [ErrorCode.QUEUE_UNAVAILABLE],
+        }
+    ),
+)
 def get_job(
     job_id: str,
     client: Authenticated,
@@ -34,8 +45,9 @@ def get_job(
         )
 
     except RedisError as exc:
-        raise HTTPException(
+        raise ApiError(
             status_code=503,
+            code=ErrorCode.QUEUE_UNAVAILABLE,
             detail="Job queue unavailable. Retry shortly.",
             headers={"Retry-After": str(QUEUE_RETRY_AFTER_SECONDS)},
         ) from exc
@@ -43,6 +55,6 @@ def get_job(
     # Another client's job answers exactly like a missing one, so job IDs
     # can't be used to learn what other clients are doing.
     if job is None or job.client != client:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "Job not found")
 
     return job.public()

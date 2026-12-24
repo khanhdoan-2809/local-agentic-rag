@@ -194,7 +194,7 @@ def test_every_chat_checks_for_a_newer_index_first(monkeypatch, indexed_app):
     monkeypatch.setattr(indexed_app.index_sync, "ensure_fresh", lambda: checks.append(True))
     monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
 
-    response = TestClient(api.app).post("/api/chat", json={"message": "hello"})
+    response = TestClient(api.app).post("/api/v1/chat", json={"message": "hello"})
 
     assert response.status_code == 200
     assert checks == [True]
