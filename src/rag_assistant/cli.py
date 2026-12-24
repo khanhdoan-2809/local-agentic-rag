@@ -13,7 +13,7 @@ from typing import Any
 from redis.exceptions import RedisError
 
 from .application import Application
-from .evaluation import evaluate_retrieval
+from .evaluation import compare_reports, evaluate_retrieval
 from .jobs import DONE, FAILED, Job, run_worker_process
 from .observability import (
     clean_request_id,
@@ -133,6 +133,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=6
     )
 
+    eval_parser.add_argument(
+        "--save",
+        metavar="FILE",
+        help="Also write the report, with the settings that produced it, to a JSON file"
+    )
+
+    eval_parser.add_argument(
+        "--compare",
+        metavar="FILE",
+        help="Print only what changed since a saved report"
+    )
+
     return parser
 
 
@@ -226,19 +238,51 @@ def main() -> None:
 
     elif args.command == "eval":
 
-        report = evaluate_retrieval(
-            app.retriever,
-            Path(args.file).resolve(),
-            top_k=args.top_k,
+        _evaluate(app, args)
+
+
+# What can change a retrieval score. Saved with it: a score without its
+# settings cannot be reproduced.
+EVAL_SETTINGS = (
+    "embedding_model",
+    "reranker_model",
+    "chunk_by",
+    "chunk_words",
+    "chunk_overlap_words",
+    "dense_top_k",
+    "bm25_top_k",
+    "rerank_candidates",
+    "final_top_k",
+)
+
+
+def _evaluate(app: Application, args: argparse.Namespace) -> None:
+    """`local-rag eval`: score retrieval; optionally save it, or compare with a saved run."""
+
+    report = evaluate_retrieval(
+        app.retriever,
+        Path(args.file).resolve(),
+        top_k=args.top_k,
+    )
+    report["settings"] = {name: getattr(app.settings, name) for name in EVAL_SETTINGS}
+    report["index_version"] = app.retriever.index_version
+    output = report
+
+    if args.compare:
+        before = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+
+        try:
+            output = compare_reports(before, report)
+        except ValueError as exc:
+            raise SystemExit(f"Cannot compare with {args.compare}: {exc}") from None
+
+    if args.save:
+        Path(args.save).write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
 
-        print(
-            json.dumps(
-                report,
-                indent=2,
-                ensure_ascii=False
-            )
-        )
+    print(json.dumps(output, indent=2, ensure_ascii=False))
 
 
 def _jobs(app: Application, args: argparse.Namespace) -> None:

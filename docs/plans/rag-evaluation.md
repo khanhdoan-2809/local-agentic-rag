@@ -1,6 +1,6 @@
 # Plan: RAG evaluation
 
-Status: **planned, not built**. Written 2026-12-23. Tools decided 2026-12-24
+Status: **Phase 1 built 2026-12-24** on `feat/chunk-size-eval` (results in section 10); Phases 2-4 not built. Written 2026-12-23. Tools decided 2026-12-24
 (section 9).
 Builds on: `master` at `80693e4` (queue observability merged).
 Branch: `feat/rag-evaluation`.
@@ -325,3 +325,40 @@ Sources (checked 2026-12-24):
 [Langfuse production checklist](https://langfuse.com/resources/engineering/self-hosted-langfuse-production-checklist),
 [Phoenix on GitHub](https://github.com/arize-ai/phoenix),
 [MLflow 3 for GenAI](https://docs.databricks.com/aws/en/mlflow3/genai/).
+
+## 10. Chunking results (2026-12-24)
+
+`tools/compare_chunking.py`, 33 scored questions with 43 labelled passages. Hit,
+Recall and MRR use the top results that fit in 1,150 words, so a setting cannot win by
+sending more text. The last two columns are the app's real setting, 6 chunks.
+
+| Setting (split by, words, overlap) | Chunks | Hit | Recall | MRR | Recall@6 | Words in 6 |
+|---|---|---|---|---|---|---|
+| words 120 / 25 | 913 | 94% | 86% | 0.654 | 74% | 698 |
+| **words 180 / 35 (before)** | 615 | 85% | 79% | 0.694 | 79% | 1,021 |
+| words 300 / 60 | 378 | 79% | 74% | 0.707 | 74% | 1,706 |
+| article 120 / 25 | 947 | 94% | 88% | 0.708 | 79% | 614 |
+| **article 180 / 35 (now)** | 658 | 91% | 86% | 0.723 | 81% | 851 |
+| article 300 / 60 | 443 | 91% | 84% | 0.778 | 84% | 1,399 |
+
+**Decision:** `CHUNK_BY=article`, size unchanged at 180 / 35.
+
+- Splitting by article was better at all three sizes, on Hit (or equal), Recall and MRR.
+- The three article sizes are within 2 passages of each other (36-38 of 43): too close
+  to call. So the size stays.
+- At 180 / 35 the change is 28 → 30 questions hit: 4 newly found, 2 newly missed
+  (`tt39-refusal`, `both-collateral`). A real signal in one direction, not proof.
+
+**Limits:**
+
+- 25 of the 33 scored questions, and all 6 unanswerable ones, are `"origin":
+  "synthetic"`: drafted by Claude, not yet checked by a person. The 8 human questions
+  score 12 of 12 passages under every setting, so they cannot tell settings apart.
+- The settings were chosen on the same questions that score them (no held-out set).
+- `law-car` misses everywhere: the question says "CAR", the law says "tỷ lệ an toàn vốn
+  tối thiểu". That needs query expansion or a glossary, not another chunk size.
+- At least 3 of the 4 `cross_doc` questions miss a passage with every article setting: one
+  search rarely finds passages in both laws. The agent's second search may; not measured.
+
+**Not built from Phase 1:** `must_include` labels (Phase 2) and a held-out set. `--save`
+takes a file name; there are no automatic dated names.

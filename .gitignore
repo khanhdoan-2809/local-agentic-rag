@@ -25,3 +25,5 @@ infra/terraform.tfvars
 .claude
 AGENTS.md
 CLAUDE.md
+# Saved evaluation runs (tools/compare_chunking.py)
+data/evaluation/runs/

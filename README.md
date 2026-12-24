@@ -34,6 +34,8 @@ Normalizing (`ingestion/normalize.py`) cleans the text before it is chunked:
 
 Case and accents are kept. Changing these rules changes the chunk IDs, so the next ingest embeds the affected files again. Not handled: footers other than page numbers, and footnotes mixed into the text.
 
+Chunking (`CHUNK_BY`) splits a law by article (**Điều**), across page breaks. An article over `CHUNK_WORDS` is split between clauses (**khoản**), and every chunk starts with its article's name. Files without articles are split by `CHUNK_WORDS`, and by Markdown heading. `CHUNK_BY=words` uses that for every file. A chunk's page is the page it starts on.
+
 **2. Answer a question**
 
 ```mermaid
@@ -82,6 +84,7 @@ Put your files in `data/documents/`, then:
 local-rag ingest                                   # index documents
 local-rag ask "What documents are required for a loan application?"
 local-rag eval                                     # check retrieval quality
+local-rag eval --compare data/evaluation/baseline.json   # what changed since the baseline
 ruff check .                                       # lint
 pyright                                            # type-check
 pytest                                             # run tests
@@ -940,7 +943,7 @@ src/rag_assistant/
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
 ├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore, Cache
-├── evaluation.py   # Retrieval eval (Hit@K, MRR)
+├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
@@ -965,7 +968,8 @@ docs/images/        # Screenshots for this README
 - Models download once (when the API first starts, or on the first CLI command that needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
 - Chat history is in Redis when `REDIS_URL` is set (kept across restarts, deleted after `SESSION_TTL_SECONDS` unused), in memory otherwise. The BM25 index is rebuilt from Chroma at startup and after every ingest.
-- `local-rag eval` measures retrieval (Hit@K, MRR), not answer correctness.
+- `local-rag eval` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
+- `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).
 - A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).

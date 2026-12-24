@@ -1,50 +1,632 @@
 [
   {
+    "id": "tt39-age",
+    "type": "single_fact",
+    "origin": "human",
     "question": "Cá nhân bao nhiêu tuổi thì đủ điều kiện vay vốn tại tổ chức tín dụng?",
     "expected_sources": [
       "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 8,
+        "quote": "từ đủ 18 tuổi trở lên"
+      }
     ]
   },
   {
+    "id": "tt39-gold",
+    "type": "single_fact",
+    "origin": "human",
     "question": "Ngân hàng có được cho khách hàng vay tiền để mua vàng miếng không?",
     "expected_sources": [
       "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 9,
+        "quote": "Để mua vàng miếng"
+      }
     ]
   },
   {
+    "id": "tt39-restructure",
+    "type": "multi_part",
+    "origin": "human",
     "question": "Khi khách hàng không trả được nợ đúng hạn, ngân hàng có thể điều chỉnh kỳ hạn trả nợ hoặc gia hạn nợ như thế nào?",
     "expected_sources": [
       "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 16,
+        "quote": "xét điều chỉnh kỳ hạn trả nợ gốc"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 16,
+        "quote": "xem xét cho gia hạn nợ"
+      }
     ]
   },
   {
+    "id": "tt39-ekyc",
+    "type": "multi_part",
+    "origin": "human",
     "question": "Khi cho vay qua phương tiện điện tử, ngân hàng phải nhận biết và xác minh thông tin khách hàng ra sao?",
     "expected_sources": [
       "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 28,
+        "quote": "phải có giải pháp, công nghệ kỹ thuật để nhận biết"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 29,
+        "quote": "ngăn chặn các hành vi mạo danh"
+      }
     ]
   },
   {
+    "id": "law-disclosure",
+    "type": "multi_part",
+    "origin": "human",
     "question": "Nhân viên ngân hàng có được tiết lộ hoặc cung cấp thông tin khách hàng cho người khác không?",
     "expected_sources": [
       "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 12,
+        "quote": "không được tiết lộ thông tin khách hàng"
+      },
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 12,
+        "quote": "không được cung cấp thông tin khách hàng"
+      }
     ]
   },
   {
+    "id": "law-real-capital",
+    "type": "multi_part",
+    "origin": "human",
     "question": "Giá trị thực của vốn điều lệ được xác định như thế nào so với vốn pháp định?",
     "expected_sources": [
       "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 16,
+        "quote": "phải duy trì giá trị thực"
+      },
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 16,
+        "quote": "cộng lợi nhuận lũy kế chưa phân phối"
+      }
     ]
   },
   {
+    "id": "law-limit-2026",
+    "type": "single_fact",
+    "origin": "human",
     "question": "Dư nợ cấp tín dụng đối với một khách hàng được phép tối đa bao nhiêu phần trăm vốn tự có trong năm 2026?",
     "expected_sources": [
       "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 96,
+        "quote": "13% vốn tự có đối với một khách hàng"
+      }
     ]
   },
   {
+    "id": "law-collateral-order",
+    "type": "single_fact",
+    "origin": "human",
     "question": "Tiền thu được từ xử lý tài sản bảo đảm của khoản nợ xấu được ưu tiên thanh toán theo thứ tự nào?",
     "expected_sources": [
       "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 138,
+        "quote": "Chi phí bảo quản tài sản bảo đảm"
+      }
     ]
+  },
+  {
+    "id": "tt39-late-interest",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Nếu tôi đóng tiền lãi trễ hạn thì ngân hàng được tính lãi phạt trên số lãi đó cao nhất bao nhiêu một năm?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 14,
+        "quote": "không vượt quá 10%/năm tính trên số dư lãi"
+      }
+    ]
+  },
+  {
+    "id": "tt39-overdue-principal",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Khoản vay đã bị chuyển sang quá hạn thì lãi suất trên phần gốc tối đa gấp mấy lần lãi suất ban đầu?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 14,
+        "quote": "không vượt quá 150% lãi suất cho vay"
+      }
+    ]
+  },
+  {
+    "id": "tt39-medium-term",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Vay 3 năm thì được xếp vào loại vay ngắn hạn, trung hạn hay dài hạn?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 12,
+        "quote": "Cho vay trung hạn là các khoản vay"
+      }
+    ]
+  },
+  {
+    "id": "tt39-restructure-deadline",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Việc cơ cấu lại nợ phải làm chậm nhất bao nhiêu ngày sau khi đến hạn trả?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 16,
+        "quote": "10 (mười) ngày kể từ ngày đến kỳ hạn"
+      }
+    ]
+  },
+  {
+    "id": "tt39-language",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Hợp đồng vay chỉ viết bằng tiếng Anh có được không?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 8,
+        "quote": "Thỏa thuận cho vay được lập bằng tiếng Việt"
+      }
+    ]
+  },
+  {
+    "id": "tt39-rollover",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Vay theo kiểu rollover thì tổng thời gian vay dài nhất là bao lâu?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 26,
+        "quote": "không vượt quá 12 tháng kể từ ngày giải ngân"
+      }
+    ]
+  },
+  {
+    "id": "tt39-refusal",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Bị ngân hàng từ chối hồ sơ vay, tôi có quyền hỏi vì sao không?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 15,
+        "quote": "Trường hợp quyết định không cho vay"
+      }
+    ]
+  },
+  {
+    "id": "tt39-repay-order",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Khi khách trả một phần khoản nợ đã quá hạn, tiền đó được trừ vào gốc hay lãi trước?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 16,
+        "quote": "thứ tự nợ gốc thu trước"
+      }
+    ]
+  },
+  {
+    "id": "law-shareholder-person",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Một người được nắm giữ nhiều nhất bao nhiêu phần trăm cổ phần của một ngân hàng?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 47,
+        "quote": "Một cổ đông là cá nhân không được sở hữu"
+      }
+    ]
+  },
+  {
+    "id": "law-license-time",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Xin giấy phép mở ngân hàng thì phải chờ tối đa bao lâu để có kết quả?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 19,
+        "quote": "Trong thời hạn 180 ngày kể từ ngày nhận đủ"
+      }
+    ]
+  },
+  {
+    "id": "law-supervisory-board",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Ban kiểm soát của ngân hàng thương mại cần ít nhất mấy người?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 37,
+        "quote": "kiểm soát của ngân hàng thương mại có tối thiểu 05"
+      }
+    ]
+  },
+  {
+    "id": "law-car",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Hệ số CAR của ngân hàng không được thấp hơn mức nào?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 98,
+        "quote": "Tỷ lệ an toàn vốn tối thiểu 08%"
+      }
+    ]
+  },
+  {
+    "id": "law-real-estate",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Ngân hàng siết nợ được căn nhà thì được giữ lại bao nhiêu năm trước khi phải bán?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 99,
+        "quote": "là bất động sản, tổ chức tín dụng phải bán"
+      }
+    ]
+  },
+  {
+    "id": "law-publish-accounts",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Hết năm tài chính, ngân hàng có bao nhiêu ngày để công bố báo cáo tài chính?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 107,
+        "quote": "phải công khai các báo cáo tài chính theo quy định"
+      }
+    ]
+  },
+  {
+    "id": "law-insurance-tie",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Ngân hàng ép mua bảo hiểm nhân thọ mới cho vay thì có vi phạm không?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 13,
+        "quote": "việc bán sản phẩm bảo hiểm không bắt buộc"
+      }
+    ]
+  },
+  {
+    "id": "law-zero-interest",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Ai có quyền duyệt khoản vay đặc biệt không tính lãi cho ngân hàng gặp khó khăn?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 136,
+        "quote": "khoản vay có lãi suất là 0%/năm"
+      }
+    ]
+  },
+  {
+    "id": "law-nonbank-limit",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Công ty tài chính được cho một khách hàng vay tối đa bao nhiêu phần trăm vốn tự có?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 96,
+        "quote": "15% vốn tự có của tổ chức tín dụng phi ngân hàng"
+      }
+    ]
+  },
+  {
+    "id": "law-effective-date",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Luật Các tổ chức tín dụng mới bắt đầu áp dụng từ khi nào?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 142,
+        "quote": "có hiệu lực thi hành từ ngày 01 tháng 7 năm 2024"
+      }
+    ]
+  },
+  {
+    "id": "law-sandbox",
+    "type": "single_fact",
+    "origin": "synthetic",
+    "question": "Sandbox cho fintech ngân hàng nghĩa là gì?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 81,
+        "quote": "là môi trường thử nghiệm việc ứng dụng công nghệ"
+      }
+    ]
+  },
+  {
+    "id": "tt39-overdraft-revolving",
+    "type": "multi_part",
+    "origin": "synthetic",
+    "question": "Vay thấu chi và vay quay vòng được kéo dài tối đa bao lâu?",
+    "expected_sources": [
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 26,
+        "quote": "Mức thấu chi tối đa được duy trì"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 26,
+        "quote": "vượt quá 03 (ba) tháng"
+      }
+    ]
+  },
+  {
+    "id": "law-shareholder-org",
+    "type": "multi_part",
+    "origin": "synthetic",
+    "question": "Một công ty, và công ty đó cùng những người liên quan, được sở hữu tối đa bao nhiêu cổ phần ngân hàng?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 47,
+        "quote": "Một cổ đông là tổ chức không được sở hữu"
+      },
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 47,
+        "quote": "vượt quá 15% vốn điều lệ của một tổ chức tín dụng"
+      }
+    ]
+  },
+  {
+    "id": "both-early-recall",
+    "type": "cross_doc",
+    "origin": "synthetic",
+    "question": "Khách khai gian thông tin khi vay thì ngân hàng có được đòi lại tiền trước hạn không, theo cả Luật và Thông tư 39?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 80,
+        "quote": "thu hồi nợ trước hạn khi phát hiện khách hàng"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 17,
+        "quote": "nội dung đã thỏa thuận khi phát hiện khách hàng"
+      }
+    ]
+  },
+  {
+    "id": "both-related-person",
+    "type": "cross_doc",
+    "origin": "synthetic",
+    "question": "Người có liên quan của khách hàng vay được hiểu là ai theo Thông tư 39 và Luật Các tổ chức tín dụng?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 7,
+        "quote": "Người có liên quan của khách hàng là"
+      },
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 5,
+        "quote": "24. Người có liên quan là"
+      }
+    ]
+  },
+  {
+    "id": "both-collateral",
+    "type": "cross_doc",
+    "origin": "synthetic",
+    "question": "Vay tiền có bắt buộc phải thế chấp tài sản không, theo Luật và Thông tư 39?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 80,
+        "quote": "thỏa thuận về việc áp dụng hoặc không áp dụng biện pháp bảo đảm"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 14,
+        "quote": "quyết định và chịu trách nhiệm về việc cho vay không"
+      }
+    ]
+  },
+  {
+    "id": "both-separation",
+    "type": "cross_doc",
+    "origin": "synthetic",
+    "question": "Người thẩm định hồ sơ có được đồng thời là người quyết định cho vay không, theo Luật và Thông tư 39?",
+    "expected_sources": [
+      "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+      "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
+        "page": 80,
+        "quote": "giữa khâu thẩm định và quyết định cấp tín dụng"
+      },
+      {
+        "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf",
+        "page": 15,
+        "quote": "giữa khâu thẩm định và quyết định cho vay"
+      }
+    ]
+  },
+  {
+    "id": "none-mortgage-rate",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Lãi suất vay mua nhà của Vietcombank tháng này là bao nhiêu?",
+    "expected_sources": [],
+    "evidence": []
+  },
+  {
+    "id": "none-card-fee",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Phí trả chậm thẻ tín dụng của ngân hàng là bao nhiêu tiền?",
+    "expected_sources": [],
+    "evidence": []
+  },
+  {
+    "id": "none-savings-tax",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Tiền lãi gửi tiết kiệm có phải đóng thuế thu nhập cá nhân không?",
+    "expected_sources": [],
+    "evidence": []
+  },
+  {
+    "id": "none-deposit-insurance",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Ngân hàng phá sản thì tôi được bảo hiểm tiền gửi trả tối đa bao nhiêu triệu đồng?",
+    "expected_sources": [],
+    "evidence": []
+  },
+  {
+    "id": "none-cic-history",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Nợ xấu trên CIC bao nhiêu năm thì được xóa?",
+    "expected_sources": [],
+    "evidence": []
+  },
+  {
+    "id": "none-atm-fee",
+    "type": "unanswerable",
+    "origin": "synthetic",
+    "question": "Rút tiền ở ATM khác ngân hàng mất phí bao nhiêu?",
+    "expected_sources": [],
+    "evidence": []
   }
 ]

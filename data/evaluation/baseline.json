@@ -1,0 +1,653 @@
+{
+  "questions": 33,
+  "skipped_unanswerable": 6,
+  "top_k": 6,
+  "max_words": null,
+  "dataset_hash": "f570afd26217435c",
+  "hit_rate_at_6": 0.8787878787878788,
+  "mrr": 0.718181818181818,
+  "recall_at_6": 0.813953488372093,
+  "file_hit_rate_at_6": 1.0,
+  "mean_words": 850.939393939394,
+  "results": [
+    {
+      "id": "tt39-age",
+      "question": "Cá nhân bao nhiêu tuổi thì đủ điều kiện vay vốn tại tổ chức tín dụng?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 780,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p8",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p26",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p25",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p27",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12"
+      ]
+    },
+    {
+      "id": "tt39-gold",
+      "question": "Ngân hàng có được cho khách hàng vay tiền để mua vàng miếng không?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 872,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p9",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p9",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p82",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p8",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p10",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p83"
+      ]
+    },
+    {
+      "id": "tt39-restructure",
+      "question": "Khi khách hàng không trả được nợ đúng hạn, ngân hàng có thể điều chỉnh kỳ hạn trả nợ hoặc gia hạn nợ như thế nào?",
+      "type": "multi_part",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 822,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p6",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p21"
+      ]
+    },
+    {
+      "id": "tt39-ekyc",
+      "question": "Khi cho vay qua phương tiện điện tử, ngân hàng phải nhận biết và xác minh thông tin khách hàng ra sao?",
+      "type": "multi_part",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 945,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p28",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p28",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p28",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p30"
+      ]
+    },
+    {
+      "id": "law-disclosure",
+      "question": "Nhân viên ngân hàng có được tiết lộ hoặc cung cấp thông tin khách hàng cho người khác không?",
+      "type": "multi_part",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 813,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p105",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p28",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p35"
+      ]
+    },
+    {
+      "id": "law-real-capital",
+      "question": "Giá trị thực của vốn điều lệ được xác định như thế nào so với vốn pháp định?",
+      "type": "multi_part",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 861,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p16",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p9",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p119",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p49",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p9",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p123"
+      ]
+    },
+    {
+      "id": "law-limit-2026",
+      "question": "Dư nợ cấp tín dụng đối với một khách hàng được phép tối đa bao nhiêu phần trăm vốn tự có trong năm 2026?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 875,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p11",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p95"
+      ]
+    },
+    {
+      "id": "law-collateral-order",
+      "question": "Tiền thu được từ xử lý tài sản bảo đảm của khoản nợ xấu được ưu tiên thanh toán theo thứ tự nào?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 765,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p138",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p138",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p144",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p138",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p138",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p137"
+      ]
+    },
+    {
+      "id": "tt39-late-interest",
+      "question": "Nếu tôi đóng tiền lãi trễ hạn thì ngân hàng được tính lãi phạt trên số lãi đó cao nhất bao nhiêu một năm?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 1074,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p110",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p110"
+      ]
+    },
+    {
+      "id": "tt39-overdue-principal",
+      "question": "Khoản vay đã bị chuyển sang quá hạn thì lãi suất trên phần gốc tối đa gấp mấy lần lãi suất ban đầu?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 984,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25"
+      ]
+    },
+    {
+      "id": "tt39-medium-term",
+      "question": "Vay 3 năm thì được xếp vào loại vay ngắn hạn, trung hạn hay dài hạn?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 622,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p33",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25"
+      ]
+    },
+    {
+      "id": "tt39-restructure-deadline",
+      "question": "Việc cơ cấu lại nợ phải làm chậm nhất bao nhiêu ngày sau khi đến hạn trả?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 908,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p6",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p118",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p5"
+      ]
+    },
+    {
+      "id": "tt39-language",
+      "question": "Hợp đồng vay chỉ viết bằng tiếng Anh có được không?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 624,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p8",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p30",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p20",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p4",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p9"
+      ]
+    },
+    {
+      "id": "tt39-rollover",
+      "question": "Vay theo kiểu rollover thì tổng thời gian vay dài nhất là bao lâu?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 687,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p33",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16"
+      ]
+    },
+    {
+      "id": "tt39-refusal",
+      "question": "Bị ngân hàng từ chối hồ sơ vay, tôi có quyền hỏi vì sao không?",
+      "type": "single_fact",
+      "hit": false,
+      "first_relevant_rank": null,
+      "evidence_found": 0,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 744,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p7",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p10",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p17",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p19"
+      ]
+    },
+    {
+      "id": "tt39-repay-order",
+      "question": "Khi khách trả một phần khoản nợ đã quá hạn, tiền đó được trừ vào gốc hay lãi trước?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 901,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p15",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p6",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p21"
+      ]
+    },
+    {
+      "id": "law-shareholder-person",
+      "question": "Một người được nắm giữ nhiều nhất bao nhiêu phần trăm cổ phần của một ngân hàng?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 5,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 584,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p48",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p104",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p46",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p4",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p47",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p45"
+      ]
+    },
+    {
+      "id": "law-license-time",
+      "question": "Xin giấy phép mở ngân hàng thì phải chờ tối đa bao lâu để có kết quả?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 736,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p19",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p20",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p18",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p20",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p107",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p118"
+      ]
+    },
+    {
+      "id": "law-supervisory-board",
+      "question": "Ban kiểm soát của ngân hàng thương mại cần ít nhất mấy người?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 785,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p37",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p72",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p145",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p38",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p68",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p52"
+      ]
+    },
+    {
+      "id": "law-car",
+      "question": "Hệ số CAR của ngân hàng không được thấp hơn mức nào?",
+      "type": "single_fact",
+      "hit": false,
+      "first_relevant_rank": null,
+      "evidence_found": 0,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 965,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p49",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p6",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p97",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p67"
+      ]
+    },
+    {
+      "id": "law-real-estate",
+      "question": "Ngân hàng siết nợ được căn nhà thì được giữ lại bao nhiêu năm trước khi phải bán?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 798,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p99",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p16",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p36",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p144",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p146",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p104"
+      ]
+    },
+    {
+      "id": "law-publish-accounts",
+      "question": "Hết năm tài chính, ngân hàng có bao nhiêu ngày để công bố báo cáo tài chính?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 661,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p107",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p106",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p106",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p106",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p44",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p36"
+      ]
+    },
+    {
+      "id": "law-insurance-tie",
+      "question": "Ngân hàng ép mua bảo hiểm nhân thọ mới cho vay thì có vi phạm không?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 3,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 1041,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p23",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p10",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p13",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p31",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p131",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p21"
+      ]
+    },
+    {
+      "id": "law-zero-interest",
+      "question": "Ai có quyền duyệt khoản vay đặc biệt không tính lãi cho ngân hàng gặp khó khăn?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 3,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 952,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p126",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p118",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p136",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p121",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p143",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p136"
+      ]
+    },
+    {
+      "id": "law-nonbank-limit",
+      "question": "Công ty tài chính được cho một khách hàng vay tối đa bao nhiêu phần trăm vốn tự có?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 2,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 910,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p11",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p11",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p96"
+      ]
+    },
+    {
+      "id": "law-effective-date",
+      "question": "Luật Các tổ chức tín dụng mới bắt đầu áp dụng từ khi nào?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 2,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 887,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p1",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p142",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p105",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p2",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p143",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p30"
+      ]
+    },
+    {
+      "id": "law-sandbox",
+      "question": "Sandbox cho fintech ngân hàng nghĩa là gì?",
+      "type": "single_fact",
+      "hit": true,
+      "first_relevant_rank": 4,
+      "evidence_found": 1,
+      "evidence_total": 1,
+      "file_hit": true,
+      "words": 882,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p7",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p2",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p3",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p81",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p8",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p64"
+      ]
+    },
+    {
+      "id": "tt39-overdraft-revolving",
+      "question": "Vay thấu chi và vay quay vòng được kéo dài tối đa bao lâu?",
+      "type": "multi_part",
+      "hit": true,
+      "first_relevant_rank": 3,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 729,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p12",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p33",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p26",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25"
+      ]
+    },
+    {
+      "id": "law-shareholder-org",
+      "question": "Một công ty, và công ty đó cùng những người liên quan, được sở hữu tối đa bao nhiêu cổ phần ngân hàng?",
+      "type": "multi_part",
+      "hit": false,
+      "first_relevant_rank": null,
+      "evidence_found": 0,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 861,
+      "retrieved": [
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p45",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p4",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p61",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p146",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p3",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p97"
+      ]
+    },
+    {
+      "id": "both-early-recall",
+      "question": "Khách khai gian thông tin khi vay thì ngân hàng có được đòi lại tiền trước hạn không, theo cả Luật và Thông tư 39?",
+      "type": "cross_doc",
+      "hit": true,
+      "first_relevant_rank": 4,
+      "evidence_found": 2,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 1049,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p15",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p22",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p24",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p17",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p5",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p80"
+      ]
+    },
+    {
+      "id": "both-related-person",
+      "question": "Người có liên quan của khách hàng vay được hiểu là ai theo Thông tư 39 và Luật Các tổ chức tín dụng?",
+      "type": "cross_doc",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 1003,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p6",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p4",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p11",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p7",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p3",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p2"
+      ]
+    },
+    {
+      "id": "both-collateral",
+      "question": "Vay tiền có bắt buộc phải thế chấp tài sản không, theo Luật và Thông tư 39?",
+      "type": "cross_doc",
+      "hit": false,
+      "first_relevant_rank": null,
+      "evidence_found": 0,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 1046,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p19",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p23",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p25",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p131",
+        "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf#p131"
+      ]
+    },
+    {
+      "id": "both-separation",
+      "question": "Người thẩm định hồ sơ có được đồng thời là người quyết định cho vay không, theo Luật và Thông tư 39?",
+      "type": "cross_doc",
+      "hit": true,
+      "first_relevant_rank": 1,
+      "evidence_found": 1,
+      "evidence_total": 2,
+      "file_hit": true,
+      "words": 915,
+      "retrieved": [
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p15",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p30",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p29",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p18",
+        "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf#p3"
+      ]
+    }
+  ],
+  "settings": {
+    "embedding_model": "BAAI/bge-m3",
+    "reranker_model": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+    "chunk_by": "article",
+    "chunk_words": 180,
+    "chunk_overlap_words": 35,
+    "dense_top_k": 20,
+    "bm25_top_k": 20,
+    "rerank_candidates": 30,
+    "final_top_k": 6
+  },
+  "index_version": "a11fa49ce44d4788"
+}
