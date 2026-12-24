@@ -36,6 +36,25 @@ Case and accents are kept. Changing these rules changes the chunk IDs, so the ne
 
 Chunking (`CHUNK_BY`) splits a law by article (**Điều**), across page breaks. An article over `CHUNK_WORDS` is split between clauses (**khoản**), and every chunk starts with its article's name. Files without articles are split by `CHUNK_WORDS`, and by Markdown heading. `CHUNK_BY=words` uses that for every file. A chunk's page is the page it starts on.
 
+Each chunk's ID is a hash (`_stable_id` in `ingestion/chunking.py`): SHA-256 of `source|page|chunk_index|text`, cut to 24 characters. The same input always gives the same ID. Before embedding a file, ingest compares its new IDs with the ones in ChromaDB:
+
+```mermaid
+flowchart TD
+    A["Load, normalize, chunk the file"] --> B["Hash each chunk into an ID"]
+    B --> C{"Same set of IDs<br/>as in ChromaDB?"}
+    C -->|yes| D["Skip the file<br/>counted as unchanged"]
+    C -->|no| E["Embed, upsert the chunks,<br/>delete the file's old ones"]
+```
+
+| Change | Result on the next ingest |
+|---|---|
+| Nothing | The file is skipped |
+| Text edited | The file is indexed again. Chunks whose text did not change can reuse their vector from the [embedding cache](#caching) |
+| File renamed | Every ID changes, because the file name is in the hash. The old name's chunks are removed when its folder is ingested |
+| `CHUNK_WORDS`, `CHUNK_OVERLAP_WORDS` or `CHUNK_BY` changed | Files that now split differently are indexed again |
+
+There is no hash of the whole file. So an unchanged file is still read and chunked on every ingest (only embedding is skipped), and the same file saved under two names is indexed twice.
+
 **2. Answer a question**
 
 ```mermaid
