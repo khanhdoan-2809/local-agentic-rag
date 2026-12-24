@@ -15,6 +15,8 @@ INGEST_WORKERS = ("thread", "external")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
+CHUNK_BY_VALUES = ("words", "article")
+
 def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
@@ -96,6 +98,17 @@ def _ingest_worker_from_env(default: str = "thread") -> str:
     return value
 
 
+def _chunk_by_from_env(default: str = "article") -> str:
+    value = os.getenv("CHUNK_BY", default).strip().lower()
+
+    if value not in CHUNK_BY_VALUES:
+        raise ValueError(
+            f"CHUNK_BY must be one of {', '.join(CHUNK_BY_VALUES)}; received {value!r}"
+        )
+
+    return value
+
+
 def _log_level_from_env(default: str = "INFO") -> str:
     value = os.getenv("LOG_LEVEL", default).strip().upper()
 
@@ -130,6 +143,10 @@ class Settings:
     max_agent_tool_calls: int
     max_history_messages: int
     llm_timeout_seconds: int
+
+    # words: fixed-size chunks, page by page.
+    # article: laws are split by article (Điều); other files still by words.
+    chunk_by: str = "article"
 
     # Torch CPU threads for the embedding model. 0 = every logical core.
     # Keep uvicorn workers x threads <= cores, or threads fight each other.
@@ -223,6 +240,7 @@ class Settings:
             documents_path=_path_from_env("DOCUMENTS_PATH", "data/documents"),
             chunk_words=chunk_words,
             chunk_overlap_words=chunk_overlap_words,
+            chunk_by=_chunk_by_from_env(),
             dense_top_k=_int_from_env("DENSE_TOP_K", 20),
             bm25_top_k=_int_from_env("BM25_TOP_K", 20),
             rerank_candidates=_int_from_env("RERANK_CANDIDATES", 30),

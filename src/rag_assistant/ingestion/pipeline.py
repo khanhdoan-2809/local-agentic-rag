@@ -6,11 +6,18 @@ from pathlib import Path
 from ..config import Settings
 from ..interfaces import Embedder
 from ..retrieval import ChromaStore, HybridRetriever, IndexVersionSync
+from .articles import chunk_by_article
 from .chunking import chunk_documents
 from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
 from .normalize import normalize_documents
 
 logger = logging.getLogger(__name__)
+
+# CHUNK_BY -> how to split a file.
+CHUNKERS = {
+    "words": chunk_documents,
+    "article": chunk_by_article,
+}
 
 
 def _in_scope(source: str, scope: str | None) -> bool:
@@ -128,7 +135,7 @@ class IngestionPipeline:
                 )
             )
 
-            chunks = chunk_documents(
+            chunks = CHUNKERS[self.settings.chunk_by](
                 documents,
                 chunk_words=self.settings.chunk_words,
                 overlap_words=self.settings.chunk_overlap_words,
