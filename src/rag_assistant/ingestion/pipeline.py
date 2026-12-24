@@ -8,6 +8,7 @@ from ..interfaces import Embedder
 from ..retrieval import ChromaStore, HybridRetriever, IndexVersionSync
 from .chunking import chunk_documents
 from .loaders import SUPPORTED_EXTENSIONS, DocumentLoader
+from .normalize import normalize_documents
 
 logger = logging.getLogger(__name__)
 
@@ -120,9 +121,11 @@ class IngestionPipeline:
                 .as_posix()
             )
 
-            documents = self.loader.load(
-                path,
-                root
+            documents = normalize_documents(
+                self.loader.load(
+                    path,
+                    root
+                )
             )
 
             chunks = chunk_documents(

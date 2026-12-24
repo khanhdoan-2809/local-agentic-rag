@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -196,7 +197,8 @@ class HybridRetriever:
         query: str
     ) -> list[RetrievedChunk]:
 
-        query = query.strip()
+        # Documents are stored as NFC, so the question must be NFC too.
+        query = unicodedata.normalize("NFC", query).strip()
 
         if not query:
 

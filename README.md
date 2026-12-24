@@ -20,11 +20,19 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 
 ```mermaid
 flowchart TD
-    A["Documents<br/>PDF / DOCX / TXT / MD"] --> B["Load + Chunk"]
+    A["Documents<br/>PDF / DOCX / TXT / MD"] --> B["Load + Normalize + Chunk"]
     B --> C["Embed<br/>BAAI/bge-m3 (multilingual)"]
     C --> D[("ChromaDB")]
     D --> E["BM25 keyword index"]
 ```
+
+Normalizing (`ingestion/normalize.py`) cleans the text before it is chunked:
+
+- Unicode NFC, and no invisible characters (byte order mark, zero-width space, soft hyphen). Questions become NFC too.
+- PDF headers in the first two lines of most pages, and page numbers, are removed.
+- A document number split across two lines is joined: `TT-` + `NHNN` → `TT-NHNN`.
+
+Case and accents are kept. Changing these rules changes the chunk IDs, so the next ingest embeds the affected files again. Not handled: footers other than page numbers, and footnotes mixed into the text.
 
 **2. Answer a question**
 
