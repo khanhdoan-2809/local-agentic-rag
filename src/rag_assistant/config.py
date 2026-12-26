@@ -168,7 +168,7 @@ class Settings:
     embedding_cache_size: int = 2048
     embedding_cache_ttl_seconds: int = 7 * 24 * 3600
     answer_cache_size: int = 256
-    # Safe to keep long: the key changes when the documents, model or prompt change.
+    # Safe to keep long: the key changes when the documents, models, prompt or search settings change.
     answer_cache_ttl_seconds: int = 7 * 24 * 3600
     # Chat history lives in Redis when redis_url is set. A session nobody used
     # for this long is deleted.

@@ -3,6 +3,7 @@
 backends.py    - TTLCache (memory), RedisCache, and the factory that picks one
 serializers.py - bytes <-> Python values for Redis
 embedder.py    - CachedEmbedder, wraps the embedding model
+versions.py    - version numbers in the Redis keys, and when to raise them
 """
 
 from .backends import (
@@ -15,8 +16,11 @@ from .backends import (
 )
 from .embedder import CachedEmbedder
 from .serializers import dump_answer, dump_vector, load_answer, load_vector
+from .versions import ANSWER_NAMESPACE, EMBEDDING_NAMESPACE
 
 __all__ = [
+    "ANSWER_NAMESPACE",
+    "EMBEDDING_NAMESPACE",
     "Cache",
     "CachedEmbedder",
     "RedisCache",

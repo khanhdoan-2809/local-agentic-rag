@@ -116,7 +116,7 @@ class RedisCache:
     """
     Redis-backed cache shared by every API worker and kept across restarts.
 
-    - namespace: key prefix, e.g. "rag:answer" -> "rag:answer:<sha256>".
+    - namespace: key prefix, e.g. "rag:answer:v1" -> "rag:answer:v1:<key>" (see versions.py).
     - Size is limited by Redis itself (maxmemory + allkeys-lru in docker-compose).
     - dumps/loads turn Python values into bytes and back. We use JSON and raw
       float32 bytes, never pickle: unpickling data from a shared store can run code.
