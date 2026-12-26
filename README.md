@@ -300,14 +300,25 @@ Never cached: "Không tìm thấy thông tin này trong tài liệu." and the ot
 
 ### When saved answers stop being used
 
-Everything that can change an answer is part of the cache key, so the cache never returns an out-of-date answer:
+The keys are versioned: what can change an answer is part of its key. A change makes a new key, so the old answer is never read again. Nothing has to be deleted; old entries expire by themselves.
+
+```text
+rag:answer:v1:<index version>:<hash of question, prompt, models, settings>
+rag:embedding:v1:<hash of embedding model, text>
+```
 
 | What happens | Result |
 |---|---|
-| Ingest adds, edits or removes a document | Every saved answer misses: the key includes a fingerprint of the indexed chunks |
-| `OLLAMA_MODEL` or the system prompt changes | Every saved answer misses |
+| Ingest adds, edits or removes a document | Every saved answer misses: the index version is a fingerprint of the indexed chunks |
+| An ingest finishes while a question is being answered | The user gets the answer, but it is not saved: it may mix old and new documents |
+| A chat, embedding or reranker model, a `*_TOP_K`, `RERANK_CANDIDATES`, `MAX_AGENT_TOOL_CALLS`, `MAX_HISTORY_MESSAGES`, the system prompt or the search tool changes | Every saved answer misses |
+| The stored format, or code that shapes answers or vectors, changes | **You raise a version by hand** in [versions.py](src/rag_assistant/cache/versions.py) (`v1` → `v2`). A test fails if the stored format changes without it; other code changes are yours to remember |
 | 7 days pass | The answer expires (`ANSWER_CACHE_TTL_SECONDS`) |
 | Redis reaches 256 MB (in Docker) | Redis removes the least recently used entries |
+
+A new setting that can change answers must be added to `ANSWER_SETTINGS` in [rag_agent.py](src/rag_assistant/agent/rag_agent.py).
+
+To see the keys: `docker compose exec redis redis-cli --scan --pattern "rag:answer:*"`
 
 ### Where the caches live
 

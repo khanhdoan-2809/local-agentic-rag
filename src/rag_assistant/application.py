@@ -6,6 +6,8 @@ import time
 from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory, SessionMemory
 from .agent.bedrock_llm import BedrockChatClient
 from .cache import (
+    ANSWER_NAMESPACE,
+    EMBEDDING_NAMESPACE,
     CachedEmbedder,
     create_cache,
     create_redis_client,
@@ -65,7 +67,7 @@ class Application:
             ),
             cache=create_cache(
                 self.redis,
-                namespace="rag:embedding",
+                namespace=EMBEDDING_NAMESPACE,
                 max_size=self.settings.embedding_cache_size,
                 ttl_seconds=self.settings.embedding_cache_ttl_seconds,
                 dumps=dump_vector,
@@ -76,7 +78,7 @@ class Application:
         self.answer_cache = (
             create_cache(
                 self.redis,
-                namespace="rag:answer",
+                namespace=ANSWER_NAMESPACE,
                 max_size=self.settings.answer_cache_size,
                 ttl_seconds=self.settings.answer_cache_ttl_seconds,
                 dumps=dump_answer,

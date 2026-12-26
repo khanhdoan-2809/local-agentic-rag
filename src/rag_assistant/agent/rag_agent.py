@@ -136,6 +136,21 @@ FALLBACK_MESSAGES = (
 )
 
 
+# Settings that can change an answer, so they are part of the answer-cache key.
+# Add a new one here too, or old answers stay in use after it changes.
+ANSWER_SETTINGS = (
+    "chat_model",
+    "embedding_model",
+    "reranker_model",
+    "dense_top_k",
+    "bm25_top_k",
+    "rerank_candidates",
+    "final_top_k",
+    "max_agent_tool_calls",
+    "max_history_messages",
+)
+
+
 def _normalize_question(question: str) -> str:
 
     return " ".join(
@@ -454,7 +469,8 @@ class AgenticRAG:
 
         # 2. An answer already in the cache.
         history = self.memory.get(session_id)
-        cache_keys = self._cache_keys(question, session_id, history)
+        index_version = self.retriever.index_version
+        cache_keys = self._cache_keys(question, session_id, history, index_version)
 
         cached = self._cached_answer(question, session_id, cache_keys)
         if cached is not None:
@@ -497,6 +513,11 @@ class AgenticRAG:
         # 6. Fallback replies are neither cached (the next try may work)
         # nor remembered (see FALLBACK_MESSAGES).
         if answer not in FALLBACK_MESSAGES:
+            if self.retriever.index_version != index_version:
+                # An ingest finished while the LLM was working. The answer may
+                # use the new documents, but its keys say the old index.
+                cache_keys = []
+
             self._remember(question, session_id, answer, cited_sources, cache_keys)
 
         return AgentResult(
@@ -553,26 +574,33 @@ class AgenticRAG:
     def _answer_cache_key(
         self,
         question: str,
+        index_version: str,
         session_id: str = ""
     ) -> str:
+        """Everything that can change the answer is in the key, so a change
+        makes a new key and the old answer is never read again.
+
+        The index version stays readable, to find one index's entries in Redis.
+        """
 
         parts = [
             _normalize_question(question),
-            self.retriever.index_version,
-            self.settings.chat_model,
             SYSTEM_PROMPT,
+            json.dumps(SEARCH_TOOL, sort_keys=True),
+            *(f"{name}={getattr(self.settings, name)}" for name in ANSWER_SETTINGS),
         ]
 
         if session_id:
             parts.insert(0, f"chat:{session_id}")
 
-        return make_key(*parts)
+        return f"{index_version}:{make_key(*parts)}"
 
     def _cache_keys(
         self,
         question: str,
         session_id: str,
         history: list[dict],
+        index_version: str,
     ) -> list[tuple[str, str]]:
         """(cache status on a hit, key) for each answer cache to check.
 
@@ -588,9 +616,9 @@ class AgenticRAG:
         keys: list[tuple[str, str]] = []
 
         if not _has_document_turns(history):
-            keys.append(("hit", self._answer_cache_key(question)))
+            keys.append(("hit", self._answer_cache_key(question, index_version)))
 
-        keys.append(("chat_hit", self._answer_cache_key(question, session_id)))
+        keys.append(("chat_hit", self._answer_cache_key(question, index_version, session_id)))
 
         return keys
 

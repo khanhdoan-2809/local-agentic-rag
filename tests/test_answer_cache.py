@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 from fakes import FakeRetriever, ScriptedLLM, answer, cite_first_evidence, make_settings
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
-from rag_assistant.agent import AgenticRAG
+from rag_assistant.agent import AgenticRAG, rag_agent
 from rag_assistant.agent.rag_agent import NOT_FOUND_MESSAGE
 from rag_assistant.cache import TTLCache
 from rag_assistant.models import RetrievedChunk
@@ -131,6 +132,90 @@ def test_reingesting_documents_misses_the_old_answer(tmp_path):
 
     assert after.cache_status == "miss"
     assert len(llm.calls) == 2
+
+
+def ask_before_and_after(tmp_path, **changed_settings):
+    """Ask LTV, "restart" the app with changed settings, ask again (same cache)."""
+    cache = TTLCache(max_size=100)
+
+    def app_with(**overrides) -> AgenticRAG:
+        return AgenticRAG(
+            settings=make_settings(tmp_path, **overrides),
+            retriever=FakeRetriever([CHUNK]),
+            llm=ScriptedLLM([cited()]),
+            answer_cache=cache,
+        )
+
+    app_with().run(LTV)
+    return app_with(**changed_settings).run(LTV)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"ollama_model": "another-llm"},
+        {"embedding_model": "another-embedder"},
+        {"reranker_model": "another-reranker"},
+        {"dense_top_k": 99},
+        {"bm25_top_k": 99},
+        {"rerank_candidates": 99},
+        {"final_top_k": 99},
+        {"max_agent_tool_calls": 99},
+        {"max_history_messages": 99},
+    ],
+    ids=lambda changed: next(iter(changed)),
+)
+def test_changing_a_setting_that_shapes_answers_misses_the_old_answer(tmp_path, changed):
+    assert ask_before_and_after(tmp_path, **changed).cache_status == "miss"
+
+
+def test_changing_an_unrelated_setting_keeps_the_old_answer(tmp_path):
+    after = ask_before_and_after(tmp_path, log_level="DEBUG", rate_limit_per_minute=5)
+
+    assert after.cache_status == "hit"
+
+
+@pytest.mark.parametrize("name", ["SYSTEM_PROMPT", "SEARCH_TOOL"])
+def test_changing_what_the_llm_is_told_misses_the_old_answer(tmp_path, monkeypatch, name):
+    agent, llm, _ = make_agent(tmp_path, [cited(), cited()])
+    agent.run(LTV)
+
+    changed = "New rules" if name == "SYSTEM_PROMPT" else {"type": "function", "function": {}}
+    monkeypatch.setattr(rag_agent, name, changed)
+
+    assert agent.run(LTV).cache_status == "miss"
+    assert len(llm.calls) == 2
+
+
+def test_an_answer_is_not_cached_when_an_ingest_finished_meanwhile(tmp_path):
+    # The LLM takes a minute. An ingest finishing in that minute means the
+    # answer may use the new documents, but its key says the old index. The
+    # version is a content hash, so undoing the ingest brings the old key back.
+    def ingest_finishes_then_answer(messages):
+        retriever.index_version = "v2"
+        return cited()(messages)
+
+    agent, llm, retriever = make_agent(tmp_path, [ingest_finishes_then_answer, cited()])
+    retriever.index_version = "v1"
+
+    first = agent.run(LTV)
+    retriever.index_version = "v1"  # the ingest was undone: same content, same version
+    again = agent.run(LTV)
+
+    assert first.answer.startswith("80%")  # the user still gets the answer
+    assert again.cache_status == "miss"
+    assert len(llm.calls) == 2
+
+
+def test_the_index_version_is_readable_in_the_key(tmp_path):
+    # So old entries can be found: redis-cli --scan --pattern "rag:answer:v1:<version>:*"
+    agent, _, retriever = make_agent(tmp_path, [cited()])
+    retriever.index_version = "0123abcd"
+
+    agent.run(LTV)
+
+    assert isinstance(agent.answer_cache, TTLCache)
+    assert {key.split(":")[0] for key in agent.answer_cache._data} == {"0123abcd"}
 
 
 def test_cache_status_is_off_without_a_cache(tmp_path):
