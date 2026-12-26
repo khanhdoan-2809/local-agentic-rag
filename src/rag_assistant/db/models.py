@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import CheckConstraint, DateTime, MetaData, Text, func, true
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(
+        naming_convention={
+            "pk": "pk_%(table_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_name)s",
+            "ck": "ck_%(table_name)s_%(constraint_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s",
+            "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+        }
+    )
+    type_annotation_map = {str: Text, datetime: DateTime(timezone=True)}
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint("role IN ('user', 'admin')", name="role"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(unique=True)  # always lower case
+    full_name: Mapped[str | None]
+    password_hash: Mapped[str]
+    role: Mapped[str] = mapped_column(server_default="user")
+    is_active: Mapped[bool] = mapped_column(server_default=true())
+
+    # Failed logins, counted separately for chat and for the admin portal.
+    failed_login_count: Mapped[int] = mapped_column(server_default="0")
+    locked_until: Mapped[datetime | None]
+    admin_failed_login_count: Mapped[int] = mapped_column(server_default="0")
+    admin_locked_until: Mapped[datetime | None]
+
+    # NULL until the user has chosen a password.
+    password_changed_at: Mapped[datetime | None]
+    last_login_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

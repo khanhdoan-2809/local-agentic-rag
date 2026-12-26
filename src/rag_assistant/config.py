@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -177,6 +177,8 @@ class Settings:
     # Security. Empty api_keys = authentication OFF (local development only).
     api_keys: str = ""
 
+    database_url: str = field(default="", repr=False)
+
     rate_limit_per_minute: int = 0
 
     # Capacity. Chats running at once in THIS process; one more gets a fast
@@ -263,6 +265,7 @@ class Settings:
             ),
             session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
             api_keys=os.getenv("API_KEYS", ""),
+            database_url=os.getenv("DATABASE_URL", "").strip(),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),

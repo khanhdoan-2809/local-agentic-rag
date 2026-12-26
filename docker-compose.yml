@@ -11,6 +11,7 @@ services:
       HF_HOME: /models/hf
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
       REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://rag_chat:dev-chat@postgres:5432/rag
       # Ingest jobs run in the `worker` service, not in the API.
       INGEST_WORKER: external
     volumes:

@@ -15,7 +15,7 @@ The API is protected by static API keys from `.env` (`API_KEYS=name:key,...`). T
 | Question | Answer |
 |---|---|
 | Document model | **Shared + private.** The shared corpus is managed by admins and everyone can search it. Users can also upload private documents that only they can search, change or delete. |
-| Account creation | **Admins create users.** No public signup. The first admin comes from a CLI command. |
+| Account creation | **Admins create users.** No public signup. The first admin is added by hand in the database. |
 | Password reset | **Admin-issued reset token.** It is single-use, lasts 30 minutes and is handed over out of band. No email infrastructure. |
 | Admin reach | **No content access.** Admins manage accounts, roles, the shared corpus and jobs. They cannot read or search anyone's private documents or chats. |
 
@@ -90,7 +90,7 @@ The API is protected by static API keys from `.env` (`API_KEYS=name:key,...`). T
 | Load **user + session from the DB on every request** (one indexed join) | Disable, logout, role change and password change take effect **immediately**. No Redis denylist. Roles are never trusted from the token | Fully stateless JWTs can't be revoked before they expire. Pure opaque session tokens would also work, since we hit the DB anyway, but JWT keeps the dependency shape when an IdP arrives and rejects junk tokens without touching the DB |
 | Opaque refresh token: `secrets.token_urlsafe(32)`, stored as **SHA-256** | 256-bit random value, so a fast hash is safe and allows an indexed lookup. A DB leak doesn't expose usable tokens | A JWT refresh token can't be revoked or rotated without server state anyway |
 | Rotation plus reuse detection (RFC 9700 §4.14) | A stolen-and-replayed refresh token kills the whole session family | Sender-constrained tokens (DPoP/mTLS) are heavy for first-party clients |
-| SQLite through **SQLAlchemy 2.0 (sync)** plus **Alembic** | No new server. Sync matches the existing `def` endpoints. Migrations are versioned. WAL mode handles API + worker on one host | Postgres is a new container, better for several hosts, and only a URL change away. Raw `sqlite3` means hand-rolled migrations |
+| SQLite through **SQLAlchemy 2.0 (sync)** | No new server. Sync matches the existing `def` endpoints. `local-rag init-db` creates the tables. WAL mode handles API + worker on one host | Postgres is a new container, better for several hosts, and only a URL change away. |
 | Redis only for rate limits that already exist | Reuses `RateLimiter` for per-IP login limits. Auth works **without** Redis | A Redis token denylist isn't needed because the DB is checked per request |
 
 **Token contents.** The access JWT has `iss`, `aud`, `sub` (user UUID), `sid` (auth session UUID), `iat`, `exp` and `jti`. It has no role and no email (no PII). Validation:
@@ -304,7 +304,6 @@ src/rag_assistant/
 │   └── documents.py       # owner-scoped document repository
 ├── retrieval/scope.py     # NEW: SearchScope, SHARED_OWNER = "shared"
 ├── security/              # keep rate_limit.py (+key_prefix param), concurrency.py; DELETE api_keys.py
-migrations/                # NEW: alembic env.py + versions/
 ```
 
 **Existing code to reuse:**
@@ -316,7 +315,6 @@ migrations/                # NEW: alembic env.py + versions/
 
 **New dependencies:**
 - `sqlalchemy>=2.0,<3`
-- `alembic>=1.13,<2`
 - `pyjwt>=2.10,<3`
 - `pwdlib[argon2]` (pinned in `uv.lock`)
 - `python-multipart`, already in the lock as a transitive dependency. Declare it directly.
@@ -339,7 +337,7 @@ Each phase is one PR-sized step. Write the failing test first. Run `ruff check .
 
 | # | Phase | What and why | Main files | Depends on | Key tests |
 |---|---|---|---|---|---|
-| 1 | **DB foundation** | Engine (WAL, FKs), `User` model, Alembic init and first migration, `local-rag create-admin` (asks for the password, never as an argument). Needed for any identity | `db/*`, `migrations/`, `cli.py`, `config.py`, `pyproject.toml` | — | Migration upgrade on an empty DB; email uniqueness ignores case; FKs are enforced |
+| 1 | **DB foundation** | Engine (WAL, FKs), `User` model, `local-rag init-db` (creates the tables). Needed for any identity | `db/*`, `cli.py`, `config.py`, `pyproject.toml` | — | `init-db` on an empty DB; email uniqueness ignores case; FKs are enforced |
 | 2 | **Login + access token + principal** | `passwords.py`, `tokens.py`, `auth_sessions` table, login and logout, `current_principal`, `permissions.py`. **Swap API keys for bearer tokens** on chat, jobs and ingest. Ingest becomes `corpus:manage`. Sessions, jobs and rate limits are keyed by `user_id`. Remove the auth-off switch | `auth/*`, `api/routes/auth.py`, `api/dependencies.py`, `api/main.py`, `security/api_keys.py` (delete), `application.py`, `tests/fakes.py` | 1 | JWT `alg:none`, wrong alg, tampered, expired, wrong iss/aud, missing `sid` → 401; logout makes the old token 401 at once; disabled user → 401; **route walker** (every non-public route is 401 without a token); user → ingest 403 |
 | 3 | **Refresh rotation + reuse detection** | `refresh_tokens`, `/auth/refresh`, `logout-all`, absolute session expiry, conditional `UPDATE` for races, cleanup command | `auth/service.py`, `db/models.py`, `cli.py` | 2 | Rotation gives a new pair; old token replayed → 401 **and** session revoked; concurrent double-use → one wins; expired session → 401 |
 | 4 | **User management + account status** | Admin create, list, get, patch (role, active). Revoke sessions on disable or role change. Last-admin guard. `/users/me` | `api/routes/admin.py`, `api/routes/users.py` | 2 | User → admin routes 403; role change takes effect on the next request; can't remove the last admin (409); response never contains `password_hash`; `extra="forbid"` blocks `role` on `/users/me` |
@@ -384,7 +382,7 @@ Each phase is one PR-sized step. Write the failing test first. Run `ruff check .
 - **Unit:** password policy and normalization; hash and verify, including `verify_and_update`; JWT encode and decode across every invalid case; refresh rotation state machine; lockout counter; `ROLE_PERMISSIONS`; `SearchScope` fingerprint; BM25 partitions; Chroma `where` with `n_results` larger than the filtered set.
 - **Integration (TestClient + temp SQLite + `build_app` fakes):** full flows such as login → chat → refresh → reuse → logout; admin flows; uploads through `MemoryJobQueue` and `IngestWorker.run_once()`.
 - **Isolation matrix (parametrized):** users A and B. For every owner-scoped route, call it with B's token on A's resource and expect **404**. Retrieval leak tests run separately for dense, BM25 and the answer cache.
-- **Guards:** the route walker (deny by default); a migration test (`alembic upgrade head` on an empty DB); a "no secrets in logs" test using `caplog`.
+- **Guards:** the route walker (deny by default); an `init-db` test on an empty DB; a "no secrets in logs" test using `caplog`.
 - **Redis integration** (the existing `integration` marker): per-IP login limiter, conversation ZSET, job owner fields round-trip.
 - **Worker context:** the job's `owner_id` ends up in every chunk's metadata, and a forged `relative_path` on a private job is ignored.
 
@@ -437,7 +435,7 @@ Each phase is one PR-sized step. Write the failing test first. Run `ruff check .
 
 1. Run `uv run ruff check .`, `uv run pyright` and `uv run pytest`. All must pass, including the `integration` tests with Redis, and coverage must stay at least 85%.
 2. Manual flow on the local Docker stack:
-   - Run `docker compose exec api python -m rag_assistant.cli create-admin`.
+   - Add the first admin by hand in the database.
    - Log in as the admin and create users A and B.
    - Re-ingest the shared corpus.
    - A uploads a PDF that contains a unique term.

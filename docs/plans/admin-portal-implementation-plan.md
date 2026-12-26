@@ -1,6 +1,6 @@
 # Admin Portal: implementation plan
 
-Status: 2026-12-26. M0 is written, and nothing is applied to AWS. The rest is not built.
+Status: 2026-12-26. M0 and M1 are written, and nothing is applied to AWS. The rest is not built.
 
 This plan builds on [auth.md](auth.md). auth.md stays the design for identity: users, passwords, tokens, permissions and data isolation. This file covers what the portal adds, and the order to build both. **Where the two disagree, [section 3](#3-changes-to-authmd) wins.**
 
@@ -33,7 +33,7 @@ A separate web app where an admin can:
 | Needed for a portal | Today |
 |---|---|
 | User accounts, login | None. Static keys in `API_KEYS`; every key can do everything |
-| SQL database, ORM, migrations | None |
+| SQL database, ORM | None |
 | Browser frontend | None. The Streamlit UI shares one API key for all its users |
 | API conventions | **Done**: `/api/v1`, RFC 9457 errors with a stable `code`, a tested `docs/openapi.json` ([ADR 0001](../adr/0001-api-contract.md)) |
 | Request IDs, JSON logs, metrics | **Done** |
@@ -95,7 +95,7 @@ flowchart TD
 
 | | Chat server | Admin server |
 |---|---|---|
-| Containers | `proxy`, `ui`, `api`, `redis` | `admin-ui`, `admin-api`, and `migrate`, which runs only when needed |
+| Containers | `proxy`, `ui`, `api`, `redis` | `admin-ui`, `admin-api`, and `db-setup`, which runs only when needed |
 | Who can reach it | Users | Allowed IP addresses only (security group) |
 | Memory | About 3 GB for the models | Small: loads no models |
 | Compose file | `deploy/compose.prod.yml` | `deploy/compose.admin.yml` |
@@ -128,12 +128,14 @@ flowchart TD
 
   | User | Used by | Can do |
   |---|---|---|
-  | `rag_owner` | `migrate` on the admin server, for migrations and `create-admin` | Owns the tables |
+  | `rag_owner` | `db-setup` on the admin server, for `init-db`; you, to add the first admin | Owns the tables |
   | `rag_admin` | `admin-api` | Read and write rows; only insert and read in `audit_logs` |
   | `rag_chat` | `api` | What login, sessions and usage need; only insert in `audit_logs`. **Cannot create users or change `role`, `is_active` or the portal's login lock** |
 
 - **Secrets:** each server's `DATABASE_URL` goes in its own `/opt/rag/.env`, like the other secrets, never in git. RDS creates and stores the master password in AWS Secrets Manager, so it is not in the Terraform state.
-- **The owner login never reaches an API.** On the admin server, `/opt/rag/.env.migrate` (readable by root only) holds a `DATABASE_URL` for `rag_owner`. Only `migrate` reads it: a one-off container that runs one command and exits. Don't put it in `.env`: Compose passes that whole file to `admin-api`, and a hacked admin API could then rewrite the audit log. `migrate` has no `JWT_SECRET`, so check that secret when an API starts, not when settings are read.
+- **The owner login never reaches an API.** On the admin server, `/opt/rag/.env.db-setup` (readable by root only) holds a `DATABASE_URL` for `rag_owner`. Only `db-setup` reads it: a one-off container that runs one command and exits. Don't put it in `.env`: Compose passes that whole file to `admin-api`, and a hacked admin API could then rewrite the audit log. `db-setup` has no `JWT_SECRET`, so check that secret when an API starts, not when settings are read.
+- **No migration tool.** The database starts empty, so `local-rag init-db` creates the tables from `db/models.py` and sets each user's rights. It is safe to run again: it adds missing tables, but never changes an existing one. Until M7, delete the development volume when a table changes. After M7, a changed table needs an `ALTER TABLE` by hand.
+- **The first admin is added by hand,** with SQL as `rag_owner`. No code creates an admin outside the admin API.
 - **Few, short connections:** a small pool with `pool_pre_ping` and a connect timeout. Give the connection back **before** the LLM call. A chat can take minutes, and a few chats holding connections would block every login.
 - **Database down means no access:** every request checks the user and session, so chat stops too (503, `database_unavailable`). `/ready` checks the database; `/health` does not, so Docker doesn't restart a healthy API.
 - **Deletion protection** on, with a final snapshot. `prevent_destroy` in `infra/rds.tf` also makes Terraform refuse while planning, before it deletes anything.
@@ -178,7 +180,7 @@ password_reset_tokens      + purpose TEXT NOT NULL CHECK(purpose IN ('setup','re
 
 audit_logs                 -- only ever inserted
   id UUID PK | created_at, INDEX
-  actor_id FK users ON DELETE RESTRICT NULL, INDEX    -- NULL = the CLI
+  actor_id FK users ON DELETE RESTRICT NULL, INDEX    -- NULL = not a user
   action TEXT NOT NULL
   target_type TEXT NOT NULL | target_id TEXT NULL | INDEX(target_type, target_id)
   changes JSON NOT NULL                                -- {"role": ["user", "admin"]}
@@ -270,9 +272,9 @@ src/rag_assistant/
 ├── auth/                      # auth.md §7; framework-free
 ├── db/
 │   ├── models.py              # + AuditLog, UsageEvent
+│   ├── setup.py               # init_db: tables and each user's rights
 │   ├── users.py               # list, search, update, last-admin check
 │   └── audit.py               # record(session, ...), list
-migrations/
 admin-ui/
 ├── src/{api,components,pages}/
 ├── Caddyfile
@@ -303,7 +305,7 @@ flowchart TD
     M2 --> I["Retrieval isolation, then private documents<br/>auth.md phases 6 and 7"]
 ```
 
-> **Do not push a release tag once M1 is on `master`, until M7.** A tag deploys to AWS automatically. From M1 the app expects a database that production doesn't have yet, and from M2 passwords would travel over plain HTTP. If production needs releases in that time, collect M1 to M6 on one branch and merge it in M7.
+> **Do not push a release tag once M2 is on `master`, until M7.** A tag deploys to AWS automatically. From M2 the app needs a database that production doesn't have yet, and passwords would travel over plain HTTP. If production needs releases in that time, collect M2 to M6 on one branch and merge it in M7.
 
 ### M0. Infrastructure code (written, not applied)
 
@@ -356,24 +358,25 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 ### M1. Database (auth.md phase 1)
 
-- [ ] Engine and connection pool, `User` with `full_name`, `AuditLog`, Alembic, first migration
-- [ ] `local-rag create-admin`, which writes an audit row with no actor
-- [ ] The migration grants each database user only the rights listed in section 4
-- [ ] A one-off `migrate` service in `docker-compose.yml`, the only one that logs in as `rag_owner`
-- [ ] `/ready` checks the database
+- [x] Engine and connection pool, `User` with `full_name`
+- [x] `/ready` checks the database. `DATABASE_URL` is optional until M2: without it, the app runs as before
 
-**Done when** migrations run up and down on an empty database, `create-admin` works through `migrate`, `rag_chat` is refused when it changes a role, and neither app user can change an audit row.
+`init-db` and the rights of each database user come in M2 and the audit log in M4, when something uses them. Until then, `rag_admin` and `rag_chat` cannot read or change any table.
+
+**Done when** the tests save and read a user on a real PostgreSQL, and `rag_chat` and `rag_admin` are refused on that table.
 
 ### M2. Login and permissions (auth.md phase 2)
 
+- [ ] `local-rag init-db` creates the tables and grants each database user only the rights listed in section 4. The one-off `db-setup` service runs it, and is the only one that logs in as `rag_owner`
+- [ ] README: how to add the first admin by hand (lower-case email, Argon2id password hash)
 - [ ] Login, logout, `current_principal`, `require_permission`, the session check on every request
 - [ ] Bearer tokens replace API keys on every existing route, including the deprecated `/api/...` paths
-- [ ] `POST /ingest` needs `corpus:manage` and is audited
+- [ ] `POST /ingest` needs `corpus:manage`
 - [ ] A v1-only router tuple, included in `_known_routes()`
 - [ ] Streamlit login form (tokens stay in the UI server's session state); `tools/load_test.py` logs in
 - [ ] ADR for the contract exception
 
-**Done when** a test walks every route and gets 401 without a token (except the public ones), a `user` gets 403 on ingest, and chatting from Streamlit works after login.
+**Done when** a test walks every route and gets 401 without a token (except the public ones), a `user` gets 403 on ingest, `rag_chat` is refused when it changes a role, and chatting from Streamlit works after login.
 
 ### M3. Refresh and browser login (auth.md phase 3)
 
@@ -386,6 +389,7 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 ### M4. Admin API and audit log (auth.md phase 4, plus part of 5)
 
+- [ ] The `audit_logs` table and its rights. `POST /ingest` writes to it too
 - [ ] Every endpoint in section 8 except `/usage`
 - [ ] Setup and reset tokens with `POST /api/v1/auth/password-reset` on both APIs, and a set-password form in Streamlit
 - [ ] The rules in section 7
@@ -398,6 +402,7 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 - [ ] A disabled user's current access token gets 401 on the next request
 - [ ] Two simultaneous demotions leave one active admin
 - [ ] If the audit insert fails, the change is rolled back
+- [ ] Neither `rag_admin` nor `rag_chat` can change or delete an audit row
 - [ ] No response or audit row contains a password, hash or token, except the one response that issues a token
 
 ### M5. Login protection (rest of auth.md phase 5)
@@ -430,21 +435,21 @@ This is where the monthly cost starts. Do the steps in this order: chat keeps wo
 
 - [ ] Buy the domain
 - [ ] Chat server: a `proxy` container (Caddy) in front of Streamlit in `deploy/compose.prod.yml`. Publish 8000 on `127.0.0.1` only (the release workflow's health check runs on the server), and stop publishing 8501
-- [ ] Admin server: `deploy/compose.admin.yml` with `admin-ui`, `admin-api` and `migrate`. A plain `docker compose up` must not start `migrate` (use a Compose profile)
+- [ ] Admin server: `deploy/compose.admin.yml` with `admin-ui`, `admin-api` and `db-setup`. A plain `docker compose up` must not start `db-setup` (use a Compose profile)
 - [ ] Certificates: the admin server is closed to the internet, so it needs a DNS check. The chat server can use the default check, because its ports 80 and 443 are public
 - [ ] Give `ui` and `admin-ui` a fixed address on their Compose network, and set each API's `FORWARDED_ALLOW_IPS` to it (C12). Otherwise the audit log and per-IP limits see that container's address, or one a client made up
-- [ ] `release.yml`: publish the `admin-ui` image. Then, in order: `alembic upgrade head` once, with `migrate` on the admin server, deploy the chat server, deploy the admin server. Remove old images on the admin server after each deploy: its disk is only 10 GB
+- [ ] `release.yml`: publish the `admin-ui` image. Then, in order: `init-db` once, with `db-setup` on the admin server, deploy the chat server, deploy the admin server. Remove old images on the admin server after each deploy: its disk is only 10 GB
 - [ ] auth.md phase 9: trim `/health` and `/ready`, security event logs, README (its production ingest commands go through the SSM tunnel, and the "don't run `terraform apply`" note goes away)
 
 **2. Create the servers and the database**
 
 - [ ] Read the plan, then `terraform apply`. It closes ports 8000 and 8501, so no password is ever sent over plain HTTP. **Chat is unavailable from here until step 3 finishes**
 - [ ] Point the two host names at the fixed addresses (`terraform output`)
-- [ ] Create the three database users on RDS, each server's `/opt/rag/.env`, and `/opt/rag/.env.migrate` on the admin server
+- [ ] Create the three database users on RDS, each server's `/opt/rag/.env`, and `/opt/rag/.env.db-setup` on the admin server
 
 **3. Release**
 
-- [ ] Push the release tag, then run `create-admin` with `migrate` on the admin server
+- [ ] Push the release tag, then add the first admin by hand, as `rag_owner`
 
 **4. Check the backups**
 
@@ -476,14 +481,14 @@ The portal doesn't need these, so they can follow M2 in parallel. **Private uplo
 | Risk | What limits it |
 |---|---|
 | An admin account is stolen | Portal reachable only from allowed IP addresses, HTTPS, 15 min access tokens, HttpOnly cookie, login lock, audit log. MFA is the real fix and is not in v1 |
-| All admins are locked out | Last-admin check; a portal lock that chat logins can't trigger (C11); `local-rag create-admin` works from the admin server |
+| All admins are locked out | Last-admin check; a portal lock that chat logins can't trigger (C11); you can unlock or add an admin by hand, as `rag_owner` |
 | Someone locks a user out of chat on purpose | The lock ends after 15 min, and the per-IP limit slows down locking many accounts. Accepted |
 | Database lost or damaged | Automated backups, deletion protection (M0) and a tested restore (M7) |
 | Database down or unreachable | Chat and admin both stop: it is the one part they share. Accepted: a standby copy (Multi-AZ) roughly doubles its cost |
 | Someone runs `terraform apply` before M7 | It cuts off chat and starts the monthly cost. Only the warnings in the README and in M0 prevent it. To get chat back, open the two ports by hand (README) |
 | `terraform destroy` after going live | `prevent_destroy` on the database makes the whole plan fail, so nothing is deleted |
-| The two servers run different versions during a deploy | Every migration must work with the previous release's code |
+| The two servers run different versions during a deploy | A change to the tables must also work with the previous release's code |
 | Connections run out under load | Small pool, short transactions, no connection held during an LLM call |
 | The database keeps costing money when the servers are stopped | Stop it too. AWS starts a stopped RDS instance again after 7 days |
-| A migration breaks a release | Back up first; add new columns before using them, and drop old ones a release later |
+| A table changes after going live | `init-db` does not do it. Back up, then run `ALTER TABLE` by hand before the release. If this happens often, add a migration tool then |
 | The audit log or per-IP limits use the wrong IP address | Each API trusts forwarded addresses from one container only (C12), checked in M7 |

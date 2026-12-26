@@ -17,6 +17,7 @@ from .cache import (
     load_vector,
 )
 from .config import Settings
+from .db import create_db_engine
 from .ingestion import DocumentLoader, IngestionPipeline
 from .jobs import IngestWorker, create_job_queue
 from .models import RetrievedChunk
@@ -53,6 +54,8 @@ class Application:
 
         # Cache
         self.redis = create_redis_client(self.settings.redis_url)
+
+        self.db_engine = create_db_engine(self.settings.database_url)
 
         self.embedder = CachedEmbedder(
             LocalEmbedder(

@@ -109,7 +109,7 @@ pyright                                            # type-check
 pytest                                             # run tests
 ```
 
-`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run.
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`.
 
 Redis is optional. Without `REDIS_URL`, caches live in memory (see [Caching](#caching)).
 
@@ -124,7 +124,7 @@ Open `http://127.0.0.1:8000/docs`.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call) and model warm-up |
+| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call), model warm-up and, with `DATABASE_URL`, the accounts database |
 | `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
 | `POST /api/v1/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
@@ -189,7 +189,7 @@ Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md).
 docker compose up --build
 ```
 
-This starts the API, the ingest worker, Redis, PostgreSQL and the chat UI. Nothing uses PostgreSQL yet: it will hold the user accounts ([plan](docs/plans/admin-portal-implementation-plan.md)). Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, the ingest worker, Redis, PostgreSQL and the chat UI. PostgreSQL is for the [user accounts](#user-accounts-database). Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
 The Chroma database in Docker starts empty, so index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
@@ -1029,6 +1029,22 @@ Once the database exists, Terraform refuses this, so the accounts cannot be dele
 
 `terraform destroy` keeps the state bucket, because Terraform did not create it. It holds only small state files, so it costs almost nothing. Delete it in the S3 console (empty it first) only once you are sure you will not use Terraform here again.
 
+## User accounts database
+
+PostgreSQL holds the user accounts. Login is not built yet ([plan](docs/plans/admin-portal-implementation-plan.md)): today only `/ready` uses the database. Without `DATABASE_URL` the app runs as before, and `/ready` says `"database": "off"`.
+
+The `users` table is defined in `db/models.py`. Nothing creates it yet: that comes with login.
+
+Each part of the app logs in as its own database user:
+
+| User | Used by | Rights today |
+|---|---|---|
+| `rag_owner` | You, by hand | Owns the tables |
+| `rag_admin` | The admin API (not built yet) | None: it can only connect |
+| `rag_chat` | The API | None: it can only connect, for `/ready` |
+
+- [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the PostgreSQL volume is empty. If you started PostgreSQL before that file existed, delete the volume first.
+
 ## Project structure
 
 ```text
@@ -1042,6 +1058,7 @@ src/rag_assistant/
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
+├── db/             # PostgreSQL: connection pool, users table
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
 ├── jobs/           # Ingest job queue (Redis / in-memory), dead-letter list, the ingest worker, queue stats sampler

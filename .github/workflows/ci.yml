@@ -37,8 +37,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      # Set, so the integration tests FAIL (not skip) when Redis is missing.
       REDIS_TEST_URL: redis://localhost:6379/15
+      DATABASE_TEST_URL: postgresql://postgres:ci-master@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
