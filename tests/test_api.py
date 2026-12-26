@@ -72,7 +72,7 @@ def test_ready_is_503_when_the_llm_is_unreachable(client):
     [(object(), 200, "ok"), (None, 503, "no AWS credentials")],
 )
 def test_ready_on_bedrock_checks_aws_credentials(
-    monkeypatch, client, indexed_app, credentials, status, llm
+    monkeypatch, client, indexed_app, database_up, credentials, status, llm
 ):
     import boto3
 
@@ -92,8 +92,11 @@ def test_ready_on_bedrock_checks_aws_credentials(
     assert response.json()["llm"] == llm
 
 
-def test_ready_without_a_database_says_off(client):
-    assert client.get("/ready").json()["database"] == "off"
+def test_without_a_database_the_api_is_not_ready(client):
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["database"] == "off"
 
 
 def test_ready_is_503_when_the_database_is_down(monkeypatch, client, indexed_app):
@@ -102,8 +105,6 @@ def test_ready_is_503_when_the_database_is_down(monkeypatch, client, indexed_app
         "urlopen",
         lambda *args, **kwargs: io.BytesIO(b'{"data": [{"id": "test-model"}]}'),
     )
-    assert client.get("/ready").status_code == 200
-
     # Nothing listens on port 9.
     indexed_app.db_engine = create_db_engine("postgresql://rag_chat:x@127.0.0.1:9/rag")
     response = client.get("/ready")

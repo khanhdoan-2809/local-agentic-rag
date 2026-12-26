@@ -5,6 +5,7 @@ import time
 
 from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory, SessionMemory
 from .agent.bedrock_llm import BedrockChatClient
+from .auth.tokens import AccessTokens
 from .cache import (
     ANSWER_NAMESPACE,
     EMBEDDING_NAMESPACE,
@@ -29,7 +30,7 @@ from .retrieval import (
     IndexVersionSync,
     LocalEmbedder,
 )
-from .security import ConcurrencyLimit, RateLimiter, parse_api_keys
+from .security import ConcurrencyLimit, RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,8 @@ class Application:
         self.redis = create_redis_client(self.settings.redis_url)
 
         self.db_engine = create_db_engine(self.settings.database_url)
+        self.access_tokens = (AccessTokens(self.settings.jwt_secret, audience="chat")
+                              if self.db_engine else None)
 
         self.embedder = CachedEmbedder(
             LocalEmbedder(
@@ -142,15 +145,6 @@ class Application:
         # Ingest runs as a job: the API submits it, one worker runs it.
         self.job_queue = create_job_queue(self.redis)
         self.ingest_worker = IngestWorker(self.job_queue, self.ingestion, self.index_sync)
-
-        # Security: parsed once at startup, so a bad API_KEYS value fails fast.
-        self.api_keys = parse_api_keys(self.settings.api_keys)
-
-        if not self.api_keys:
-            logger.warning(
-                "API_KEYS is empty: authentication is DISABLED. "
-                "Use this only for local development."
-            )
 
         self.rate_limiter = RateLimiter(
             self.settings.rate_limit_per_minute,

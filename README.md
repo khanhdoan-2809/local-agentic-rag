@@ -91,11 +91,17 @@ uv sync --extra dev          # .venv with the exact versions in uv.lock
 Copy-Item .env.example .env
 ```
 
-In `.env`, set `API_KEYS` to a real key (or leave it empty to turn auth off for local use):
+The API needs a login, so it needs two settings in `.env`. The `local-rag` commands below work without them.
 
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
+- **`JWT_SECRET`** signs the login tokens (at least 32 bytes):
+
+  ```powershell
+  python -c "import secrets; print(secrets.token_urlsafe(48))"
+  ```
+
+- **`DATABASE_URL`** is where the accounts are. Docker Compose sets it for you. To run the API without Docker, start PostgreSQL with `docker compose up -d postgres` and use `postgresql://rag_chat:dev-chat@127.0.0.1:5432/rag`.
+
+You add the tables and the first user by hand: see [User accounts database](#user-accounts-database).
 
 Put your files in `data/documents/`, then:
 
@@ -109,7 +115,7 @@ pyright                                            # type-check
 pytest                                             # run tests
 ```
 
-`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`.
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
 
 Redis is optional. Without `REDIS_URL`, caches live in memory (see [Caching](#caching)).
 
@@ -124,21 +130,33 @@ Open `http://127.0.0.1:8000/docs`.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call), model warm-up and, with `DATABASE_URL`, the accounts database |
+| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call), model warm-up and the accounts database |
 | `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
-| `POST /api/v1/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
+| `POST /api/v1/ingest` | Admin | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/v1/chat` | Yes | Ask a question |
 | `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [List conversations](#list-conversations) |
+| `POST /api/v1/auth/login` | No | Email and password for a 15-minute access token. Needs the [accounts database](#user-accounts-database) |
+| `POST /api/v1/auth/logout` | Yes | Ends that login |
 
-Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
+Routes marked **Yes** need an access token in the `Authorization: Bearer <token>` header (see [Log in](#log-in)). Without a valid one they answer 401. **Admin** means that other users get 403. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one user return 429 (see [Rate limiting](#rate-limiting)).
 
 When it starts, the API loads its models in the background, and `/ready` returns 503 until they are loaded. See [Response time](#response-time).
+
+### Log in
+
+```powershell
+$c = Get-Credential -Message "Email and password"
+$body = @{ email = $c.UserName; password = $c.GetNetworkCredential().Password } | ConvertTo-Json
+$login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/login -ContentType "application/json; charset=utf-8" -Body $body
+$h = @{ Authorization = "Bearer $($login.access_token)" }
+```
+
+The other examples use this `$h`. A token lasts 15 minutes, then you log in again. The API checks the user in the database on every request, so logging out, disabling a user or changing their role counts at once.
 
 ### List conversations
 
 ```powershell
-$h = @{ "X-API-Key" = "<your key>" }
 Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | ConvertTo-Json
 ```
 
@@ -155,7 +173,7 @@ Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | 
 - **`last_question`:** the first 100 characters of the last question.
 - **`updated_at`:** when the chat was last used, in Unix time (seconds).
 
-Each client (the name before `:` in `API_KEYS`) sees only its own chats. With Redis, a chat leaves the list after `SESSION_TTL_SECONDS` without use. Without `REDIS_URL`, the list is lost when the API restarts.
+Each user sees only their own chats. With Redis, a chat leaves the list after `SESSION_TTL_SECONDS` without use. Without `REDIS_URL`, the list is lost when the API restarts.
 
 ### API contract
 
@@ -172,7 +190,7 @@ Each client (the name before `:` in `API_KEYS`) sees only its own chats. With Re
 }
 ```
 
-- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable` or `history_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
+- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable`, `history_unavailable` or `database_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
 - **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
 - **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
 - **Changing the API:** a test fails when the code and `docs/openapi.json` differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
@@ -181,7 +199,7 @@ Each client (the name before `:` in `API_KEYS`) sees only its own chats. With Re
 python tools/export_openapi.py
 ```
 
-Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md).
+Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), and [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login.
 
 ## Run with Docker
 
@@ -191,10 +209,9 @@ docker compose up --build
 
 This starts the API, the ingest worker, Redis, PostgreSQL and the chat UI. PostgreSQL is for the [user accounts](#user-accounts-database). Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
-The Chroma database in Docker starts empty, so index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
+The Chroma database in Docker starts empty, so [log in](#log-in) as an admin and index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
 ```powershell
-$h = @{ "X-API-Key" = "<your key>" }
 $job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
 
@@ -353,40 +370,47 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 ## Chat UI
 
-Open `http://localhost:8501` to chat with your documents in the browser.
+Open `http://localhost:8501` and log in with your email and password:
 
-![Streamlit chat UI with an answer, numbered citations and sources](docs/images/streamlit-ui.jpg)
+![Login form with an email and a password field](docs/images/streamlit-login.jpg)
+
+Then chat with your documents. Here, an admin is logged in:
+
+![Streamlit chat UI for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/streamlit-ui.jpg)
 
 Each answer shows:
-- the answer, with citations numbered `[1]`, `[2]`... that match the **Sources** list;
+- the answer, with citations numbered `[1]`, `[2]`... that match the **Nguồn tham khảo** (sources) list;
 - a status line: **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache), time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
-- **Activities**: what the agent did (searches and their queries, or a direct reply to small talk).
+- **Các bước xử lý** (activities): what the agent did (searches and their queries, or a direct reply to small talk).
 
-The sidebar shows whether the API is up and how many chunks are indexed, and has **Ingest documents** and **New conversation** buttons.
+The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. Its buttons:
+
+| Button | User | Admin |
+|---|---|---|
+| **Nạp tài liệu** (ingest documents) | Refused with a message | Indexes `data/documents`. The page waits up to 200 seconds; a longer job goes on in the worker |
+| **Cuộc trò chuyện mới** (new conversation) | Yes | Yes |
+| **Đăng xuất** (log out) | Yes | Yes |
+
+This is the chat page. The admin portal, where admins manage users, is not built yet ([plan](docs/plans/admin-portal-implementation-plan.md)).
 
 ```mermaid
 flowchart LR
     B["Browser"] --> U["Streamlit server<br/>ui, port 8501"]
-    U -->|"X-API-Key: UI_API_KEY<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
+    U -->|"Authorization: Bearer token<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
 ```
 
-The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API with its own key. **The key stays on the server and never reaches the browser.** Give the UI its own client in `.env`:
+The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The token stays on the Streamlit server and never reaches the browser.**
 
-```dotenv
-API_KEYS=demo:<key1>,ui:<key2>
-UI_API_KEY=<key2>
-```
-
-Because it is its own client, the UI has its own rate limit and shows up as `client=ui` in the logs. All browser users share that one client.
-
+- A login lasts 15 minutes. After that, the form comes back, and once you log in again, the question you had just asked gets its answer.
+- Each browser tab has its own login, and reloading the page brings the form back.
 - Asking the same question again returns the saved answer in milliseconds, with its sources. See [Caching](#caching) for when that happens.
-- Errors are shown as plain messages: a wrong key (401), too many requests with the wait time (429), or a timeout (504).
+- Errors are shown as plain messages: a wrong password (401), an ingest by someone who is not an admin (403), too many requests with the wait time (429), or a timeout (504).
 
 To run the UI without Docker, against the API on your machine:
 
 ```powershell
 pip install -e ".[ui]"
-$env:UI_API_KEY = "<key2>"; streamlit run ui/app.py
+streamlit run ui/app.py
 ```
 
 ### Browse the vector index
@@ -401,23 +425,23 @@ It opens the files directly (Chroma runs embedded, there is no server), so it sh
 
 ## Rate limiting
 
-Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` and listing `GET /api/v1/conversations` are not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
+Each user can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` and listing `GET /api/v1/conversations` are not counted. One uncached chat keeps the local model busy for up to a minute, so one user must not be able to fill the queue for everyone.
 
 ```mermaid
 flowchart TD
-    A["Request<br/>POST /api/v1/chat or /api/v1/ingest"] --> B{"Valid X-API-Key?"}
+    A["Request<br/>POST /api/v1/chat or /api/v1/ingest"] --> B{"Logged in?"}
     B -->|no| R1["401 Unauthorized<br/>not counted"]
-    B -->|"yes: client = demo"| C["Count this request<br/>Redis INCR, one key per minute"]
+    B -->|"yes: client = user ID"| C["Count this request<br/>Redis INCR, one key per minute"]
     C <--> S[("Redis<br/>key expires after 60 s")]
     C --> D{"Count over<br/>RATE_LIMIT_PER_MINUTE?"}
     D -->|yes| R2["429 Too Many Requests<br/>Retry-After: seconds left"]
     D -->|no| E["Chat or ingest runs"]
 ```
 
-It uses a **fixed window**: one counter per client per clock minute, which starts again at 0 when the minute changes.
+It uses a **fixed window**: one counter per user per clock minute, which starts again at 0 when the minute changes.
 
 ```text
-RATE_LIMIT_PER_MINUTE=3, client "demo"
+RATE_LIMIT_PER_MINUTE=3, one user
 
 10:41  ✓ ✓ ✓ ✗ ✗     4th and 5th request → 429, Retry-After = seconds until 10:42
 10:42  ✓ ...         new minute, new counter
@@ -425,17 +449,16 @@ RATE_LIMIT_PER_MINUTE=3, client "demo"
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `RATE_LIMIT_PER_MINUTE` | `0` | Requests per client per minute. `0` turns it off |
+| `RATE_LIMIT_PER_MINUTE` | `0` | Requests per user per minute. `0` turns it off |
 
 - **Where it counts:** in Redis when `REDIS_URL` is set (shared by all workers), in memory otherwise.
 - **Redis down:** requests are allowed (fail open) and one WARNING is logged, so an outage never blocks chat.
-- **Not limited:** `/health`, `/ready` and `/metrics`. A request with a bad key gets 401 before it is counted.
-- **Visible in Grafana:** 429s are counted in `rag_http_requests_total{status="429"}`, and each one logs `Rate limit exceeded` with the client name (never the key).
+- **Not limited:** `/health`, `/ready` and `/metrics`. A request without a valid login gets 401, and an ingest by someone who is not an admin gets 403, before it is counted.
+- **Visible in Grafana:** 429s are counted in `rag_http_requests_total{status="429"}`, and each one logs `Rate limit exceeded` with the user's ID.
 
-Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without calling the model, but still counts:
+Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without calling the model, but still counts. [Log in](#log-in) first:
 
 ```powershell
-$h = @{ "X-API-Key" = "<your key>" }
 1..4 | ForEach-Object {
   try { Invoke-WebRequest -Method Post -Uri http://localhost:8000/api/v1/chat -Headers $h -ContentType "application/json" -Body '{"message":""}' | Out-Null }
   catch { "$($_.Exception.Response.StatusCode.value__) Retry-After=$($_.Exception.Response.Headers['Retry-After'])" }
@@ -478,7 +501,7 @@ uv run python tools/load_test.py --url http://127.0.0.1:8765 --chats 60
 | No limit (`--max-chats 0`) | 60 × 200; 20 of them waited 2 s more for a free thread | **1942 ms** | 111 ms |
 | Limit 8 | 8 × 200 in 2.1 s, 52 × 503 in 0.12 s | 76 ms | 112 ms |
 
-To load-test the real stack, point `--url` at it and pass `--api-key`. Every chat is a real LLM call.
+To load-test the real stack, point `--url` at it and pass `--token` with an access token (`$login.access_token` from [Log in](#log-in)). Every chat is a real LLM call.
 
 ### One process or several
 
@@ -915,6 +938,8 @@ The Terraform state is in S3 (`local-agentic-rag/terraform.tfstate`), so it surv
 
 ### 2. Set up the server once
 
+> **Don't deploy this version yet.** The server has no accounts database settings, so nobody could log in, and passwords would travel over plain HTTP. The [plan](docs/plans/admin-portal-implementation-plan.md) adds both in M7.
+
 Secrets go straight onto the server: never into git, Terraform or GitHub.
 
 ```powershell
@@ -923,8 +948,6 @@ aws ssm start-session --target <instance_id>
 
 ```bash
 sudo tee /opt/rag/.env > /dev/null <<'EOF'
-API_KEYS=demo:<key1>,ui:<key2>
-UI_API_KEY=<key2>
 RATE_LIMIT_PER_MINUTE=10
 LLM_PROVIDER=bedrock
 AWS_REGION=ap-southeast-1
@@ -961,10 +984,9 @@ These are variables, not secrets: none of them gives access on its own.
 
 `deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images (`IMAGE_TAG`) instead of building, and Redis is not exposed. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
 
-After the first deploy, index the documents once, then check the job until `status` is `done`:
+After the first deploy, [log in](#log-in) to the server's API as an admin and index the documents once, then check the job until `status` is `done`:
 
 ```powershell
-$h = @{ "X-API-Key" = "<key1>" }
 $job = Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/v1/ingest -Headers $h -ContentType "application/json" -Body '{}'
 ```
 
@@ -1031,17 +1053,17 @@ Once the database exists, Terraform refuses this, so the accounts cannot be dele
 
 ## User accounts database
 
-PostgreSQL holds the user accounts. Login is not built yet ([plan](docs/plans/admin-portal-implementation-plan.md)): today only `/ready` uses the database. Without `DATABASE_URL` the app runs as before, and `/ready` says `"database": "off"`.
+PostgreSQL holds the user accounts and their logins. With `DATABASE_URL`, `JWT_SECRET` is required. Without `DATABASE_URL` nobody can log in: every route that needs a login answers 503, and `/ready` is 503 with `"database": "off"`. The admin portal is still being built ([plan](docs/plans/admin-portal-implementation-plan.md)).
 
-The `users` table is defined in `db/models.py`. Nothing creates it yet: that comes with login.
+The `users` and `auth_sessions` tables are defined in `db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist and `rag_chat` has the rights below, a real login fails.
 
 Each part of the app logs in as its own database user:
 
-| User | Used by | Rights today |
+| User | Used by | Rights it needs |
 |---|---|---|
 | `rag_owner` | You, by hand | Owns the tables |
-| `rag_admin` | The admin API (not built yet) | None: it can only connect |
-| `rag_chat` | The API | None: it can only connect, for `/ready` |
+| `rag_admin` | The admin API (not built yet) | None yet |
+| `rag_chat` | The API | `users`: read, and change `last_login_at` and `updated_at`. `auth_sessions`: read, add, and change `revoked_at`. It can't change a role or a password |
 
 - [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the PostgreSQL volume is empty. If you started PostgreSQL before that file existed, delete the volume first.
 
@@ -1058,12 +1080,13 @@ src/rag_assistant/
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
-├── db/             # PostgreSQL: connection pool, users table
+├── auth/           # Login: passwords, access tokens, sessions, roles
+├── db/             # PostgreSQL: connection pool, tables
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
 ├── jobs/           # Ingest job queue (Redis / in-memory), dead-letter list, the ingest worker, queue stats sampler
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
-└── security/       # API key auth, rate limiting, concurrent-chat limit
+└── security/       # Rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)
 tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py, export_openapi.py
 docs/openapi.json   # The API contract (generated, checked by a test)

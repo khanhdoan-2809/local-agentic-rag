@@ -6,7 +6,7 @@ It answers three questions:
 - Did /health and /ready stay fast while the server was busy?
 
 Usage:
-    python tools/load_test.py --url http://127.0.0.1:8000 --chats 20 --api-key KEY
+    python tools/load_test.py --url http://127.0.0.1:8000 --chats 20 --token TOKEN
 
 Against the real stack this calls the LLM up to N times. To experiment
 without Ollama, start tools/stub_server.py (fake models, an LLM that only
@@ -71,7 +71,7 @@ async def probe(
 
 
 async def run(args: argparse.Namespace) -> None:
-    headers = {"X-API-Key": args.api_key} if args.api_key else {}
+    headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
     limits = httpx.Limits(max_connections=args.chats + 10)
 
     async with httpx.AsyncClient(
@@ -120,7 +120,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--chats", type=int, default=20, help="chats sent at the same time")
-    parser.add_argument("--api-key", default="", help="X-API-Key, if auth is on")
+    parser.add_argument("--token", default="", help="access token from POST /api/v1/auth/login")
     parser.add_argument("--message", default="What is the maximum loan-to-value ratio?")
     parser.add_argument("--timeout", type=float, default=300, help="seconds per chat")
     parser.add_argument("--probe-every", type=float, default=0.25, help="seconds between probes")

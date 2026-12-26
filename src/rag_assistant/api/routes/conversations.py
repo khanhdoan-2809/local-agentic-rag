@@ -19,7 +19,9 @@ router = APIRouter()
 @router.get(
     "/conversations",
     response_model=ConversationListResponse,
-    responses=error_responses({503: [ErrorCode.HISTORY_UNAVAILABLE]}),
+    responses=error_responses(
+        {503: [ErrorCode.HISTORY_UNAVAILABLE, ErrorCode.DATABASE_UNAVAILABLE]}
+    ),
 )
 def list_conversations(client: Authenticated) -> dict:
 

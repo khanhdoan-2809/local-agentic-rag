@@ -7,16 +7,19 @@ They run before an endpoint, like middleware for selected routes.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, Security
-from fastapi.security import APIKeyHeader
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import Engine
 
 from ..application import Application
+from ..auth.permissions import Permission, Principal
+from ..auth.service import find_principal
+from ..auth.tokens import AccessTokens
 from ..observability import log_fields, record_chat_failure
-from ..security import identify_client
 from .errors import ApiError, ErrorCode
 
 logger = logging.getLogger("rag_assistant.api")
@@ -40,34 +43,10 @@ def get_application() -> Application:
     return Application()
 
 
-api_key_header = APIKeyHeader(
-    name="X-API-Key",
-    auto_error=False,
-    description="API key from the API_KEYS setting",
-)
+def authenticate(principal: CurrentPrincipal) -> str:
+    """The user's ID. It owns their chats and jobs, and counts for the rate limit."""
 
-
-def authenticate(
-    api_key: str | None = Security(api_key_header),
-) -> str:
-
-    application = get_application()
-
-    if not application.api_keys:
-        # Authentication is off (API_KEYS empty): local development only.
-        return "anonymous"
-
-    client = identify_client(application.api_keys, api_key)
-
-    if client is None:
-        raise ApiError(
-            status_code=401,
-            code=ErrorCode.INVALID_API_KEY,
-            detail="Missing or invalid API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-
-    return client
+    return str(principal.user_id)
 
 
 def require_client(
@@ -76,14 +55,14 @@ def require_client(
     """
     Authenticate the caller, then apply the per-client rate limit.
 
-    Returns the client name (used to scope chat sessions and jobs).
+    Returns the user's ID (used to scope chat sessions and jobs).
     Runs before the endpoint, like middleware for selected routes:
     /health, /ready and /metrics never reach it, so they are never limited.
     """
 
     application = get_application()
 
-    # After auth: bad keys get a 401 and are never counted.
+    # After auth: bad tokens get a 401 and are never counted.
     limit = application.rate_limiter.check(client)
 
     if not limit.allowed:
@@ -143,3 +122,51 @@ async def require_chat_slot() -> AsyncIterator[None]:
 
 # After Client in a signature: auth and the rate limit run first.
 ChatSlot = Annotated[None, Depends(require_chat_slot)]
+
+bearer_token = HTTPBearer(auto_error=False,
+                          description="Access token from POST /auth/login")
+
+
+def login_tools() -> tuple[Engine, AccessTokens]:
+    application = get_application()
+
+    if application.db_engine is None or application.access_tokens is None:
+        raise ApiError(
+            status_code=503,
+            code=ErrorCode.DATABASE_UNAVAILABLE,
+            detail="Login is off: DATABASE_URL is not set.",
+        )
+
+    return application.db_engine, application.access_tokens
+
+
+def current_principal(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_token)],
+) -> Principal:
+    engine, access_tokens = login_tools()
+    principal = find_principal(engine, access_tokens, credentials.credentials) if credentials else None
+
+    if principal is None:
+        raise ApiError(
+            status_code=401,
+            code=ErrorCode.INVALID_TOKEN,
+            detail="Not logged in, or the login has ended",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return principal
+
+
+CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
+
+
+def require_permission(permission: Permission) -> Callable[[Principal], None]:
+    def check(principal: CurrentPrincipal) -> None:
+        if not principal.can(permission):
+            raise ApiError(
+                status_code=403,
+                code=ErrorCode.PERMISSION_DENIED,
+                detail="You don't have permission to do this",
+            )
+
+    return check

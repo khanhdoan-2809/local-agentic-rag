@@ -367,14 +367,13 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 ### M2. Login and permissions (auth.md phase 2)
 
-- [ ] `local-rag init-db` creates the tables and grants each database user only the rights listed in section 4. The one-off `db-setup` service runs it, and is the only one that logs in as `rag_owner`
-- [ ] README: how to add the first admin by hand (lower-case email, Argon2id password hash)
-- [ ] Login, logout, `current_principal`, `require_permission`, the session check on every request
-- [ ] Bearer tokens replace API keys on every existing route, including the deprecated `/api/...` paths
-- [ ] `POST /ingest` needs `corpus:manage`
-- [ ] A v1-only router tuple, included in `_known_routes()`
-- [ ] Streamlit login form (tokens stay in the UI server's session state); `tools/load_test.py` logs in
-- [ ] ADR for the contract exception
+- [ ] Tables, the rights of `rag_chat` and the first admin: set up by hand as `rag_owner`, not by the code
+- [x] Login, logout, `current_principal`, `require_permission`, the session check on every request
+- [x] Bearer tokens replace API keys on every existing route, including the deprecated `/api/...` paths
+- [x] `POST /ingest` needs `corpus:manage`
+- [x] A v1-only router tuple, included in `_known_routes()`
+- [x] Streamlit login form (tokens stay in the UI server's session state); `tools/load_test.py` takes an access token
+- [x] ADR for the contract exception ([ADR 0002](../adr/0002-login-replaces-api-keys.md))
 
 **Done when** a test walks every route and gets 401 without a token (except the public ones), a `user` gets 403 on ingest, `rag_chat` is refused when it changes a role, and chatting from Streamlit works after login.
 

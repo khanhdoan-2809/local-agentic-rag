@@ -169,7 +169,9 @@ def fake_ollama_models(*args, **kwargs):
     ("status", "ready"),
     [("running", False), ("pending", False), ("done", True), ("failed", True), ("off", True)],
 )
-def test_ready_waits_only_while_models_are_loading(monkeypatch, indexed_app, status, ready):
+def test_ready_waits_only_while_models_are_loading(
+    monkeypatch, indexed_app, database_up, status, ready
+):
     indexed_app.warmup_status = status
     monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
     monkeypatch.setattr(urllib.request, "urlopen", fake_ollama_models)

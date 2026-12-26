@@ -86,7 +86,7 @@ def ready() -> JSONResponse:
         checks["vector_store"] == "ok"
         and checks["llm"] == "ok"
         and checks.get("indexed_chunks", 0) > 0
-        and checks["database"] in ("ok", "off")
+        and checks["database"] == "ok"
         and checks["warmup"] not in ("pending", "running")
     )
     return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, **checks})

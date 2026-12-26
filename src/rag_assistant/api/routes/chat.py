@@ -34,7 +34,7 @@ router = APIRouter()
             400: [ErrorCode.CHAT_REJECTED],
             429: [ErrorCode.RATE_LIMITED],
             502: [ErrorCode.CHAT_FAILED],
-            503: [ErrorCode.SERVER_BUSY],
+            503: [ErrorCode.SERVER_BUSY, ErrorCode.DATABASE_UNAVAILABLE],
             504: [ErrorCode.CHAT_TIMEOUT],
         }
     ),
@@ -47,8 +47,8 @@ def chat(
 
     application = dependencies.get_application()
 
-    # Sessions are scoped to the client: another API key that guesses or
-    # steals this session_id still cannot read this conversation.
+    # Sessions are scoped to the user: someone else who guesses or steals
+    # this session_id still cannot read this conversation.
     session_id = request.session_id or str(uuid.uuid4())
 
     timeout_seconds = application.settings.request_timeout_seconds

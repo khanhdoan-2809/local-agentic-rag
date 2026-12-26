@@ -9,7 +9,6 @@ import requests
 import streamlit as st
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
-API_KEY = os.getenv("UI_API_KEY", "")
 
 # A bit longer than the API's REQUEST_TIMEOUT_SECONDS (180), so the UI shows
 # the API's own 504 instead of giving up first.
@@ -23,7 +22,8 @@ CITATION = re.compile(r"\[\[([A-Za-z0-9_-]+)\]\]")
 
 # The page is in Vietnamese. Logs and the API stay in English.
 ERROR_MESSAGES = {
-    401: "API từ chối khóa của giao diện. Kiểm tra UI_API_KEY có nằm trong API_KEYS.",
+    401: "Email hoặc mật khẩu không đúng.",
+    403: "Chỉ quản trị viên mới được làm việc này.",
     429: "Quá nhiều yêu cầu. Vui lòng thử lại sau {retry_after} giây.",
     503: "Máy chủ đang bận. Vui lòng thử lại sau {retry_after} giây.",
     504: "Câu trả lời mất quá nhiều thời gian nên API đã dừng. Hãy thử câu hỏi ngắn hơn.",
@@ -50,8 +50,10 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     request_id = f"ui-{uuid.uuid4().hex[:12]}"
     headers = {"X-Request-ID": request_id}
 
-    if API_KEY:
-        headers["X-API-Key"] = API_KEY
+    token = st.session_state.token
+
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     started = time.perf_counter()
 
@@ -72,6 +74,12 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     except requests.ConnectionError:
         return _failure(request_id, started, f"Không kết nối được API tại {API_URL}.")
 
+    # The login ended (15 minutes, or the account was disabled): ask again.
+    if response.status_code == 401 and token:
+        st.session_state.token = None
+        st.session_state.login_ended = True
+        st.rerun()
+
     request_id = response.headers.get("X-Request-ID", request_id)
     seconds = time.perf_counter() - started
 
@@ -79,7 +87,7 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
         return {
             "ok": True,
             "status": response.status_code,
-            "data": response.json(),
+            "data": response.json() if response.content else None,
             "error": None,
             "request_id": request_id,
             "seconds": seconds,
@@ -88,7 +96,7 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     template = ERROR_MESSAGES.get(response.status_code)
 
     if template:
-        error = template.format(retry_after=response.headers.get("Retry-After", "?"))
+        error = template.format(retry_after=response.headers.get("Retry-After", "vài"))
     else:
         error = f"Lỗi API {response.status_code}: {_detail(response)}"
 
@@ -205,6 +213,49 @@ def ingest_and_wait() -> dict:
     )
 
 
+def clear_chat() -> None:
+    st.session_state.messages = []
+    st.session_state.session_id = None
+
+
+def login_form() -> None:
+    st.title("Trợ lý Khoản vay")
+
+    if st.session_state.login_ended:
+        st.info("Phiên đăng nhập đã kết thúc. Hãy đăng nhập lại để tiếp tục.")
+
+    with st.form("login"):
+        email = st.text_input("Email", autocomplete="username")
+        password = st.text_input("Mật khẩu", type="password", autocomplete="current-password")
+        submitted = st.form_submit_button("Đăng nhập", width="stretch")
+
+    if not submitted:
+        return
+
+    if not email.strip() or not password:
+        st.error("Hãy nhập email và mật khẩu.")
+        return
+
+    result = call_api(
+        "POST", "/api/v1/auth/login", json={"email": email, "password": password}
+    )
+
+    if not result["ok"]:
+        st.error(result["error"])
+        return
+
+    email = email.strip().casefold()
+
+    # The same person continues their chat. Anyone else starts with an empty page.
+    if email != st.session_state.email:
+        clear_chat()
+
+    st.session_state.email = email
+    st.session_state.token = result["data"]["access_token"]
+    st.session_state.login_ended = False
+    st.rerun()
+
+
 def sidebar() -> None:
     with st.sidebar:
         st.header("Trợ lý Khoản vay")
@@ -219,9 +270,6 @@ def sidebar() -> None:
             )
         else:
             st.error(health["error"])
-
-        if not API_KEY:
-            st.warning("UI_API_KEY đang trống: chỉ hoạt động khi API tắt xác thực.")
 
         if st.button("Nạp tài liệu", width="stretch"):
             with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
@@ -241,8 +289,16 @@ def sidebar() -> None:
             st.caption(f"Mã yêu cầu: `{result['request_id']}`")
 
         if st.button("Cuộc trò chuyện mới", width="stretch"):
-            st.session_state.messages = []
-            st.session_state.session_id = None
+            clear_chat()
+            st.rerun()
+
+        st.divider()
+        st.text(st.session_state.email)
+
+        if st.button("Đăng xuất", width="stretch"):
+            clear_chat()
+            call_api("POST", "/api/v1/auth/logout")
+            st.session_state.token = None
             st.rerun()
 
 
@@ -250,37 +306,45 @@ def main() -> None:
     st.set_page_config(page_title="Trợ lý Khoản vay", page_icon="📄")
 
     # Streamlit reruns this whole script on every click: keep state here.
+    # It stays on this server. The browser never gets the token.
+    st.session_state.setdefault("token", None)
+    st.session_state.setdefault("email", "")
+    st.session_state.setdefault("login_ended", False)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("session_id", None)
+
+    if not st.session_state.token:
+        login_form()
+        return
 
     sidebar()
 
     st.title("Hỏi đáp về khoản vay")
     st.caption("Câu trả lời dựa trên tài liệu đã nạp, kèm trích dẫn nguồn.")
 
-    for message in st.session_state.messages:
+    question = st.chat_input("Đặt câu hỏi về tài liệu, ví dụ: Điều kiện vay vốn là gì?")
+    messages = st.session_state.messages
+
+    if question:
+        messages.append({"role": "user", "text": question})
+
+    for message in messages:
         with st.chat_message(message["role"]):
             if message["role"] == "user":
                 st.markdown(message["text"])
             else:
                 show_answer(message)
 
-    question = st.chat_input("Đặt câu hỏi về tài liệu, ví dụ: Điều kiện vay vốn là gì?")
-
-    if not question:
+    # A question without an answer is new, or was cut off when the login ended.
+    if not messages or messages[-1]["role"] != "user":
         return
-
-    st.session_state.messages.append({"role": "user", "text": question})
-
-    with st.chat_message("user"):
-        st.markdown(question)
 
     with st.chat_message("assistant"):
         with st.spinner("Đang tìm kiếm và suy nghĩ... (câu trả lời mới có thể mất khoảng một phút)"):
             result = call_api(
                 "POST",
                 "/api/v1/chat",
-                json={"message": question, "session_id": st.session_state.session_id},
+                json={"message": messages[-1]["text"], "session_id": st.session_state.session_id},
             )
 
         if result["ok"]:
@@ -289,7 +353,7 @@ def main() -> None:
         message = {"role": "assistant", **result}
         show_answer(message)
 
-    st.session_state.messages.append(message)
+    messages.append(message)
 ##
 
 main()
