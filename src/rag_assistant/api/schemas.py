@@ -65,3 +65,11 @@ class JobResponse(BaseModel):
     finished_at: float | None
     result: dict[str, int] | None = Field(description="Set when status is done")
     error: str | None = Field(description="Set when status is failed")
+
+class ConversationResponse(BaseModel):
+    session_id: str = Field(description="Send it to POST /chat to continue the conversation")
+    last_question: str = Field(description="The first 100 characters")
+    updated_at: float = Field(description="Unix time of the last turn")
+
+class ConversationListResponse(BaseModel):
+    conversations: list[ConversationResponse]

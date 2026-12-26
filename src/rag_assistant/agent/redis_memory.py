@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import cast
 
 from redis import Redis
 from redis.exceptions import RedisError
+
+from rag_assistant.models import Conversation
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +84,45 @@ class RedisSessionMemory:
             )
             pipe.ltrim(key, -self.max_messages, -1)
             pipe.expire(key, self.ttl_seconds)
+
+            client, separator, conversation_id = session_id.partition(":")
+            if separator:
+                index_key = self._index_key(client)
+                now = time.time()
+                pipe.zadd(index_key, {conversation_id: now})
+                pipe.zremrangebyscore(index_key, 0, now - self.ttl_seconds)
+                pipe.expire(index_key, self.ttl_seconds)
+
             pipe.execute()
 
         except RedisError as exc:
             logger.warning("Redis write failed, chat turn not saved: %s", exc)
+
+    def _index_key(self, client: str) -> str:
+        return f"{self.namespace}-index:{client}"
+
+    def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
+
+        entries = cast(
+            "list[tuple[bytes, float]]",
+            self.redis.zrevrange(self._index_key(client), 0, limit - 1, withscores=True),
+        )
+
+        if not entries:
+            return []
+
+        pipe = self.redis.pipeline()
+        for raw_id, _ in entries:
+            pipe.lindex(self._key(f"{client}:{raw_id.decode()}"), -2)
+
+        questions = cast("list[bytes | None]", pipe.execute())
+
+        return [
+            Conversation(
+                session_id=raw_id.decode(),
+                last_question=json.loads(question)["content"],
+                updated_at=updated_at,
+            )
+            for (raw_id, updated_at), question in zip(entries, questions, strict=True)
+            if question is not None
+        ]

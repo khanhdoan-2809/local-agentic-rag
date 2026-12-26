@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from .models import RetrievedChunk
+from .models import Conversation, RetrievedChunk
 
 
 class ChatClient(Protocol):
@@ -84,17 +84,15 @@ class Retriever(Protocol):
 
 
 class SessionStore(Protocol):
-    """Chat history per session: in memory (SessionMemory), or in Redis
-    (RedisSessionMemory) so every worker and a restarted API see it."""
 
     def get(self, session_id: str) -> list[dict[str, str]]:
-        """The last messages, oldest first: [{"role", "content"}, ...]."""
         ...
 
     def append_turn(self, session_id: str, user: str, assistant: str) -> None:
-        """Remember one question and its answer."""
         ...
 
+    def list_sessions(self, client: str, limit: int=50) -> list[Conversation]:
+        ...
 
 class Cache(Protocol):
     """A key-value cache: TTLCache (in memory) or RedisCache (shared)."""

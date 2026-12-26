@@ -3,7 +3,7 @@
   "info": {
     "title": "Local Agentic RAG API",
     "description": "Local document search and grounded chat powered by Ollama.",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/health": {
@@ -344,6 +344,69 @@
           }
         ]
       }
+    },
+    "/api/v1/conversations": {
+      "get": {
+        "summary": "List Conversations",
+        "operationId": "list_conversations_api_v1_conversations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: `invalid_api_key`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity: `validation_failed`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error: `internal_error`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable: `history_unavailable`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -438,6 +501,48 @@
         ],
         "title": "ChatResponse"
       },
+      "ConversationListResponse": {
+        "properties": {
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationResponse"
+            },
+            "type": "array",
+            "title": "Conversations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversations"
+        ],
+        "title": "ConversationListResponse"
+      },
+      "ConversationResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "Send it to POST /chat to continue the conversation"
+          },
+          "last_question": {
+            "type": "string",
+            "title": "Last Question",
+            "description": "The first 100 characters"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At",
+            "description": "Unix time of the last turn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "last_question",
+          "updated_at"
+        ],
+        "title": "ConversationResponse"
+      },
       "ErrorCode": {
         "type": "string",
         "enum": [
@@ -453,6 +558,7 @@
           "chat_rejected",
           "chat_timeout",
           "chat_failed",
+          "history_unavailable",
           "not_found",
           "method_not_allowed",
           "http_error",

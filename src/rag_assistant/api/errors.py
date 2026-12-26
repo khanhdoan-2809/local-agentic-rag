@@ -48,6 +48,8 @@ class ErrorCode(StrEnum):
     CHAT_TIMEOUT = "chat_timeout"
     CHAT_FAILED = "chat_failed"
 
+    HISTORY_UNAVAILABLE = "history_unavailable"
+
     # Raised by the framework, not by an endpoint.
     NOT_FOUND = "not_found"
     METHOD_NOT_ALLOWED = "method_not_allowed"

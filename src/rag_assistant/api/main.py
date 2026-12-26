@@ -35,7 +35,7 @@ from ..observability import (
 )
 from . import dependencies
 from .errors import install_error_handlers, use_problem_media_type
-from .routes import chat, health, ingest, jobs
+from .routes import chat, conversations, health, ingest, jobs
 from .versioning import (
     LEGACY_PREFIX,
     V1_PREFIX,
@@ -168,7 +168,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.1.0"
 
 
 class RagAPI(FastAPI):
@@ -197,7 +197,7 @@ app = RagAPI(
 #   makes blocking LLM calls. A long chat holds its thread the whole time.
 # So /health and /metrics are `async def` and do no blocking work: they keep
 # answering even when every thread is busy with chats.
-API_ROUTERS = (ingest.router, jobs.router, chat.router)
+API_ROUTERS = (ingest.router, jobs.router, chat.router, conversations.router)
 
 # Probes and scrapes have no version: Docker and Prometheus call fixed paths.
 app.include_router(health.router)
