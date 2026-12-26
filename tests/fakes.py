@@ -23,7 +23,7 @@ from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
 from rag_assistant.jobs import IngestWorker, MemoryJobQueue
 from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
-from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
+from rag_assistant.security import ConcurrencyLimit, RateLimiter
 
 FAKE_DIMENSION = 64
 EVIDENCE_ID_RE = re.compile(r'<evidence id="([a-f0-9]{24})"')
@@ -254,6 +254,8 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
     return SimpleNamespace(
         settings=settings,
         redis=None,  # as Application without REDIS_URL
+        db_engine=None,  # as Application without DATABASE_URL
+        access_tokens=None,
         embedder=embedder,
         store=store,
         retriever=retriever,
@@ -262,7 +264,6 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         job_queue=job_queue,
         ingest_worker=IngestWorker(job_queue, ingestion, index_sync, poll_seconds=0.05),
         agent=agent,
-        api_keys=parse_api_keys(settings.api_keys),
         rate_limiter=RateLimiter(settings.rate_limit_per_minute),
         chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),
     )

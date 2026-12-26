@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 
 from rag_assistant import api
-from rag_assistant.security import ConcurrencyLimit, RateLimiter, parse_api_keys
+from rag_assistant.auth.tokens import AccessTokens
+from rag_assistant.db import create_db_engine
+from rag_assistant.security import ConcurrencyLimit, RateLimiter
 
-KEY = "test-key-alice-000000"
 OPENAPI_FILE = Path(__file__).parent.parent / "docs" / "openapi.json"
 
 
@@ -47,13 +48,58 @@ def assert_problem(response, status: int, code: str) -> dict:
 # --- Errors: every failure has a code a program can branch on ---
 
 
-def test_missing_key(client, indexed_app):
-    indexed_app.api_keys = parse_api_keys(f"alice:{KEY}")
+@pytest.fixture
+def real_login(indexed_app):
+    """The real check instead of a test user. No token gets as far as the database."""
+
+    api.app.dependency_overrides.clear()
+    indexed_app.db_engine = create_db_engine("postgresql://rag_chat:x@127.0.0.1:9/rag")
+    indexed_app.access_tokens = AccessTokens("s" * 32, audience="chat")
+
+
+PUBLIC = {"/health", "/ready", "/metrics", "/api/v1/auth/login"}
+
+
+def test_every_route_needs_a_login(client, real_login):
+    closed = 0
+
+    for path in api.main._known_routes() - PUBLIC:
+        if path.startswith(("/docs", "/redoc", "/openapi")):
+            continue
+
+        for method in ("GET", "POST"):
+            response = client.request(method, path.replace("{job_id}", "0" * 32), json={})
+
+            if response.status_code != 405:
+                assert response.status_code == 401, f"{method} {path}"
+                assert response.headers["WWW-Authenticate"] == "Bearer"
+                closed += 1
+
+    assert closed == 9  # chat, conversations, ingest, jobs on both prefixes, and logout
+
+
+def test_missing_or_forged_token(client, real_login):
+    for headers in ({}, {"Authorization": "Bearer forged"}, {"X-API-Key": "test-key-alice-000000"}):
+        response = client.post("/api/v1/chat", json={"message": "hi"}, headers=headers)
+        assert_problem(response, 401, "invalid_token")
+
+
+def test_only_admins_ingest(client, indexed_app):
+    headers = {"Authorization": "Bearer reader"}
+
+    response = client.post("/api/v1/ingest", json={}, headers=headers)
+
+    assert_problem(response, 403, "permission_denied")
+    assert client.post("/api/ingest", json={}, headers=headers).status_code == 403
+    assert indexed_app.job_queue.queued_count() == 0
+
+
+def test_without_a_database_nobody_gets_in(client):
+    api.app.dependency_overrides.clear()
 
     response = client.post("/api/v1/chat", json={"message": "hi"})
 
-    assert_problem(response, 401, "invalid_api_key")
-    assert response.headers["WWW-Authenticate"] == "ApiKey"
+    assert_problem(response, 503, "database_unavailable")
 
 
 def test_rate_limited(client, indexed_app):
@@ -248,6 +294,8 @@ def test_openapi_describes_v1_only():
     paths = api.app.openapi()["paths"]
 
     assert {path for path in paths if path.startswith("/api/")} == {
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
         "/api/v1/chat",
         "/api/v1/conversations",
         "/api/v1/ingest",

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import urllib.request
 from dataclasses import replace
 
 import pytest
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from rag_assistant import api
 from rag_assistant.agent.rag_agent import EMPTY_INDEX_MESSAGE
 from rag_assistant.api.main import _known_routes
+from rag_assistant.db import create_db_engine
 
 
 @pytest.fixture
@@ -69,7 +72,7 @@ def test_ready_is_503_when_the_llm_is_unreachable(client):
     [(object(), 200, "ok"), (None, 503, "no AWS credentials")],
 )
 def test_ready_on_bedrock_checks_aws_credentials(
-    monkeypatch, client, indexed_app, credentials, status, llm
+    monkeypatch, client, indexed_app, database_up, credentials, status, llm
 ):
     import boto3
 
@@ -87,6 +90,28 @@ def test_ready_on_bedrock_checks_aws_credentials(
 
     assert response.status_code == status
     assert response.json()["llm"] == llm
+
+
+def test_without_a_database_the_api_is_not_ready(client):
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["database"] == "off"
+
+
+def test_ready_is_503_when_the_database_is_down(monkeypatch, client, indexed_app):
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: io.BytesIO(b'{"data": [{"id": "test-model"}]}'),
+    )
+    # Nothing listens on port 9.
+    indexed_app.db_engine = create_db_engine("postgresql://rag_chat:x@127.0.0.1:9/rag")
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["database"] == "unreachable"
+    assert "rag_chat" not in response.text
 
 
 def test_ingest_rejects_path_traversal(client):

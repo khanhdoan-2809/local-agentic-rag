@@ -12,6 +12,7 @@ The old /api/... paths keep FastAPI's own format, {"detail": ...}.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from enum import StrEnum
 from http import HTTPStatus
@@ -25,9 +26,13 @@ from fastapi.exception_handlers import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .versioning import is_legacy
+
+logger = logging.getLogger("rag_assistant.api")
 
 PROBLEM_JSON = "application/problem+json"
 
@@ -55,6 +60,11 @@ class ErrorCode(StrEnum):
     METHOD_NOT_ALLOWED = "method_not_allowed"
     HTTP_ERROR = "http_error"
     INTERNAL_ERROR = "internal_error"
+
+    INVALID_CREDENTIALS = "invalid_credentials"
+    INVALID_TOKEN = "invalid_token"
+    PERMISSION_DENIED = "permission_denied"
+    DATABASE_UNAVAILABLE = "database_unavailable"
 
 
 FRAMEWORK_CODES = {
@@ -102,6 +112,8 @@ class ApiError(HTTPException):
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(OperationalError, _handle_database_down)
+    app.add_exception_handler(PoolTimeout, _handle_database_down)
     app.add_exception_handler(Exception, _handle_crash)
 
 
@@ -109,7 +121,7 @@ def error_responses(codes: dict[int, list[ErrorCode]]) -> dict[int | str, dict[s
     """OpenAPI docs for an endpoint's errors, plus the ones every endpoint has."""
 
     everywhere = {
-        401: [ErrorCode.INVALID_API_KEY],
+        401: [ErrorCode.INVALID_TOKEN],
         422: [ErrorCode.VALIDATION_FAILED],
         500: [ErrorCode.INTERNAL_ERROR],
     }
@@ -215,3 +227,15 @@ async def _handle_crash(request: Request, exc: Exception) -> Response:
         "Unexpected error.",
         headers={"X-Request-ID": request_id} if request_id else None,
     )
+
+
+async def _handle_database_down(request: Request, exc: Exception) -> Response:
+    logger.warning("Database unavailable", exc_info=exc)
+
+    error = ApiError(
+        status_code=503,
+        code=ErrorCode.DATABASE_UNAVAILABLE,
+        detail="Database unavailable. Retry shortly.",
+        headers={"Retry-After": "10"},
+    )
+    return await _handle_http_error(request, error)

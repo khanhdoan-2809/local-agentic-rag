@@ -1,6 +1,5 @@
-"""API keys and rate limiting: the code that decides who gets in, and how often.
+"""Rate limiting: unit tests, then the HTTP behaviour (429).
 
-Unit tests for the parts, then API tests for the HTTP behaviour (401, 429).
 The Redis-backed limiter is tested against a real Redis in
 test_redis_integration.py.
 """
@@ -15,56 +14,8 @@ from fastapi.testclient import TestClient
 from redis import Redis
 
 from rag_assistant import api
-from rag_assistant.security import RateLimiter, identify_client, parse_api_keys
+from rag_assistant.security import RateLimiter
 from rag_assistant.security import rate_limit as rate_limit_module
-
-ALICE_KEY = "test-key-alice-000000"
-BOB_KEY = "test-key-bob-1111111111"
-
-
-# ---------- parse_api_keys ----------
-
-
-def test_parse_api_keys_maps_each_key_to_its_client_name():
-    keys = parse_api_keys(f" alice:{ALICE_KEY} , bob:{BOB_KEY}, ")
-
-    assert keys == {ALICE_KEY: "alice", BOB_KEY: "bob"}
-
-
-def test_empty_api_keys_means_no_keys():
-    assert parse_api_keys("") == {}
-
-
-@pytest.mark.parametrize(
-    ("raw", "message"),
-    [
-        (ALICE_KEY, "name:key"),  # no name
-        ("alice:", "name:key"),  # no key
-        ("alice:short", "too short"),
-        (f"alice:{ALICE_KEY},bob:{ALICE_KEY}", "Duplicate"),
-    ],
-)
-def test_bad_api_keys_fail_at_startup(raw, message):
-    with pytest.raises(ValueError, match=message):
-        parse_api_keys(raw)
-
-
-# ---------- identify_client ----------
-
-
-def test_identify_client_returns_the_name_for_a_known_key():
-    keys = parse_api_keys(f"alice:{ALICE_KEY},bob:{BOB_KEY}")
-
-    assert identify_client(keys, BOB_KEY) == "bob"
-
-
-@pytest.mark.parametrize("presented", [None, "", "wrong-key-0000000000", "alice"])
-def test_identify_client_rejects_missing_wrong_and_name_as_key(presented):
-    # "alice" is the client NAME: it must never work as a password.
-    keys = parse_api_keys(f"alice:{ALICE_KEY}")
-
-    assert identify_client(keys, presented) is None
-
 
 # ---------- RateLimiter (memory backend) ----------
 
@@ -140,59 +91,38 @@ def test_limiter_fails_open_and_warns_once_when_redis_is_down(caplog):
 
 
 @pytest.fixture
-def secured_client(monkeypatch, tmp_path):
-    """API with auth on (two clients) and 2 requests per minute each."""
-    settings = make_settings(
-        tmp_path,
-        api_keys=f"alice:{ALICE_KEY},bob:{BOB_KEY}",
-        rate_limit_per_minute=2,
-    )
-    app = build_app(settings)  # empty index: chat answers without the LLM
+def client(monkeypatch, tmp_path):
+    """API with 2 requests per minute for each user."""
+    app = build_app(make_settings(tmp_path, rate_limit_per_minute=2))  # empty index: no LLM
     monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
     return TestClient(api.app)
 
 
-def chat(client: TestClient, key: str | None):
-    headers = {"X-API-Key": key} if key else {}
-    return client.post("/api/v1/chat", json={"message": "hello there"}, headers=headers)
+def call(client: TestClient, user: str, path: str = "chat") -> int:
+    body = {"message": "hello there"} if path == "chat" else {}
+    headers = {"Authorization": f"Bearer {user}"}
+    return client.post(f"/api/v1/{path}", json=body, headers=headers).status_code
 
 
-@pytest.mark.parametrize("key", [None, "wrong-key-0000000000"])
-def test_chat_without_a_valid_key_is_401(secured_client, key):
-    response = chat(secured_client, key)
+def test_third_request_in_a_minute_is_429_with_retry_after(client, clock):
+    assert [call(client, "alice") for _ in range(3)] == [200, 200, 429]
 
-    assert response.status_code == 401
-    assert response.headers["WWW-Authenticate"] == "ApiKey"
-
-
-def test_chat_with_a_valid_key_is_200(secured_client):
-    assert chat(secured_client, ALICE_KEY).status_code == 200
-
-
-def test_third_request_in_a_minute_is_429_with_retry_after(secured_client, clock):
-    statuses = [chat(secured_client, ALICE_KEY).status_code for _ in range(3)]
-
-    assert statuses == [200, 200, 429]
-    response = chat(secured_client, ALICE_KEY)
+    response = client.post("/api/v1/chat", json={"message": "hello there"})
     assert response.headers["Retry-After"] == "50"
 
 
-def test_bad_keys_do_not_use_up_a_clients_limit(secured_client, clock):
-    # Auth runs before the limiter, so failed attempts are never counted.
-    for _ in range(5):
-        chat(secured_client, "wrong-key-0000000000")
-
-    assert chat(secured_client, ALICE_KEY).status_code == 200
-
-
-def test_one_clients_limit_does_not_block_another(secured_client, clock):
+def test_one_users_limit_does_not_block_another(client, clock):
     for _ in range(3):
-        chat(secured_client, ALICE_KEY)
+        call(client, "alice")
 
-    assert chat(secured_client, BOB_KEY).status_code == 200
+    assert call(client, "bob") == 200
 
 
-def test_health_needs_no_key_and_is_never_limited(secured_client):
-    statuses = {secured_client.get("/health").status_code for _ in range(5)}
+def test_a_refused_ingest_does_not_use_up_the_limit(client, clock):
+    assert [call(client, "reader", "ingest") for _ in range(3)] == [403, 403, 403]
 
-    assert statuses == {200}
+    assert call(client, "reader") == 200
+
+
+def test_health_needs_no_login_and_is_never_limited(client):
+    assert {client.get("/health").status_code for _ in range(5)} == {200}
