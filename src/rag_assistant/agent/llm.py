@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import time
+
 from ..config import Settings
+from ..models import Conversation
 from ..observability import DeadlineExceeded, remaining_seconds, timed
 
 # Don't start an LLM call with less time than this left: it cannot finish.
@@ -105,6 +108,7 @@ class SessionMemory:
             list[dict[str, str]]
         ] = {}
 
+        self._updated_at: dict[str, float] = {}
         self._lock = Lock()
 
     def get(self, session_id: str) -> list[dict[str, str]]:
@@ -140,3 +144,22 @@ class SessionMemory:
             self._sessions[session_id] = (
                 history[-self.max_messages:]
             )
+
+            self._updated_at[session_id] = time.time()
+
+    def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
+        prefix = f"{client}:"
+
+        with self._lock:
+            conversations = [
+                Conversation(
+                    session_id=key.removeprefix(prefix),
+                    last_question=history[-2]["content"],
+                    updated_at=self._updated_at[key],
+                )
+                for key, history in self._sessions.items()
+                if key.startswith(prefix) and len(history) >= 2
+            ]
+
+        conversations.sort(key=lambda item: item.updated_at, reverse=True)
+        return conversations[:limit]

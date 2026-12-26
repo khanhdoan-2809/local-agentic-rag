@@ -129,10 +129,33 @@ Open `http://127.0.0.1:8000/docs`.
 | `POST /api/v1/ingest` | Yes | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/v1/chat` | Yes | Ask a question |
+| `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [List conversations](#list-conversations) |
 
 Send the key in the `X-API-Key` header. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one client return 429 (see [Rate limiting](#rate-limiting)).
 
 When it starts, the API loads its models in the background, and `/ready` returns 503 until they are loaded. See [Response time](#response-time).
+
+### List conversations
+
+```powershell
+$h = @{ "X-API-Key" = "<your key>" }
+Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | ConvertTo-Json
+```
+
+```json
+{
+  "conversations": [
+    { "session_id": "demo-2", "last_question": "hello", "updated_at": 1798248613.646607 },
+    { "session_id": "demo-1", "last_question": "hi", "updated_at": 1798248613.5315151 }
+  ]
+}
+```
+
+- **`session_id`:** send it to `POST /api/v1/chat` to continue that chat.
+- **`last_question`:** the first 100 characters of the last question.
+- **`updated_at`:** when the chat was last used, in Unix time (seconds).
+
+Each client (the name before `:` in `API_KEYS`) sees only its own chats. With Redis, a chat leaves the list after `SESSION_TTL_SECONDS` without use. Without `REDIS_URL`, the list is lost when the API restarts.
 
 ### API contract
 
@@ -149,7 +172,7 @@ When it starts, the API loads its models in the background, and `/ready` returns
 }
 ```
 
-- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full` or `queue_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
+- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable` or `history_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
 - **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
 - **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
 - **Changing the API:** a test fails when the code and `docs/openapi.json` differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
@@ -367,7 +390,7 @@ It opens the files directly (Chroma runs embedded, there is no server), so it sh
 
 ## Rate limiting
 
-Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` is not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
+Each client (the name before `:` in `API_KEYS`) can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` and listing `GET /api/v1/conversations` are not counted. One uncached chat keeps the local model busy for up to a minute, so one client must not be able to fill the queue for everyone.
 
 ```mermaid
 flowchart TD
@@ -416,7 +439,7 @@ FastAPI runs every `def` endpoint in one pool of **40 threads**. A chat holds it
 | Endpoint | Runs as | Why |
 |---|---|---|
 | `/health`, `/metrics` | `async def`, on the event loop | Never wait for a thread. A health check stuck behind chats gets a healthy server restarted. They never call Redis either: the queue numbers in `/metrics` are read by a background thread (see [Ingest jobs](#ingest-jobs)) |
-| `/api/v1/chat`, `/api/v1/ingest`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama) |
+| `/api/v1/chat`, `/api/v1/ingest`, `/api/v1/conversations`, `/ready` | `def`, in the thread pool | They make blocking calls (LLM, models, Chroma, Ollama, Redis) |
 
 **Chat limit.** At most `MAX_CONCURRENT_CHATS` chats run at once in the API. One more gets an immediate **503** with `Retry-After: 5` instead of waiting. Refusing fast is better than queueing: a waiting request still holds a thread and a connection, and the client can retry or go elsewhere. Refused chats count as `rag_chat_failures_total{reason="busy"}`.
 

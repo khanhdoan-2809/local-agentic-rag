@@ -56,3 +56,9 @@ class AgentResult:
     sources: list[RetrievedChunk] = field(default_factory=list)
     # Answer cache: hit | chat_hit | miss | chat_miss | off | not_checked.
     cache_status: str = "not_checked"
+
+@dataclass(slots=True)
+class Conversation:
+    session_id: str
+    last_question: str
+    updated_at: float

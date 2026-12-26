@@ -249,6 +249,7 @@ def test_openapi_describes_v1_only():
 
     assert {path for path in paths if path.startswith("/api/")} == {
         "/api/v1/chat",
+        "/api/v1/conversations",
         "/api/v1/ingest",
         "/api/v1/jobs/{job_id}",
     }

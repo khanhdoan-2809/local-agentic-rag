@@ -50,7 +50,6 @@ api_key_header = APIKeyHeader(
 def authenticate(
     api_key: str | None = Security(api_key_header),
 ) -> str:
-    """Who is calling? Returns the client name; 401 for a missing or wrong key."""
 
     application = get_application()
 
