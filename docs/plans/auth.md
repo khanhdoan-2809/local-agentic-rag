@@ -1,5 +1,7 @@
 # Auth design for local-agentic-rag (FastAPI RAG backend)
 
+> **Update 2026-12-26 (draft):** the [admin portal plan](admin-portal-implementation-plan.md) builds on this design. Its [section 3](admin-portal-implementation-plan.md#3-changes-to-authmd) changes some decisions here (**PostgreSQL on its own host instead of SQLite, a separate server and API for admins**, audit table, browser login, setup tokens, the ingest path), and its section 11 sets the build order. Where the two disagree, that plan wins. Ignore the SQLite-only details below: the PRAGMAs, WAL, the `sqlite:///` URL, `app.db` and the temporary SQLite test database. The `app-data` volume is still needed for uploads (phase 7), and `psycopg` joins the dependencies.
+
 ## Context
 
 The API is protected by static API keys from `.env` (`API_KEYS=name:key,...`). There are no user accounts. Every key can do everything, including ingesting the whole corpus. Auth turns off when `API_KEYS` is empty. The Streamlit UI shares **one** key for all of its browser users. Retrieval, the answer cache and the index have no idea who owns what.

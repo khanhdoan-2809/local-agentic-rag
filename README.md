@@ -189,7 +189,7 @@ Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md).
 docker compose up --build
 ```
 
-This starts the API, the ingest worker, Redis and the chat UI. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, the ingest worker, Redis, PostgreSQL and the chat UI. Nothing uses PostgreSQL yet: it will hold the user accounts ([plan](docs/plans/admin-portal-implementation-plan.md)). Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
 The Chroma database in Docker starts empty, so index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
@@ -847,13 +847,26 @@ flowchart TD
 
 ### What Terraform creates
 
+> **Don't run `terraform apply` before milestone M7 of the [admin portal plan](docs/plans/admin-portal-implementation-plan.md).** The Terraform code is ready for M7, but the deployed app is not. An apply would close ports 8000 and 8501, so nobody could open the chat, and would start about $35/month of new costs. The steps below still describe the server as it runs today.
+>
+> If your IP address changes before then, allow the new one by hand:
+>
+> ```powershell
+> aws ec2 authorize-security-group-ingress --region ap-southeast-1 --group-name rag-server --protocol tcp --port 8000 --cidr <your-ip>/32
+> aws ec2 authorize-security-group-ingress --region ap-southeast-1 --group-name rag-server --protocol tcp --port 8501 --cidr <your-ip>/32
+> ```
+>
+> The old address stays allowed until you remove it in the AWS console, or until M7.
+
 All files are in `infra/`, one file per kind of resource:
 
 | File | Creates |
 |---|---|
 | `ec2.tf` | The server: Amazon Linux 2023, `t3a.medium` (2 vCPU, 4 GB), 30 GB disk, a 4 GB swap file, Docker + Compose (pinned version) installed at first boot |
 | `iam.tf` | The server's role: call **one** Bedrock model (`bedrock:InvokeModel` on `bedrock_model_id` only) and accept SSM commands |
-| `network.tf` | Security group: only your IP can reach the API (`8000`) and UI (`8501`). SSH is closed |
+| `network.tf` | Security group: ports 80 and 443 are open to everyone. SSH, the API (`8000`) and the UI (`8501`) are closed |
+| `rds.tf`, `admin.tf` | For the [admin portal](docs/plans/admin-portal-implementation-plan.md): the accounts database (PostgreSQL 17 on RDS), the admin server, and a fixed IP address for each server |
+| `tests/` | `terraform test`: checks the database settings and the open ports against a fake AWS |
 | `github_oidc.tf` | The `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to this one server. It uses the account's GitHub OIDC provider, which it reads but does not create: an account has only one, shared by all projects |
 | `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`, `bedrock_model_id`), outputs, the Terraform and provider versions (`~> 6.0`), and where the state lives (S3) |
 | `.terraform.lock.hcl` | The exact provider version and its checksums, like `uv.lock`. Committed. `terraform init -upgrade` moves it to a newer 6.x |
@@ -861,7 +874,7 @@ All files are in `infra/`, one file per kind of resource:
 - **No AWS keys anywhere:** the server uses its instance role, and GitHub Actions trades its OIDC token for credentials that last about an hour.
 - **No SSH:** commands reach the server through AWS Systems Manager (SSM), so port 22 stays closed.
 - `http_put_response_hop_limit = 2` lets the Docker containers use the server's role.
-- **The server is not rebuilt by surprise:** `ec2.tf` ignores changes to `ami` and `user_data`. A new Amazon Linux image would otherwise replace the server (and its data), and a `user_data` edit would stop and start it, which changes its public IP. So a `user_data` edit (for example a new Compose version) only reaches a **new** server. On the running one, make the same change by hand in an SSM session.
+- **The server is not rebuilt by surprise:** `ec2.tf` ignores changes to `ami` and `user_data`. A new Amazon Linux image would otherwise replace the server (and its data), and a `user_data` edit would stop and start it, which means downtime. So a `user_data` edit (for example a new Compose version) only reaches a **new** server. On the running one, make the same change by hand in an SSM session.
 
 ### 1. Create the AWS resources
 
@@ -983,7 +996,7 @@ Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` f
 | Chat fails with `ValidationException`: `Access to Bedrock models is not allowed for this account` | Your account's Bedrock quota is 0. Check: `aws service-quotas list-service-quotas --service-code bedrock --region ap-southeast-1` (look for "Cross-region model inference requests per minute for Amazon Nova Micro"). It cannot be raised in the console: open an AWS Support case (Account and billing, free on every plan) and ask for Bedrock on-demand access |
 | Chat fails with `AccessDeniedException` | `BEDROCK_MODEL_ID` in `/opt/rag/.env` is not the same as `bedrock_model_id` in Terraform, or the model is not enabled in the Bedrock console |
 | `curl ... 404` for the compose file | `deploy/compose.prod.yml` is not committed at that tag |
-| Cannot open port 8000 or 8501 | Your IP changed: update `terraform.tfvars` and run `terraform apply` |
+| Cannot open port 8000 or 8501 | Your IP changed: allow the new one with the two commands under [What Terraform creates](#what-terraform-creates) |
 
 ### Cost
 
@@ -993,15 +1006,17 @@ Everything runs in Singapore (`ap-southeast-1`). The defaults are the cheapest t
 |---|---|---|---|
 | Server | `t3a.medium`: 2 vCPU, 4 GB | $0.0472/hour, about **$34/month** running all the time | `t3a.large` (8 GB, ~$69) or `t3.large` (~$77) if 4 GB is too tight |
 | Disk | 30 GB gp3 | about $2.88/month | |
-| Public IPv4 address | one | about $3.65/month | |
+| Public IPv4 address | one per server | about $3.65/month each | |
+| Admin server | `t3a.micro`: 2 vCPU, 1 GB, 10 GB disk | about $10/month | `t3a.small` (2 GB) costs about $8.60 more, if 1 GB is too tight |
+| Accounts database | RDS `db.t4g.micro`, 20 GB, one secret | about $21/month | |
 | Chat model | Nova Micro, through the APAC cross-region profile `apac.amazon.nova-micro-v1:0` | $0.047 per 1M input tokens, $0.188 per 1M output | Nova Lite: $0.081 / $0.324 |
 
-- **The server is the bill.** One question costs a fraction of a cent on Nova Micro, so even thousands of questions cost less than a day of the server.
+- **The servers and the database are the bill.** One question costs a fraction of a cent on Nova Micro, so even thousands of questions cost less than a day of the chat server.
 - **Cross-region profile:** Singapore has no on-demand Nova, so calls go through the APAC profile, which may run them in another APAC region (Tokyo, Seoul, Osaka, Mumbai, Sydney or Singapore). The price is Singapore's. The server's IAM policy allows the profile and Nova Micro in those regions, nothing else.
 - **The state bucket stays in `us-east-1`:** only Terraform reads it, so its region does not matter.
-- **4 GB is tight.** The API needs about 3 GB for the embedding model and reranker, so the server gets a 4 GB swap file. If answers become slow or containers restart, set `instance_type = "t3a.large"` in `terraform.tfvars` and run `terraform apply` (the server keeps its disk; the public IP changes).
+- **4 GB is tight.** The API needs about 3 GB for the embedding model and reranker, so the server gets a 4 GB swap file. If answers become slow or containers restart, set `instance_type = "t3a.large"` in `terraform.tfvars` and run `terraform apply` (the server restarts and keeps its disk).
 - **No surprise CPU bill:** `cpu_credits = "standard"` makes the server slow down when its CPU credits run out, instead of charging for extra CPU.
-- **Cheaper still:** stop the server when you do not use it (`aws ec2 stop-instances`); you then pay only for the disk. The public IP changes on every start (no Elastic IP yet), so check `aws ec2 describe-instances` for the new one. ARM `t4g` instances are about 10% cheaper, but the images are built for x86 only.
+- **Cheaper still:** stop the server when you do not use it (`aws ec2 stop-instances`); you then pay only for the disk and the fixed IP address. ARM `t4g` instances are about 10% cheaper, but the images are built for x86 only.
 
 To remove everything:
 
@@ -1009,6 +1024,8 @@ To remove everything:
 cd infra
 terraform destroy
 ```
+
+Once the database exists, Terraform refuses this, so the accounts cannot be deleted by accident. First remove `prevent_destroy` and set `deletion_protection = false` in `infra/rds.tf`, then run `terraform apply`.
 
 `terraform destroy` keeps the state bucket, because Terraform did not create it. It holds only small state files, so it costs almost nothing. Delete it in the S3 console (empty it first) only once you are sure you will not use Terraform here again.
 
@@ -1039,8 +1056,8 @@ data/
 ├── evaluation/     # Test questions for `local-rag eval`
 └── chroma/         # Local vector database
 monitoring/         # Prometheus (+ alerts.yml), Loki, Alloy and Grafana configs + dashboard
-infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC
-deploy/             # compose.prod.yml: the stack the server runs
+infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC, admin server, RDS
+deploy/             # compose.prod.yml: the stack the server runs; create-db-users.sql: the database users
 docs/images/        # Screenshots for this README
 ```
 
