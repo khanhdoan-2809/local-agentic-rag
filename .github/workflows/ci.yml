@@ -24,6 +24,18 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      postgres:
+        image: postgres:17
+        env: # only for this job
+          POSTGRES_DB: rag
+          POSTGRES_PASSWORD: ci-master
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d rag"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       # Set, so the integration tests FAIL (not skip) when Redis is missing.
       REDIS_TEST_URL: redis://localhost:6379/15
@@ -40,6 +52,21 @@ jobs:
             echo "::error::A Dockerfile does not use python:${PY}-slim (.python-version says ${PY})"
             exit 1
           fi
+      - name: Create the database users
+        env:
+          RAG_OWNER_PASSWORD: ci-owner
+          RAG_ADMIN_PASSWORD: ci-admin
+          RAG_CHAT_PASSWORD: ci-chat
+        run: |
+          db() { # db <user> <password> <psql arguments...>
+            docker run --rm -i --network host -e PGPASSWORD="$2" \
+              -e RAG_OWNER_PASSWORD -e RAG_ADMIN_PASSWORD -e RAG_CHAT_PASSWORD \
+              postgres:17 psql -h localhost -U "$1" -d rag -v ON_ERROR_STOP=1 "${@:3}"
+          }
+          db postgres ci-master < deploy/create-db-users.sql
+          db rag_owner "$RAG_OWNER_PASSWORD" -c "SELECT current_user"
+          db rag_admin "$RAG_ADMIN_PASSWORD" -c "SELECT current_user"
+          db rag_chat "$RAG_CHAT_PASSWORD" -c "SELECT current_user"
       - name: Install dependencies from uv.lock
         run: |
           pip install uv==0.13.7  # the same uv as the Dockerfile
@@ -90,3 +117,5 @@ jobs:
         run: terraform init -backend=false
       - name: Validate
         run: terraform validate
+      - name: Test
+        run: terraform test

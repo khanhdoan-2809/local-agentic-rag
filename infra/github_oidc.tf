@@ -20,7 +20,6 @@ resource "aws_iam_role" "deploy" {
   })
 }
 
-# It can only send a shell command to THIS server, and read the result
 resource "aws_iam_role_policy" "deploy" {
   role = aws_iam_role.deploy.id
   policy = jsonencode({
@@ -31,6 +30,7 @@ resource "aws_iam_role_policy" "deploy" {
         Action = "ssm:SendCommand"
         Resource = [
           aws_instance.server.arn,
+          aws_instance.admin.arn,
           "arn:aws:ssm:${var.region}::document/AWS-RunShellScript",
         ]
       },
