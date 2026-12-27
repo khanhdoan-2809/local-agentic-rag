@@ -20,7 +20,7 @@ from ..auth.permissions import Permission, Principal
 from ..auth.service import find_principal_cached
 from ..auth.tokens import AccessTokens
 from ..observability import log_fields, record_chat_failure
-from .errors import ApiError, ErrorCode
+from .errors import ApiError, ErrorCode, not_logged_in
 
 logger = logging.getLogger("rag_assistant.api")
 
@@ -153,12 +153,7 @@ def current_principal(
     )
 
     if principal is None:
-        raise ApiError(
-            status_code=401,
-            code=ErrorCode.INVALID_TOKEN,
-            detail="Not logged in, or the login has ended",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise not_logged_in(ErrorCode.INVALID_TOKEN, "Not logged in, or the login has ended")
 
     return principal
 

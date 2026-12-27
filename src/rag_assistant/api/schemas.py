@@ -83,7 +83,19 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
-class LoginResponse(BaseModel):
+class AccessTokenResponse(BaseModel):
     access_token: str = Field(description="Send it as `Authorization: Bearer <token>`")
     token_type: Literal["bearer"] = "bearer"
     expires_in: int = Field(description="Seconds")
+
+
+class LoginResponse(AccessTokenResponse):
+    refresh_token: str = Field(
+        description="Trade it at POST /auth/refresh for a new pair. Works once: "
+        "a second use ends the login"
+    )
+    refresh_expires_in: int = Field(description="Seconds")
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=200)

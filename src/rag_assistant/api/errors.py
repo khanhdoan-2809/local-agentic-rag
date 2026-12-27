@@ -64,6 +64,7 @@ class ErrorCode(StrEnum):
     INVALID_CREDENTIALS = "invalid_credentials"
     INVALID_TOKEN = "invalid_token"
     PERMISSION_DENIED = "permission_denied"
+    ORIGIN_NOT_ALLOWED = "origin_not_allowed"
     DATABASE_UNAVAILABLE = "database_unavailable"
 
 
@@ -107,6 +108,12 @@ class ApiError(HTTPException):
     ) -> None:
         super().__init__(status_code=status_code, detail=detail, headers=headers)
         self.code = code
+
+
+def not_logged_in(code: ErrorCode, detail: str) -> ApiError:
+    return ApiError(
+        status_code=401, code=code, detail=detail, headers={"WWW-Authenticate": "Bearer"}
+    )
 
 
 def install_error_handlers(app: FastAPI) -> None:

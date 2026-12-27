@@ -136,8 +136,10 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
 | `POST /api/v1/chat` | Yes | Ask a question |
 | `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [List conversations](#list-conversations) |
-| `POST /api/v1/auth/login` | No | Email and password for a 15-minute access token. Needs the [accounts database](#user-accounts-database) |
+| `POST /api/v1/auth/login` | No | Email and password for a 15-minute access token and a refresh token. Needs the [accounts database](#user-accounts-database) |
+| `POST /api/v1/auth/refresh` | No | A refresh token for a new pair of tokens. See [Stay logged in](#stay-logged-in) |
 | `POST /api/v1/auth/logout` | Yes | Ends that login |
+| `POST /api/v1/auth/logout-all` | Yes | Ends all of your logins: other devices and the admin portal too |
 
 Routes marked **Yes** need an access token in the `Authorization: Bearer <token>` header (see [Log in](#log-in)). Without a valid one they answer 401. **Admin** means that other users get 403. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one user return 429 (see [Rate limiting](#rate-limiting)).
 
@@ -152,7 +154,23 @@ $login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/l
 $h = @{ Authorization = "Bearer $($login.access_token)" }
 ```
 
-The other examples use this `$h`. A token lasts 15 minutes, then you log in again. The API checks the user in the database on every request, so logging out, disabling a user or changing their role counts at once. `AUTH_CACHE_TTL_SECONDS` changes that: see [Where the caches live](#where-the-caches-live).
+The other examples use this `$h`. An access token lasts 15 minutes. The API checks the user in the database on every request, so logging out, disabling a user or changing their role counts at once. `AUTH_CACHE_TTL_SECONDS` changes that: see [Where the caches live](#where-the-caches-live).
+
+### Stay logged in
+
+Trade the refresh token for a new pair, without the password:
+
+```powershell
+$body = @{ refresh_token = $login.refresh_token } | ConvertTo-Json
+$login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/refresh -ContentType "application/json" -Body $body
+$h = @{ Authorization = "Bearer $($login.access_token)" }
+```
+
+- **Each refresh token works once.** Always keep the newest one. Using an old one again ends the login, because it means that somebody may have copied it. The log then says `Refresh token used twice: login ended`.
+- **Never send two refreshes at once with the same token**, for the same reason.
+- A login ends after 7 days without a refresh, and always after 30 days.
+
+`local-rag auth cleanup` deletes logins that expired more than a day ago. It only saves space. Run it with `rag_admin` in `DATABASE_URL`: `rag_chat` may not delete logins.
 
 ### List conversations
 
@@ -177,7 +195,7 @@ Each user sees only their own chats. With Redis, a chat leaves the list after `S
 
 ### API contract
 
-`/api/v1/...` is the contract, written down in [docs/openapi.json](docs/openapi.json). Errors have one format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)), sent as `application/problem+json`:
+`/api/v1/...` is the contract, written down in [docs/openapi.json](docs/openapi.json), and in [docs/openapi-admin.json](docs/openapi-admin.json) for the [admin API](#admin-api). Errors have one format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)), sent as `application/problem+json`:
 
 ```json
 {
@@ -193,13 +211,34 @@ Each user sees only their own chats. With Redis, a chat leaves the list after `S
 - **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable`, `history_unavailable` or `database_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
 - **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
 - **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
-- **Changing the API:** a test fails when the code and `docs/openapi.json` differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
+- **Changing the API:** a test fails when the code and its file differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), or `ADMIN_CONTRACT_VERSION` in [admin_main.py](src/rag_assistant/api/admin_main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
 
 ```powershell
 python tools/export_openapi.py
 ```
 
 Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), and [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login.
+
+### Admin API
+
+A second, smaller app for the admin portal, which is still being built. It loads no models and needs no Redis. So far it only has the portal's login:
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/auth/browser/login` | Admins only. Returns an access token, and puts the refresh token in a cookie that page scripts can't read |
+| `POST /api/v1/auth/browser/refresh` | Uses the cookie, replaces it, and returns a new access token |
+| `POST /api/v1/auth/browser/logout` | Ends the login and deletes the cookie |
+
+These answer 403 unless the `Origin` header is exactly `ADMIN_ORIGIN`, so that another website can't use the cookie.
+
+```powershell
+$env:DATABASE_URL = "postgresql://rag_admin:dev-admin@127.0.0.1:5432/rag"
+$env:ADMIN_ORIGIN = "http://localhost:8001"
+$env:JWT_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
+uvicorn rag_assistant.api.admin_main:app --port 8001
+```
+
+Use a new terminal, because these settings replace the ones in `.env`. **Give each API its own `JWT_SECRET`**, so that neither can sign tokens for the other. Each one refuses the other's tokens in any case.
 
 ## Run with Docker
 
@@ -400,9 +439,9 @@ flowchart LR
     U -->|"Authorization: Bearer token<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
 ```
 
-The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The token stays on the Streamlit server and never reaches the browser.**
+The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The tokens stay on the Streamlit server and never reach the browser.**
 
-- A login lasts 15 minutes. After that, the form comes back, and once you log in again, the question you had just asked gets its answer.
+- The page refreshes its login by itself. After 7 days without use, or 30 days in all, the form comes back, and once you log in again, the question you had just asked gets its answer.
 - Each browser tab has its own login, and reloading the page brings the form back.
 - Asking the same question again returns the saved answer in milliseconds, with its sources. See [Caching](#caching) for when that happens.
 - Errors are shown as plain messages: a wrong password (401), an ingest by someone who is not an admin (403), too many requests with the wait time (429), or a timeout (504).
@@ -1056,15 +1095,15 @@ Once the database exists, Terraform refuses this, so the accounts cannot be dele
 
 PostgreSQL holds the user accounts and their logins. With `DATABASE_URL`, `JWT_SECRET` is required. Without `DATABASE_URL` nobody can log in: every route that needs a login answers 503, and `/ready` is 503 with `"database": "off"`. The admin portal is still being built ([plan](docs/plans/admin-portal-implementation-plan.md)).
 
-The `users` and `auth_sessions` tables are defined in `db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist and `rag_chat` has the rights below, a real login fails.
+The `users`, `auth_sessions` and `refresh_tokens` tables are defined in `db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist with the rights below, a real login fails.
 
 Each part of the app logs in as its own database user:
 
 | User | Used by | Rights it needs |
 |---|---|---|
 | `rag_owner` | You, by hand | Owns the tables |
-| `rag_admin` | The admin API (not built yet) | None yet |
-| `rag_chat` | The API | `users`: read, and change `last_login_at` and `updated_at`. `auth_sessions`: read, add, and change `revoked_at`. It can't change a role or a password |
+| `rag_admin` | The [admin API](#admin-api), and `local-rag auth cleanup` | The same as `rag_chat`, and delete in `auth_sessions` |
+| `rag_chat` | The API | `users`: read, and change `last_login_at` and `updated_at`. `auth_sessions`: read, add, and change `revoked_at`. `refresh_tokens`: read, add, and change `used_at`. It can't change a role or a password |
 
 - [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the PostgreSQL volume is empty. If you started PostgreSQL before that file existed, delete the volume first.
 
@@ -1072,8 +1111,8 @@ Each part of the app logs in as its own database user:
 
 ```text
 src/rag_assistant/
-├── api/            # FastAPI app: routes, API versions, error format, request and response bodies
-├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs)
+├── api/            # FastAPI apps (main.py: chat, admin_main.py: admin): routes, API versions, error format, request and response bodies
+├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs, auth)
 ├── application.py  # Builds and wires every component once
 ├── config.py       # Settings from .env
 ├── models.py       # Shared data types (chunks, sources, results)
@@ -1081,7 +1120,7 @@ src/rag_assistant/
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
-├── auth/           # Login: passwords, access tokens, sessions, roles
+├── auth/           # Login: passwords, access and refresh tokens, sessions, roles
 ├── db/             # PostgreSQL: connection pool, tables
 ├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
 ├── cache/          # Redis / in-memory caching
@@ -1090,7 +1129,7 @@ src/rag_assistant/
 └── security/       # Rate limiting, concurrent-chat limit
 ui/                 # Streamlit chat page (own Dockerfile)
 tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py, export_openapi.py
-docs/openapi.json   # The API contract (generated, checked by a test)
+docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
 docs/adr/           # Why we decided things
 data/
 ├── documents/      # Your files

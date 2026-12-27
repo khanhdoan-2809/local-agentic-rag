@@ -120,6 +120,20 @@ def _log_level_from_env(default: str = "INFO") -> str:
     return value
 
 
+def _admin_origin_from_env() -> str:
+    """Exactly what a browser sends as `Origin`: no path, and no slash at the end."""
+
+    value = os.getenv("ADMIN_ORIGIN", "").strip().lower()
+
+    if value and not re.fullmatch(r"https?://[^/?#\s]+", value):
+        raise ValueError(
+            "ADMIN_ORIGIN must be a scheme and a host, like https://admin.example.com; "
+            f"received {value!r}"
+        )
+
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Application configuration, read from environment variables / .env."""
@@ -177,7 +191,10 @@ class Settings:
     auth_cache_ttl_seconds: int = 0
 
     database_url: str = field(default="", repr=False)
+    # Each API has its own, so neither can sign tokens for the other.
     jwt_secret: str = field(default="", repr=False)
+    # The portal's address. Only the admin API uses it.
+    admin_origin: str = ""
 
     rate_limit_per_minute: int = 0
 
@@ -267,6 +284,7 @@ class Settings:
             auth_cache_ttl_seconds=_int_from_env("AUTH_CACHE_TTL_SECONDS", 0, minimum=0),
             database_url=os.getenv("DATABASE_URL", "").strip(),
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
+            admin_origin=_admin_origin_from_env(),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),

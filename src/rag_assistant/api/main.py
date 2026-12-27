@@ -1,9 +1,10 @@
 """
-The FastAPI app: startup and shutdown, request logging and metrics, routers.
+The chat API: startup and shutdown, routers. The admin API is api/admin_main.py.
 
 The endpoints live in api/routes/, the dependencies they share in
 api/dependencies.py, the bodies in api/schemas.py, the error format in
-api/errors.py and the API versions in api/versioning.py.
+api/errors.py, the API versions in api/versioning.py, and request logging
+and metrics in api/base.py.
 """
 
 from __future__ import annotations
@@ -12,48 +13,24 @@ import asyncio
 import logging
 import os
 import threading
-import time
 from contextlib import asynccontextmanager
 from functools import cache
-from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 
 from ..application import Application
 from ..config import Settings
 from ..jobs import QueueStatsSampler
-from ..observability import (
-    bounded_method,
-    bounded_route,
-    clean_request_id,
-    end_request,
-    get_timings,
-    log_fields,
-    record_http_request,
-    setup_logging,
-    start_request,
-)
+from ..observability import log_fields, setup_logging
 from . import dependencies
-from .errors import install_error_handlers, use_problem_media_type
+from .base import RagAPI, log_and_measure_requests, route_paths
+from .errors import install_error_handlers
 from .routes import auth, chat, conversations, health, ingest, jobs
-from .versioning import (
-    LEGACY_PREFIX,
-    V1_PREFIX,
-    deprecation_headers,
-    is_legacy,
-    version_prefix,
-)
+from .versioning import LEGACY_PREFIX, V1_PREFIX
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
 logger = logging.getLogger("rag_assistant.api")
-
-# Docker checks /health every 30 s and Prometheus scrapes /metrics every 15 s:
-# log them only at DEBUG to keep the logs readable.
-QUIET_PATHS = {"/health", "/metrics"}
-
-# Not counted in the HTTP metrics: scrapes would drown out real traffic.
-UNMEASURED_PATHS = {"/metrics"}
 
 # On shutdown in thread mode, how long the API waits for the job the ingest
 # worker is running. A deploy sends SIGTERM and Docker kills the container
@@ -168,17 +145,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.3.0"
-
-
-class RagAPI(FastAPI):
-
-    def openapi(self) -> dict[str, Any]:
-        if self.openapi_schema is None:
-            use_problem_media_type(super().openapi())
-
-        return super().openapi()
-
+CONTRACT_VERSION = "1.4.0"
 
 app = RagAPI(
     title="Local Agentic RAG API",
@@ -214,111 +181,20 @@ for router in V1_ONLY_ROUTERS:
 install_error_handlers(app)
 
 
-def _elapsed_ms(started: float) -> float:
-
-    return round((time.perf_counter() - started) * 1000, 1)
-
-
 @cache
 def _known_routes() -> frozenset[str]:
     # FastAPI keeps each included router as ONE entry in app.routes, without
     # its paths, so read them from the routers as well. Missing here, a route's
     # metrics would all be labelled "other".
-    mounted = [("", app.routes), ("", health.router.routes)]
+    paths = route_paths(app) | route_paths(health.router)
 
     for router in API_ROUTERS:
-        mounted += [(V1_PREFIX, router.routes), (LEGACY_PREFIX, router.routes)]
+        paths |= route_paths(router, V1_PREFIX) | route_paths(router, LEGACY_PREFIX)
 
     for router in V1_ONLY_ROUTERS:
-        mounted.append((V1_PREFIX, router.routes))
+        paths |= route_paths(router, V1_PREFIX)
 
-    # getattr, not hasattr: the type checker can't narrow BaseRoute on hasattr.
-    return frozenset(
-        prefix + path
-        for prefix, routes in mounted
-        for route in routes
-        if isinstance(path := getattr(route, "path", None), str)
-    )
+    return frozenset(paths)
 
 
-def _route_template(request: Request) -> str | None:
-    """The matched route with its version, e.g. "/api/v1/jobs/{job_id}"."""
-
-    path = getattr(request.scope.get("route"), "path", None)
-
-    if path is None:
-        return None
-
-    # The route object knows only "/jobs/{job_id}". Without the prefix, old and
-    # new paths would share one metrics label, and nobody could see whether the
-    # old ones are still used.
-    return version_prefix(request.url.path) + path
-
-
-def _record_metrics(request: Request, status: int, started: float) -> None:
-
-    # The matched route's template, not the raw URL: one label for every job
-    # ID, so the metric's series stay bounded.
-    path = _route_template(request) or request.url.path
-
-    if path in UNMEASURED_PATHS:
-        return
-
-    record_http_request(
-        method=bounded_method(request.method),
-        route=bounded_route(path, _known_routes()),
-        status=status,
-        seconds=time.perf_counter() - started,
-    )
-
-
-@app.middleware("http")
-async def log_requests(request: Request, call_next):
-    request_id = clean_request_id(request.headers.get("X-Request-ID"))
-    # For the crash handler, which runs after end_request() below.
-    request.state.request_id = request_id
-    tokens = start_request(request_id)
-    started = time.perf_counter()
-
-    try:
-        response = await call_next(request)
-
-    except Exception:
-        _record_metrics(request, 500, started)
-
-        logger.exception(
-            "Request crashed",
-            extra=log_fields(
-                method=request.method,
-                path=request.url.path,
-                duration_ms=_elapsed_ms(started),
-            ),
-        )
-        raise
-
-    else:
-        response.headers["X-Request-ID"] = request_id
-
-        if is_legacy(request.url.path) and _route_template(request):
-            response.headers.update(deprecation_headers(request.url.path))
-
-        _record_metrics(request, response.status_code, started)
-
-        level = logging.DEBUG if request.url.path in QUIET_PATHS else logging.INFO
-
-        logger.log(
-            level,
-            "Request completed",
-            extra=log_fields(
-                method=request.method,
-                path=request.url.path,
-                status=response.status_code,
-                duration_ms=_elapsed_ms(started),
-                timings_ms=get_timings(),
-            ),
-        )
-
-        return response
-
-    finally:
-        end_request(tokens)
+log_and_measure_requests(app, _known_routes)

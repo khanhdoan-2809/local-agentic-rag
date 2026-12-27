@@ -45,7 +45,7 @@ class User(Base):
 
 
 class AuthSession(Base):
-    """One login. Logging out ends it."""
+    """One login, with all the refresh tokens it has had. Logging out ends it."""
 
     __tablename__ = "auth_sessions"
     __table_args__ = (CheckConstraint("app IN ('chat', 'admin')", name="app"),)
@@ -58,3 +58,18 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     expires_at: Mapped[datetime]
     revoked_at: Mapped[datetime | None]
+
+
+class RefreshToken(Base):
+    """Works once. Used ones are kept: seeing one again means that somebody copied it."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("auth_sessions.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]

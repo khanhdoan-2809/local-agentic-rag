@@ -1,6 +1,6 @@
 # Admin Portal: implementation plan
 
-Status: 2026-12-26. M0 and M1 are written, and nothing is applied to AWS. The rest is not built.
+Status: 2026-12-27. The code of M0 to M3 is written, and nothing is applied to AWS. The rest is not built.
 
 This plan builds on [auth.md](auth.md). auth.md stays the design for identity: users, passwords, tokens, permissions and data isolation. This file covers what the portal adds, and the order to build both. **Where the two disagree, [section 3](#3-changes-to-authmd) wins.**
 
@@ -379,10 +379,11 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 ### M3. Refresh and browser login (auth.md phase 3)
 
-- [ ] Refresh rotation, reuse detection, logout everywhere, cleanup command
-- [ ] Streamlit refreshes its tokens
-- [ ] `admin_main.py` with the three browser endpoints, cookie and `Origin` checks
-- [ ] Sessions tied to one app, with separate JWT secrets
+- [x] Refresh rotation, reuse detection, logout everywhere, cleanup command
+- [x] Streamlit refreshes its tokens
+- [x] `admin_main.py` with the three browser endpoints, cookie and `Origin` checks
+- [x] Sessions tied to one app, with separate JWT secrets
+- [x] The `refresh_tokens` table and its rights in the local database: set up by hand as `rag_owner`, not by the code
 
 **Done when** replaying an old refresh token ends the session, a wrong or missing `Origin` is refused, no browser response body contains a refresh token, and each API refuses the other's tokens.
 

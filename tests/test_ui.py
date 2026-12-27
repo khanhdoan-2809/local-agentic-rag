@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import json as jsonlib
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,36 @@ class ScriptedAPI:
 
     def __init__(self) -> None:
         self.tokens: set[str] = set()
+        self.refresh_tokens: set[str] = set()  # not used yet
+        self.given_out = 0
         self.questions: list[tuple[str, str | None]] = []
         self.down = False
+        self.during_refresh: Callable[[], None] = lambda: None
+        self.refresh_status = 200
+
+    def end_login(self) -> None:
+        self.tokens.clear()
+        self.refresh_tokens.clear()
+
+    def new_pair(self, email: str) -> Any:
+        self.given_out += 1
+        pair = {"access_token": f"{email}-{self.given_out}", "expires_in": 900}
+        pair |= {"refresh_token": f"r-{pair['access_token']}", "refresh_expires_in": 604800}
+        self.tokens.add(pair["access_token"])
+        self.refresh_tokens.add(pair["refresh_token"])
+        return reply(200, pair)
+
+    def refresh(self, token: str) -> Any:
+        if self.refresh_status != 200:
+            return reply(self.refresh_status, {"detail": "Database unavailable"})
+
+        if token not in self.refresh_tokens:
+            self.end_login()  # as the real API does when it sees a used one
+            return reply(401, {"detail": "Invalid refresh token"})
+
+        self.refresh_tokens.remove(token)
+        self.during_refresh()
+        return self.new_pair("refreshed")
 
     def request(self, method: str, url: str, json: Any = None, headers=None, timeout=None) -> Any:
         if self.down:
@@ -45,15 +74,16 @@ class ScriptedAPI:
             if json["password"] != "right":
                 return reply(401, {"detail": "Invalid email or password"})
 
-            token = f"{json['email']}-{len(self.tokens)}"
-            self.tokens.add(token)
-            return reply(200, {"access_token": token, "expires_in": 900})
+            return self.new_pair(json["email"])
+
+        if path == "/api/v1/auth/refresh":
+            return self.refresh(json["refresh_token"])
 
         if token not in self.tokens:
             return reply(401, {"detail": "Invalid token"})
 
         if path == "/api/v1/auth/logout":
-            self.tokens.remove(token)
+            self.end_login()
             return reply(204)
 
         if path == "/api/v1/ingest":
@@ -146,7 +176,7 @@ def test_chat_continues_in_the_same_conversation(page, server):
 def test_a_question_cut_off_by_the_end_of_the_login_is_answered_after_it(page, server):
     log_in(page)
     ask(page, "one")
-    server.tokens.clear()  # 15 minutes later
+    server.end_login()
     ask(page, "two")
 
     assert "Phiên đăng nhập đã kết thúc" in page.info[0].value
@@ -158,10 +188,56 @@ def test_a_question_cut_off_by_the_end_of_the_login_is_answered_after_it(page, s
     assert server.questions == [("one", None), ("two", "chat-1")]
 
 
+def test_after_15_minutes_the_page_refreshes_the_login_by_itself(page, server):
+    log_in(page)
+
+    for question in ("one", "two"):  # twice: the second needs the new refresh token
+        server.tokens.clear()
+        ask(page, question)
+
+    assert shown(page) == ["one", "Answer to: one", "two", "Answer to: two"]
+    assert server.questions == [("one", None), ("two", "chat-1")]
+    assert server.given_out == 3
+
+
+def test_a_click_during_a_refresh_does_not_lose_the_new_token(page, server):
+    # Streamlit then stops the script at its next access to st.session_state.
+    scriptrunner = importlib.import_module("streamlit.runtime.scriptrunner")
+
+    def click_something() -> None:
+        requests_of_the_page = scriptrunner.get_script_run_ctx().script_requests
+        requests_of_the_page.request_rerun(scriptrunner.RerunData())
+
+    log_in(page)
+    server.tokens.clear()
+    server.during_refresh = click_something
+    ask(page, "one")
+    server.during_refresh = lambda: None
+    server.tokens.clear()
+    ask(page, "two")
+
+    assert not page.info  # still logged in
+    assert shown(page)[-1] == "Answer to: two"
+
+
+def test_a_failed_refresh_does_not_end_the_login(page, server):
+    log_in(page)
+    server.tokens.clear()
+    server.refresh_status = 503
+    ask(page, "one")
+
+    assert "Máy chủ đang bận" in page.error[0].value
+
+    server.refresh_status = 200
+    ask(page, "two")
+
+    assert shown(page)[-1] == "Answer to: two"
+
+
 def test_someone_else_never_sees_the_last_chat(page, server):
     log_in(page)
     ask(page, "my salary is 10")
-    server.tokens.clear()
+    server.end_login()
     ask(page, "can I get a loan?")
 
     log_in(page, "binh@example.com")

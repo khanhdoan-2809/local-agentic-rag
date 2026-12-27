@@ -26,7 +26,7 @@ jobs:
           --health-retries 10
       postgres:
         image: postgres:17
-        env: # only for this job
+        env:
           POSTGRES_DB: rag
           POSTGRES_PASSWORD: ci-master
         ports:
@@ -113,8 +113,8 @@ jobs:
       - uses: hashicorp/setup-terraform@v4
       - name: Format
         run: terraform fmt -check -recursive
-      # -backend=false: only download the provider. No state, no AWS login.
       - name: Init
+        # only download the provider. No state, no AWS login.
         run: terraform init -backend=false
       - name: Validate
         run: terraform validate
