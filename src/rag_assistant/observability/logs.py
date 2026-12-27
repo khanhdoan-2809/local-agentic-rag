@@ -1,6 +1,6 @@
 """
 Rule: log IDs, counts, lengths and timings. Never log question or answer
-text, document text, API keys or request headers.
+text, document text, passwords, tokens or request headers.
 """
 
 from __future__ import annotations

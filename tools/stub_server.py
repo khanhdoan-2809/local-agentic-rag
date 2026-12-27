@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ import uvicorn  # noqa: E402
 from fakes import build_app, cite_first_evidence, make_settings  # noqa: E402
 
 from rag_assistant import api  # noqa: E402
+from rag_assistant.auth.permissions import Principal, Role  # noqa: E402
 
 DOCUMENT = """# Loan Policy
 
@@ -98,6 +100,9 @@ def main() -> None:
 
     # The test seam: every route reads the Application through this module.
     api.dependencies.get_application = lambda: app
+    # No accounts here: every caller is the same admin.
+    admin = Principal(uuid.uuid4(), uuid.uuid4(), Role.ADMIN)
+    api.app.dependency_overrides[api.dependencies.current_principal] = lambda: admin
     print(
         f"Stub API on http://127.0.0.1:{args.port}: LLM sleeps {args.llm_seconds} s, "
         f"max {args.max_chats or 'unlimited'} chats at once. Data in {workdir}"

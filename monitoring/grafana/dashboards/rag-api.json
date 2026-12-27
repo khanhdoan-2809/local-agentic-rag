@@ -168,7 +168,7 @@
       "type": "bargauge",
       "title": "Average time per step (slowest first)",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 7},
+      "gridPos": {"x": 0, "y": 20, "w": 18, "h": 7},
       "targets": [
         {
           "expr": "sort_desc(sum by (step) (increase(rag_step_duration_seconds_sum[$__range])) / (sum by (step) (increase(rag_step_duration_seconds_count[$__range])) > 0))",
@@ -196,6 +196,57 @@
           "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]}
         },
         "overrides": []
+      }
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "Login cache",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 18, "y": 20, "w": 6, "h": 7},
+      "targets": [
+        {
+          "expr": "sum(increase(rag_login_checks_total{cache_hit=\"true\"}[$__range])) / (sum(increase(rag_login_checks_total[$__range])) > 0)",
+          "instant": true,
+          "legendFormat": "Hit ratio",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "A"
+        },
+        {
+          "expr": "round(sum(increase(rag_login_checks_total{cache_hit=\"true\"}[$__range])))",
+          "instant": true,
+          "legendFormat": "Hits",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "B"
+        },
+        {
+          "expr": "round(sum(increase(rag_login_checks_total{cache_hit=\"false\"}[$__range])))",
+          "instant": true,
+          "legendFormat": "Misses",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "refId": "C"
+        }
+      ],
+      "description": "Login checks over the selected time range. A miss asks PostgreSQL. All 0 and no ratio: AUTH_CACHE_TTL_SECONDS is 0 (off), or nobody called the API. Only misses: Redis is down, or requests come further apart than the TTL.",
+      "options": {
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}
+      },
+      "fieldConfig": {
+        "defaults": {"unit": "short", "color": {"mode": "fixed", "fixedColor": "text"}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Hit ratio"},
+            "properties": [
+              {"id": "unit", "value": "percentunit"},
+              {"id": "decimals", "value": 0},
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}
+            ]
+          }
+        ]
       }
     },
     {

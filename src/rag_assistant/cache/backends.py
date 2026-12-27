@@ -1,7 +1,7 @@
 """Where cached values live: in process memory or in Redis.
 
 Both backends satisfy the Cache protocol (interfaces.py):
-get, get_many, set, set_many, stats.
+get, get_many, set, set_many, delete, stats.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from ..interfaces import Cache
+from .fail_fast import FailFastPool
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,11 @@ class TTLCache:
 
         for key, value in items.items():
             self.set(key, value)
+
+    def delete(self, key: str) -> None:
+
+        with self._lock:
+            self._data.pop(key, None)
 
     def stats(self) -> dict[str, Any]:
 
@@ -222,6 +228,15 @@ class RedisCache:
             logger.warning("Redis write failed, value not cached: %s", exc)
             self._count(0, 0, errors=1)
 
+    def delete(self, key: str) -> None:
+
+        try:
+            self.client.delete(self._key(key))
+
+        except RedisError as exc:
+            logger.warning("Redis delete failed, value stays until its TTL ends: %s", exc)
+            self._count(0, 0, errors=1)
+
     def stats(self) -> dict[str, Any]:
 
         with self._lock:
@@ -241,10 +256,12 @@ def create_redis_client(redis_url: str) -> Redis | None:
         return None
 
     # Short timeouts: a slow cache must never make a request slower than no cache.
-    return Redis.from_url(
-        redis_url,
-        socket_timeout=0.5,
-        socket_connect_timeout=0.5,
+    return Redis(
+        connection_pool=FailFastPool.from_url(
+            redis_url,
+            socket_timeout=0.5,
+            socket_connect_timeout=0.5,
+        )
     )
 
 

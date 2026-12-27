@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from redis.exceptions import RedisError
 
 from ...application import Application
+from ...auth.permissions import Permission
 from ...jobs import Job
 from ...observability import log_fields
 from .. import dependencies
@@ -30,12 +31,18 @@ router = APIRouter()
     "/ingest",
     status_code=202,
     response_model=JobResponse,
+    dependencies=[Depends(dependencies.require_permission(Permission.CORPUS_MANAGE))],
     responses=error_responses(
         {
             400: [ErrorCode.PATH_NOT_ALLOWED],
+            403: [ErrorCode.PERMISSION_DENIED],
             404: [ErrorCode.DOCUMENT_NOT_FOUND],
             429: [ErrorCode.RATE_LIMITED],
-            503: [ErrorCode.QUEUE_FULL, ErrorCode.QUEUE_UNAVAILABLE],
+            503: [
+                ErrorCode.QUEUE_FULL,
+                ErrorCode.QUEUE_UNAVAILABLE,
+                ErrorCode.DATABASE_UNAVAILABLE,
+            ],
         }
     ),
 )

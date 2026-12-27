@@ -3,7 +3,7 @@
   "info": {
     "title": "Local Agentic RAG API",
     "description": "Local document search and grounded chat powered by Ollama.",
-    "version": "1.1.0"
+    "version": "1.3.0"
   },
   "paths": {
     "/health": {
@@ -80,7 +80,17 @@
             }
           },
           "401": {
-            "description": "Unauthorized: `invalid_api_key`",
+            "description": "Unauthorized: `invalid_token`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: `permission_denied`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -130,7 +140,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable: `queue_full`, `queue_unavailable`",
+            "description": "Service Unavailable: `queue_full`, `queue_unavailable`, `database_unavailable`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -142,7 +152,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "HTTPBearer": []
           }
         ]
       }
@@ -154,7 +164,7 @@
         "operationId": "get_job_api_v1_jobs__job_id__get",
         "security": [
           {
-            "APIKeyHeader": []
+            "HTTPBearer": []
           }
         ],
         "parameters": [
@@ -180,7 +190,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized: `invalid_api_key`",
+            "description": "Unauthorized: `invalid_token`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -220,7 +230,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable: `queue_unavailable`",
+            "description": "Service Unavailable: `queue_unavailable`, `database_unavailable`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -268,7 +278,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized: `invalid_api_key`",
+            "description": "Unauthorized: `invalid_token`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -318,7 +328,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable: `server_busy`",
+            "description": "Service Unavailable: `server_busy`, `database_unavailable`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -340,7 +350,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "HTTPBearer": []
           }
         ]
       }
@@ -361,7 +371,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized: `invalid_api_key`",
+            "description": "Unauthorized: `invalid_token`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -391,7 +401,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable: `history_unavailable`",
+            "description": "Service Unavailable: `history_unavailable`, `database_unavailable`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -403,7 +413,131 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Login",
+        "operationId": "login_api_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: `invalid_credentials`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity: `validation_failed`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error: `internal_error`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable: `database_unavailable`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "Logout",
+        "operationId": "logout_api_v1_auth_logout_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthorized: `invalid_token`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity: `validation_failed`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error: `internal_error`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable: `database_unavailable`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
           }
         ]
       }
@@ -562,7 +696,11 @@
           "not_found",
           "method_not_allowed",
           "http_error",
-          "internal_error"
+          "internal_error",
+          "invalid_credentials",
+          "invalid_token",
+          "permission_denied",
+          "database_unavailable"
         ],
         "title": "ErrorCode"
       },
@@ -690,6 +828,55 @@
         ],
         "title": "JobResponse"
       },
+      "LoginRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest"
+      },
+      "LoginResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token",
+            "description": "Send it as `Authorization: Bearer <token>`"
+          },
+          "token_type": {
+            "type": "string",
+            "const": "bearer",
+            "title": "Token Type",
+            "default": "bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in"
+        ],
+        "title": "LoginResponse"
+      },
       "Problem": {
         "properties": {
           "type": {
@@ -785,11 +972,10 @@
       }
     },
     "securitySchemes": {
-      "APIKeyHeader": {
-        "type": "apiKey",
-        "description": "API key from the API_KEYS setting",
-        "in": "header",
-        "name": "X-API-Key"
+      "HTTPBearer": {
+        "type": "http",
+        "description": "Access token from POST /auth/login",
+        "scheme": "bearer"
       }
     }
   }

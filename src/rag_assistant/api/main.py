@@ -35,7 +35,7 @@ from ..observability import (
 )
 from . import dependencies
 from .errors import install_error_handlers, use_problem_media_type
-from .routes import chat, conversations, health, ingest, jobs
+from .routes import auth, chat, conversations, health, ingest, jobs
 from .versioning import (
     LEGACY_PREFIX,
     V1_PREFIX,
@@ -168,7 +168,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.1.0"
+CONTRACT_VERSION = "1.3.0"
 
 
 class RagAPI(FastAPI):
@@ -198,6 +198,7 @@ app = RagAPI(
 # So /health and /metrics are `async def` and do no blocking work: they keep
 # answering even when every thread is busy with chats.
 API_ROUTERS = (ingest.router, jobs.router, chat.router, conversations.router)
+V1_ONLY_ROUTERS = (auth.router,)
 
 # Probes and scrapes have no version: Docker and Prometheus call fixed paths.
 app.include_router(health.router)
@@ -206,6 +207,9 @@ for router in API_ROUTERS:
     app.include_router(router, prefix=V1_PREFIX)
     # The old paths: still served, but not in the contract for new clients.
     app.include_router(router, prefix=LEGACY_PREFIX, include_in_schema=False)
+
+for router in V1_ONLY_ROUTERS:
+    app.include_router(router, prefix=V1_PREFIX)
 
 install_error_handlers(app)
 
@@ -224,6 +228,9 @@ def _known_routes() -> frozenset[str]:
 
     for router in API_ROUTERS:
         mounted += [(V1_PREFIX, router.routes), (LEGACY_PREFIX, router.routes)]
+
+    for router in V1_ONLY_ROUTERS:
+        mounted.append((V1_PREFIX, router.routes))
 
     # getattr, not hasattr: the type checker can't narrow BaseRoute on hasattr.
     return frozenset(

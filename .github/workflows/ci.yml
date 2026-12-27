@@ -37,8 +37,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      # Set, so the integration tests FAIL (not skip) when Redis is missing.
       REDIS_TEST_URL: redis://localhost:6379/15
+      DATABASE_TEST_URL: postgresql://postgres:ci-master@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -70,8 +70,9 @@ jobs:
       - name: Install dependencies from uv.lock
         run: |
           pip install uv==0.13.7  # the same uv as the Dockerfile
-          # The exact versions in uv.lock: the same list the Docker image installs.
-          uv export --locked --extra dev --no-emit-project --no-hashes --no-annotate > all.txt
+          # The exact versions in uv.lock: the same list the Docker image installs,
+          # plus the test tools and Streamlit (tests/test_ui.py).
+          uv export --locked --extra dev --extra ui --no-emit-project --no-hashes --no-annotate > all.txt
           # CPU-only torch first: the default Linux build pulls several GB of CUDA libraries.
           TORCH=$(sed -n 's/^torch==\([^ ;]*\).*/\1/p' all.txt | head -n 1)
           uv pip install --system "torch==$TORCH" --index-url https://download.pytorch.org/whl/cpu

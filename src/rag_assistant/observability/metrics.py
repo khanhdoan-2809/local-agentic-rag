@@ -62,6 +62,12 @@ CHAT_FAILURES = Counter(
     ["reason"],
 )
 
+LOGIN_CHECKS = Counter(
+    "rag_login_checks_total",
+    "Login checks while the login cache is on, split by whether it had the answer.",
+    ["cache_hit"],
+)
+
 # ---------- Ingest jobs ----------
 # Two sources, each for what it knows best:
 # - EVENTS (a job finished, a retry) are counted by the worker when they happen.
@@ -131,6 +137,7 @@ def _create_label_values() -> None:
     # pre-initialize all Prometheus label
     for cache_hit in ("true", "false"):
         CHATS.labels(cache_hit=cache_hit)
+        LOGIN_CHECKS.labels(cache_hit=cache_hit)
 
     for reason in CHAT_FAILURE_REASONS:
         CHAT_FAILURES.labels(reason=reason)
@@ -164,6 +171,10 @@ def record_step(step: str, seconds: float) -> None:
 
 def record_chat(cache_hit: bool) -> None:
     CHATS.labels(cache_hit="true" if cache_hit else "false").inc()
+
+
+def record_login_check(cache_hit: bool) -> None:
+    LOGIN_CHECKS.labels(cache_hit="true" if cache_hit else "false").inc()
 
 
 def record_chat_failure(reason: str) -> None:

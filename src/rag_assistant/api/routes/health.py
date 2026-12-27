@@ -8,6 +8,7 @@ import urllib.request
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
+from ...db import database_is_up
 from ...observability import render_metrics
 from .. import dependencies
 
@@ -72,6 +73,11 @@ def ready() -> JSONResponse:
         except Exception as exc:
             checks["llm"] = f"unreachable: {exc}"
 
+    if application.db_engine is None:
+        checks["database"] = "off"
+    else:
+        checks["database"] = "ok" if database_is_up(application.db_engine) else "unreachable"
+
     # Not ready while the models are still loading. "failed" does not block:
     # the checks above (or the logs) show what is wrong.
     checks["warmup"] = getattr(application, "warmup_status", "off")
@@ -80,6 +86,7 @@ def ready() -> JSONResponse:
         checks["vector_store"] == "ok"
         and checks["llm"] == "ok"
         and checks.get("indexed_chunks", 0) > 0
+        and checks["database"] == "ok"
         and checks["warmup"] not in ("pending", "running")
     )
     return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, **checks})

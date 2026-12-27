@@ -1,6 +1,6 @@
 -- Creates the three database users the app logs in with
 --
---   rag_owner   migrations and create-admin: owns the tables
+--   rag_owner   owns the tables
 --   rag_admin   the admin API
 --   rag_chat    the chat API
 --

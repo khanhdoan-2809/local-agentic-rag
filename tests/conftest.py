@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import os
+import uuid
 
 import pytest
 from fakes import build_app, make_settings
+from fastapi import Request
+
+from rag_assistant import api
+from rag_assistant.api.routes import health
+from rag_assistant.auth.permissions import Principal, Role
 
 # Chroma is imported lazily inside ChromaStore, so this is set before Chroma loads.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
@@ -26,6 +32,29 @@ Every downstream service call must set a timeout and retry at most twice with ba
 ## Logging
 Never write passwords, tokens or full card numbers to application logs.
 """
+
+
+def person(role: Role) -> Principal:
+    return Principal(uuid.uuid4(), uuid.uuid4(), role)
+
+
+PEOPLE = {
+    "alice": person(Role.ADMIN),
+    "bob": person(Role.ADMIN),
+    "reader": person(Role.USER),
+}
+
+
+@pytest.fixture(autouse=True)
+def logged_in():
+    """API tests need no database: they call as alice, or as `Authorization: Bearer <name>`."""
+
+    def caller(request: Request) -> Principal:
+        return PEOPLE[request.headers.get("Authorization", "Bearer alice").removeprefix("Bearer ")]
+
+    api.app.dependency_overrides[api.dependencies.current_principal] = caller
+    yield
+    api.app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -54,3 +83,10 @@ def indexed_app(app, documents):
     """App with the two sample files already ingested."""
     app.ingestion.ingest()
     return app
+
+
+@pytest.fixture
+def database_up(monkeypatch, app):
+    """For /ready: a database that answers."""
+    app.db_engine = object()
+    monkeypatch.setattr(health, "database_is_up", lambda engine: True)

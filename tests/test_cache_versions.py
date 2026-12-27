@@ -6,13 +6,19 @@ A key without it lets new code read values that old code wrote.
 from __future__ import annotations
 
 import json
+import uuid
 
 import numpy as np
 from fakes import make_settings
 
 from rag_assistant.application import Application
-from rag_assistant.cache import RedisCache, dump_answer, dump_vector
-from rag_assistant.cache.versions import ANSWER_CACHE_VERSION, EMBEDDING_CACHE_VERSION
+from rag_assistant.auth.permissions import Principal, Role
+from rag_assistant.cache import RedisCache, dump_answer, dump_principal, dump_vector
+from rag_assistant.cache.versions import (
+    ANSWER_CACHE_VERSION,
+    AUTH_CACHE_VERSION,
+    EMBEDDING_CACHE_VERSION,
+)
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(
@@ -35,7 +41,7 @@ def test_both_redis_caches_have_a_version_in_their_keys(tmp_path):
     assert app.embedder.cache.namespace == f"rag:embedding:v{EMBEDDING_CACHE_VERSION}"
 
 
-# These two fail when the stored format changes. Then: raise the version in
+# These fail when the stored format changes. Then: raise the version in
 # cache/versions.py, and update the version and the value here.
 
 
@@ -64,3 +70,16 @@ def test_a_new_vector_format_needs_a_new_version():
     stored = dump_vector(np.array([1.0, -2.0]))
 
     assert (EMBEDDING_CACHE_VERSION, stored) == (1, b"\x00\x00\x80?\x00\x00\x00\xc0")
+
+
+def test_a_new_login_format_needs_a_new_version():
+    principal = Principal(uuid.UUID(int=1), uuid.UUID(int=2), Role.ADMIN)
+
+    assert (AUTH_CACHE_VERSION, json.loads(dump_principal(principal))) == (
+        1,
+        {
+            "user_id": "00000000-0000-0000-0000-000000000001",
+            "session_id": "00000000-0000-0000-0000-000000000002",
+            "role": "admin",
+        },
+    )

@@ -27,7 +27,7 @@ router = APIRouter()
     responses=error_responses(
         {
             404: [ErrorCode.JOB_NOT_FOUND],
-            503: [ErrorCode.QUEUE_UNAVAILABLE],
+            503: [ErrorCode.QUEUE_UNAVAILABLE, ErrorCode.DATABASE_UNAVAILABLE],
         }
     ),
 )

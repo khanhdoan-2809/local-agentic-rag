@@ -34,12 +34,10 @@ from rag_assistant.jobs import (
     RedisJobQueue,
     run_worker_process,
 )
+from rag_assistant.jobs import worker as worker_module
 from rag_assistant.observability import mark_queue_unreadable
 from rag_assistant.observability.metrics import HTTP_REQUESTS
-from rag_assistant.security import RateLimiter, parse_api_keys
-
-ALICE_KEY = "test-key-alice-000000"
-BOB_KEY = "test-key-bob-1111111111"
+from rag_assistant.security import RateLimiter
 
 
 @pytest.fixture
@@ -49,15 +47,15 @@ def client(monkeypatch, app, documents):
     return TestClient(api.app)
 
 
-def submit(client: TestClient, path: str = ".", key: str | None = None) -> str:
-    headers = {"X-API-Key": key} if key else {}
+def submit(client: TestClient, path: str = ".", user: str = "alice") -> str:
+    headers = {"Authorization": f"Bearer {user}"}
     response = client.post("/api/v1/ingest", json={"relative_path": path}, headers=headers)
     assert response.status_code == 202, response.text
     return response.json()["id"]
 
 
-def status(client: TestClient, job_id: str, key: str | None = None) -> dict:
-    headers = {"X-API-Key": key} if key else {}
+def status(client: TestClient, job_id: str, user: str = "alice") -> dict:
+    headers = {"Authorization": f"Bearer {user}"}
     response = client.get(f"/api/v1/jobs/{job_id}", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
@@ -217,13 +215,12 @@ def test_unknown_and_malformed_job_ids_are_404(client):
     assert client.get("/api/v1/jobs/not-a-job-id").status_code == 404
 
 
-def test_a_client_cannot_read_another_clients_job(client, app):
-    app.api_keys = parse_api_keys(f"alice:{ALICE_KEY},bob:{BOB_KEY}")
+def test_a_user_cannot_read_another_users_job(client):
+    job_id = submit(client, user="alice")
+    bob = {"Authorization": "Bearer bob"}
 
-    job_id = submit(client, key=ALICE_KEY)
-
-    assert client.get(f"/api/v1/jobs/{job_id}", headers={"X-API-Key": BOB_KEY}).status_code == 404
-    assert status(client, job_id, key=ALICE_KEY)["status"] == QUEUED
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=bob).status_code == 404
+    assert status(client, job_id, user="alice")["status"] == QUEUED
 
 
 def test_polling_a_job_does_not_use_up_the_rate_limit(client, app):
@@ -330,7 +327,8 @@ def test_an_external_worker_serves_its_own_metrics(monkeypatch, app):
     assert served == [9101]
 
 
-def test_the_worker_survives_redis_going_down(app):
+def test_the_worker_survives_redis_going_down(app, monkeypatch):
+    monkeypatch.setattr(worker_module, "ERROR_WAIT_SECONDS", 0.05)
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.1)
     worker = IngestWorker(RedisJobQueue(down), app.ingestion, app.index_sync, poll_seconds=0.05)
     stop = threading.Event()
@@ -344,6 +342,26 @@ def test_the_worker_survives_redis_going_down(app):
     stop.set()
     thread.join(timeout=5)
     assert not thread.is_alive()
+
+
+def test_a_dead_queue_does_not_flood_the_log(app, caplog):
+    class DeadQueue(MemoryJobQueue):
+        def claim(self) -> Job | None:
+            raise ConnectionError("Redis is down")
+
+    worker = IngestWorker(DeadQueue(), app.ingestion, app.index_sync, poll_seconds=0.01)
+    stop = threading.Event()
+    thread = threading.Thread(target=worker.run, args=(stop,))
+    thread.start()
+    time.sleep(0.3)
+
+    stop.set()
+    thread.join(timeout=2)  # the long wait must not delay a shutdown
+
+    assert not thread.is_alive()
+    assert [record.message for record in caplog.records].count(
+        "Ingest worker could not read the queue"
+    ) == 1
 
 
 # ---------- backpressure: the queue has a size limit ----------
@@ -391,13 +409,12 @@ def test_a_request_after_the_job_started_gets_its_own_job(client, app):
     assert submit(client) != first
 
 
-def test_requests_for_other_paths_or_other_clients_are_not_merged(client, app):
-    app.api_keys = parse_api_keys(f"alice:{ALICE_KEY},bob:{BOB_KEY}")
-    alice_all = submit(client, ".", key=ALICE_KEY)
+def test_requests_for_other_paths_or_other_users_are_not_merged(client):
+    alice_all = submit(client, ".", user="alice")
 
-    assert submit(client, "loan_policy.md", key=ALICE_KEY) != alice_all
+    assert submit(client, "loan_policy.md", user="alice") != alice_all
     # Bob gets his own job: merged into Alice's, he could not even read it (404).
-    assert submit(client, ".", key=BOB_KEY) != alice_all
+    assert submit(client, ".", user="bob") != alice_all
 
 
 def test_a_duplicate_still_gets_its_job_when_the_queue_is_full(client, app):
