@@ -8,13 +8,16 @@ from .agent.bedrock_llm import BedrockChatClient
 from .auth.tokens import AccessTokens
 from .cache import (
     ANSWER_NAMESPACE,
+    AUTH_NAMESPACE,
     EMBEDDING_NAMESPACE,
     CachedEmbedder,
     create_cache,
     create_redis_client,
     dump_answer,
+    dump_principal,
     dump_vector,
     load_answer,
+    load_principal,
     load_vector,
 )
 from .config import Settings
@@ -59,6 +62,20 @@ class Application:
         self.db_engine = create_db_engine(self.settings.database_url)
         self.access_tokens = (AccessTokens(self.settings.jwt_secret, audience="chat")
                               if self.db_engine else None)
+
+        # None = off. A TTL of 0 would mean "keep forever" in the cache itself.
+        self.auth_cache = (
+            create_cache(
+                self.redis,
+                namespace=AUTH_NAMESPACE,
+                max_size=10_000,
+                ttl_seconds=self.settings.auth_cache_ttl_seconds,
+                dumps=dump_principal,
+                loads=load_principal,
+            )
+            if self.settings.auth_cache_ttl_seconds > 0
+            else None
+        )
 
         self.embedder = CachedEmbedder(
             LocalEmbedder(

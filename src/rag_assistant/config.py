@@ -173,6 +173,8 @@ class Settings:
     # Chat history lives in Redis when redis_url is set. A session nobody used
     # for this long is deleted.
     session_ttl_seconds: int = 24 * 3600
+    # Login checks kept in the cache. 0 = off: every request asks PostgreSQL.
+    auth_cache_ttl_seconds: int = 0
 
     database_url: str = field(default="", repr=False)
     jwt_secret: str = field(default="", repr=False)
@@ -262,6 +264,7 @@ class Settings:
                 "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
             session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
+            auth_cache_ttl_seconds=_int_from_env("AUTH_CACHE_TTL_SECONDS", 0, minimum=0),
             database_url=os.getenv("DATABASE_URL", "").strip(),
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),

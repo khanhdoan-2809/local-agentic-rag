@@ -34,6 +34,7 @@ from rag_assistant.jobs import (
     RedisJobQueue,
     run_worker_process,
 )
+from rag_assistant.jobs import worker as worker_module
 from rag_assistant.observability import mark_queue_unreadable
 from rag_assistant.observability.metrics import HTTP_REQUESTS
 from rag_assistant.security import RateLimiter
@@ -326,7 +327,8 @@ def test_an_external_worker_serves_its_own_metrics(monkeypatch, app):
     assert served == [9101]
 
 
-def test_the_worker_survives_redis_going_down(app):
+def test_the_worker_survives_redis_going_down(app, monkeypatch):
+    monkeypatch.setattr(worker_module, "ERROR_WAIT_SECONDS", 0.05)
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.1)
     worker = IngestWorker(RedisJobQueue(down), app.ingestion, app.index_sync, poll_seconds=0.05)
     stop = threading.Event()
@@ -340,6 +342,26 @@ def test_the_worker_survives_redis_going_down(app):
     stop.set()
     thread.join(timeout=5)
     assert not thread.is_alive()
+
+
+def test_a_dead_queue_does_not_flood_the_log(app, caplog):
+    class DeadQueue(MemoryJobQueue):
+        def claim(self) -> Job | None:
+            raise ConnectionError("Redis is down")
+
+    worker = IngestWorker(DeadQueue(), app.ingestion, app.index_sync, poll_seconds=0.01)
+    stop = threading.Event()
+    thread = threading.Thread(target=worker.run, args=(stop,))
+    thread.start()
+    time.sleep(0.3)
+
+    stop.set()
+    thread.join(timeout=2)  # the long wait must not delay a shutdown
+
+    assert not thread.is_alive()
+    assert [record.message for record in caplog.records].count(
+        "Ingest worker could not read the queue"
+    ) == 1
 
 
 # ---------- backpressure: the queue has a size limit ----------

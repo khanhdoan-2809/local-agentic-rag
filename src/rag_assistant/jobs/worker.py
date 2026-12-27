@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 # off it: the file was deleted before the job ran, and retrying cannot help.
 DEAD_LETTER_OUTCOMES = frozenset({"error", "gave_up"})
 
+# Wait after a failed read. Each one logs a stack trace.
+ERROR_WAIT_SECONDS = 5.0
+
 
 class IngestWorker:
 
@@ -204,7 +207,8 @@ class IngestWorker:
             except Exception:
                 # Queue unreachable (Redis down): wait, then try again.
                 logger.exception("Ingest worker could not read the queue")
-                job = None
+                stop.wait(ERROR_WAIT_SECONDS)
+                continue
 
             if job is None:
                 stop.wait(self.poll_seconds)

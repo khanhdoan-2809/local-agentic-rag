@@ -256,6 +256,7 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         redis=None,  # as Application without REDIS_URL
         db_engine=None,  # as Application without DATABASE_URL
         access_tokens=None,
+        auth_cache=None,  # as Application with AUTH_CACHE_TTL_SECONDS=0
         embedder=embedder,
         store=store,
         retriever=retriever,

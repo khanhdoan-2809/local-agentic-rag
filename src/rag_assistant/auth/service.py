@@ -8,6 +8,8 @@ from sqlalchemy import Engine, func, select, update
 from sqlalchemy.orm import Session
 
 from ..db import AuthSession, User
+from ..interfaces import Cache
+from ..observability import record_login_check
 from .passwords import verify_password
 from .permissions import Principal, Role
 from .tokens import AccessTokens
@@ -75,6 +77,46 @@ def find_principal(engine: Engine, tokens: AccessTokens, token: str) -> Principa
         return None
 
     return Principal(claims.user_id, claims.session_id, Role(role))
+
+
+def _cache_key(app: str, session_id: uuid.UUID) -> str:
+    return f"{app}:{session_id}"
+
+
+def find_principal_cached(
+    cache: Cache | None, engine: Engine, tokens: AccessTokens, token: str
+) -> Principal | None:
+    """find_principal with a short-lived copy in front. PostgreSQL holds the truth."""
+
+    claims = tokens.read(token)
+
+    if claims is None:
+        return None
+
+    if cache is None:
+        return find_principal(engine, tokens, token)
+
+    key = _cache_key(tokens.audience, claims.session_id)
+    saved = cache.get(key)
+
+    if saved is not None and saved.user_id == claims.user_id:
+        record_login_check(cache_hit=True)
+        return saved
+
+    record_login_check(cache_hit=False)
+    principal = find_principal(engine, tokens, token)
+
+    if principal is not None:
+        cache.set(key, principal)
+
+    return principal
+
+
+def forget_login(cache: Cache | None, app: str, session_id: uuid.UUID) -> None:
+    """Call after the database commit, never before."""
+
+    if cache is not None:
+        cache.delete(_cache_key(app, session_id))
 
 
 def log_out(engine: Engine, session_id: uuid.UUID) -> None:

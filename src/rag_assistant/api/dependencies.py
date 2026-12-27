@@ -17,7 +17,7 @@ from sqlalchemy import Engine
 
 from ..application import Application
 from ..auth.permissions import Permission, Principal
-from ..auth.service import find_principal
+from ..auth.service import find_principal_cached
 from ..auth.tokens import AccessTokens
 from ..observability import log_fields, record_chat_failure
 from .errors import ApiError, ErrorCode
@@ -144,7 +144,13 @@ def current_principal(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_token)],
 ) -> Principal:
     engine, access_tokens = login_tools()
-    principal = find_principal(engine, access_tokens, credentials.credentials) if credentials else None
+    principal = (
+        find_principal_cached(
+            get_application().auth_cache, engine, access_tokens, credentials.credentials
+        )
+        if credentials
+        else None
+    )
 
     if principal is None:
         raise ApiError(

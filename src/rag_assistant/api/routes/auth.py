@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Response
 
-from ...auth.service import log_in, log_out
+from ...auth.service import forget_login, log_in, log_out
 from .. import dependencies
 from ..dependencies import CurrentPrincipal
 from ..errors import ApiError, ErrorCode, error_responses
@@ -51,5 +51,8 @@ def login(body: LoginRequest, response: Response) -> dict:
     ),
 )
 def logout(principal: CurrentPrincipal) -> None:
-    engine, _ = dependencies.login_tools()
+    engine, tokens = dependencies.login_tools()
     log_out(engine, principal.session_id)
+    forget_login(
+        dependencies.get_application().auth_cache, tokens.audience, principal.session_id
+    )

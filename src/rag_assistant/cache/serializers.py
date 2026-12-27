@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import uuid
 
 import numpy as np
 
+from ..auth.permissions import Principal, Role
 from ..models import RetrievedChunk
 
 
@@ -37,4 +39,26 @@ def load_answer(raw: bytes) -> tuple[str, tuple[RetrievedChunk, ...]]:
     return (
         data["answer"],
         tuple(RetrievedChunk(**source) for source in data["sources"]),
+    )
+
+
+def dump_principal(principal: Principal) -> str:
+
+    return json.dumps(
+        {
+            "user_id": str(principal.user_id),
+            "session_id": str(principal.session_id),
+            "role": principal.role,
+        }
+    )
+
+
+def load_principal(raw: bytes) -> Principal:
+
+    data = json.loads(raw)
+
+    return Principal(
+        user_id=uuid.UUID(data["user_id"]),
+        session_id=uuid.UUID(data["session_id"]),
+        role=Role(data["role"]),
     )

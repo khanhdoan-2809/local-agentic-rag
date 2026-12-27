@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from fakes import cite_first_evidence
 from fastapi.testclient import TestClient
+from redis import Redis
 from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 from rag_assistant import api
 from rag_assistant.auth.passwords import hash_password
 from rag_assistant.auth.tokens import AccessTokens
+from rag_assistant.cache import RedisCache, TTLCache
 from rag_assistant.db import Base, User, create_db_engine, database_is_up
 
 pytestmark = pytest.mark.integration
@@ -257,6 +259,65 @@ def test_a_new_role_counts_from_the_next_request(client, owner):
     run(owner, "UPDATE users SET role = 'user'")
 
     assert client.post("/api/v1/ingest", json={}, headers=headers).status_code == 403
+
+
+# --- With AUTH_CACHE_TTL_SECONDS=30. The tests above run with it off. ---
+
+
+@pytest.fixture
+def clock(indexed_app) -> list[float]:
+    """Turns the login cache on. clock[0] is the time in it."""
+
+    now = [100.0]
+    indexed_app.auth_cache = TTLCache(max_size=10, ttl_seconds=30, clock=lambda: now[0])
+    return now
+
+
+def test_logout_still_counts_at_once_with_the_cache(client, clock):
+    headers = bearer(client)
+    assert chats(client, headers) == 200
+
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 204
+
+    assert chats(client, headers) == 401
+
+
+def test_the_copy_is_deleted_after_the_logout_is_saved(client, owner, indexed_app):
+    # The other way round, a request in between would save the old login again.
+    ended = []
+
+    class WatchingCache(TTLCache):
+        def delete(self, key: str) -> None:
+            with owner.connect() as connection:
+                ended.append(connection.scalar(text("SELECT revoked_at FROM auth_sessions")))
+            super().delete(key)
+
+    indexed_app.auth_cache = WatchingCache(max_size=10, ttl_seconds=30)
+    client.post("/api/v1/auth/logout", headers=bearer(client))
+
+    assert len(ended) == 1 and ended[0] is not None
+
+
+def test_a_change_in_the_database_waits_for_the_copy_to_expire(client, owner, clock):
+    headers = bearer(client)
+    assert chats(client, headers) == 200
+
+    run(owner, "UPDATE users SET is_active = false")
+    assert chats(client, headers) == 200  # the price of the cache
+
+    clock[0] += 30
+    assert chats(client, headers) == 401
+
+
+def test_with_redis_down_postgresql_decides(client, owner, indexed_app):
+    down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
+    indexed_app.auth_cache = RedisCache(down, "test", ttl_seconds=30)
+    headers = bearer(client)
+    assert chats(client, headers) == 200
+
+    run(owner, "UPDATE users SET is_active = false")
+
+    assert chats(client, headers) == 401
 
 
 def test_more_logins_at_once_than_database_connections(client):

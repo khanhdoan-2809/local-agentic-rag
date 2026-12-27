@@ -152,7 +152,7 @@ $login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/l
 $h = @{ Authorization = "Bearer $($login.access_token)" }
 ```
 
-The other examples use this `$h`. A token lasts 15 minutes, then you log in again. The API checks the user in the database on every request, so logging out, disabling a user or changing their role counts at once.
+The other examples use this `$h`. A token lasts 15 minutes, then you log in again. The API checks the user in the database on every request, so logging out, disabling a user or changing their role counts at once. `AUTH_CACHE_TTL_SECONDS` changes that: see [Where the caches live](#where-the-caches-live).
 
 ### List conversations
 
@@ -339,7 +339,7 @@ To see the keys: `docker compose exec redis redis-cli --scan --pattern "rag:answ
 
 ### Where the caches live
 
-- **With `REDIS_URL`** (Docker sets it): in Redis. All API workers share it, and it survives API restarts. If Redis is down, every lookup is a miss: the app gets slower, never broken.
+- **With `REDIS_URL`** (Docker sets it): in Redis. All API workers share it, and it survives API restarts. If Redis is down, every lookup is a miss: the app gets slower, never broken. Only the first request waits for the failed connection (about 8 s when the container is stopped). After that the app skips Redis, and a background thread checks every second until it answers.
 - **Without `REDIS_URL`:** in the API's memory, and lost on restart. The size settings cap the number of entries; the least recently used are removed first.
 
 | Setting | Default | Meaning |
@@ -349,6 +349,7 @@ To see the keys: `docker compose exec redis redis-cli --scan --pattern "rag:answ
 | `ANSWER_CACHE_TTL_SECONDS` | `604800` (7 days) | How long an answer is kept |
 | `EMBEDDING_CACHE_SIZE` | `2048` | The most vectors kept in memory (Redis ignores it) |
 | `EMBEDDING_CACHE_TTL_SECONDS` | `604800` (7 days) | How long a vector is kept |
+| `AUTH_CACHE_TTL_SECONDS` | `0` (off) | How long a login check is kept. Logout deletes the copy, but a disabled user or a new role can take this long to count |
 
 An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_SECONDS=3600` (1 hour).
 
@@ -671,7 +672,7 @@ docker compose --profile monitoring up -d --build
 | Loki | via Grafana | Stores the API's and the worker's JSON logs |
 | Alloy | http://localhost:12345 | Ships the `api` and `worker` container logs to Loki |
 
-The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), the API logs, and an [Ingest jobs](#ingest-jobs) row.
+The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), login cache hits and misses, the API logs, and an [Ingest jobs](#ingest-jobs) row.
 
 Grafana loads the dashboard from `monitoring/grafana/dashboards/` when it starts. After editing that file, run `docker compose restart grafana` to see the change.
 

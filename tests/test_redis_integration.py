@@ -33,12 +33,16 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from rag_assistant.agent import RedisSessionMemory
+from rag_assistant.auth.permissions import Principal, Role
 from rag_assistant.cache import (
     CachedEmbedder,
     RedisCache,
+    create_redis_client,
     dump_answer,
+    dump_principal,
     dump_vector,
     load_answer,
+    load_principal,
     load_vector,
 )
 from rag_assistant.jobs import JOB_TTL_SECONDS, QUEUED, RUNNING, Job, QueueStats, RedisJobQueue
@@ -158,6 +162,39 @@ def test_two_instances_share_one_cache(redis_client, prefix):
     worker_a.set("q", ("answer", ()))
 
     assert worker_b.get("q") == ("answer", ())
+
+
+def test_the_apps_own_client_works(redis_client, prefix):
+    # It has its own connection pool (fail_fast.py). The other tests use a plain one.
+    client = create_redis_client(redis_url())
+    assert client is not None
+    cache = RedisCache(client, prefix)
+
+    cache.set_many({"a": "1", "b": "2"})  # a pipeline
+    assert cache.get_many(["a", "b"]) == [b"1", b"2"]
+    assert cache.stats()["errors"] == 0
+
+
+def test_a_login_is_shared_until_one_worker_deletes_it(redis_client, prefix):
+    worker_a, worker_b = (
+        RedisCache(redis_client, prefix, 30, dumps=dump_principal, loads=load_principal)
+        for _ in range(2)
+    )
+    principal = Principal(uuid.uuid4(), uuid.uuid4(), Role.ADMIN)
+
+    worker_a.set("login", principal)
+    assert worker_b.get("login") == principal
+
+    worker_b.delete("login")
+    assert worker_a.get("login") is None
+
+
+def test_a_login_with_an_unknown_role_is_a_miss(redis_client, prefix):
+    cache = RedisCache(redis_client, prefix, dumps=dump_principal, loads=load_principal)
+    stored = dump_principal(Principal(uuid.uuid4(), uuid.uuid4(), Role.ADMIN))
+    redis_client.set(f"{prefix}:login", stored.replace("admin", "boss"))
+
+    assert cache.get("login") is None
 
 
 def test_cache_fails_open_when_redis_is_down():
