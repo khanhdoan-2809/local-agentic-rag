@@ -228,7 +228,7 @@ documents                -- private uploads only; the shared corpus stays file-b
   created_at, updated_at
 ```
 
-Not created, with reasons: `roles`, `permissions`, `user_roles` and `role_permissions` (see §4); `api_keys` (A5); an audit table (security events go as structured JSON logs to Loki, which already exists). Cleanup is `local-rag auth cleanup`, which deletes sessions more than 1 day past `expires_at` and cascades to their tokens, plus used or expired reset tokens.
+Not created, with reasons: `roles`, `permissions`, `user_roles` and `role_permissions` (see §4); `api_keys` (A5); an audit table (security events go as structured JSON logs to Loki, which already exists). Cleanup is `local-rag-admin auth cleanup`, which deletes sessions more than 1 day past `expires_at` and cascades to their tokens, plus used or expired reset tokens.
 
 ## 6. API endpoints
 
@@ -284,6 +284,8 @@ Not created, with reasons: `roles`, `permissions`, `user_roles` and `role_permis
 ```
 
 ## 7. Module and folder structure
+
+**Update 2026-12-28:** `auth/`, `db/` and the error format are now in `src/rag_shared/`, and the admin routes in `src/rag_admin/`. See [the admin portal plan](admin-portal-implementation-plan.md#10-code-layout). The rest below is still in `src/rag_assistant/`.
 
 ```text
 src/rag_assistant/
@@ -380,7 +382,7 @@ Each phase is one PR-sized step. Write the failing test first. Run `ruff check .
 ## 10. Testing strategy
 
 - **Unit:** password policy and normalization; hash and verify, including `verify_and_update`; JWT encode and decode across every invalid case; refresh rotation state machine; lockout counter; `ROLE_PERMISSIONS`; `SearchScope` fingerprint; BM25 partitions; Chroma `where` with `n_results` larger than the filtered set.
-- **Integration (TestClient + temp SQLite + `build_app` fakes):** full flows such as login → chat → refresh → reuse → logout; admin flows; uploads through `MemoryJobQueue` and `IngestWorker.run_once()`.
+- **Integration (TestClient + temp SQLite + `build_app` fakes):** full flows such as login → chat → refresh → reuse → logout; admin flows; uploads through `FakeJobQueue` and `IngestWorker.run_once()`.
 - **Isolation matrix (parametrized):** users A and B. For every owner-scoped route, call it with B's token on A's resource and expect **404**. Retrieval leak tests run separately for dense, BM25 and the answer cache.
 - **Guards:** the route walker (deny by default); an `init-db` test on an empty DB; a "no secrets in logs" test using `caplog`.
 - **Redis integration** (the existing `integration` marker): per-IP login limiter, conversation ZSET, job owner fields round-trip.

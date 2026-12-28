@@ -9,7 +9,7 @@ from fastapi import Request
 
 from rag_assistant import api
 from rag_assistant.api.routes import health
-from rag_assistant.auth.permissions import Principal, Role
+from rag_shared.auth.permissions import Principal, Role
 
 # Chroma is imported lazily inside ChromaStore, so this is set before Chroma loads.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")

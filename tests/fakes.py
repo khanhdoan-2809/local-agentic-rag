@@ -9,19 +9,20 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
 from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
-from rag_assistant.jobs import IngestWorker, MemoryJobQueue
-from rag_assistant.models import RetrievedChunk
+from rag_assistant.jobs import QUEUED, IngestWorker, Job, QueueStats
+from rag_assistant.models import Conversation, RetrievedChunk
 from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
 from rag_assistant.security import ConcurrencyLimit, RateLimiter
 
@@ -184,6 +185,179 @@ class ScriptedLLM:
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
+# ---------- Redis ----------
+
+
+class FakeRedis:
+    """The few commands IndexVersionSync and RateLimiter send. Nothing expires."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, bytes] = {}
+
+    def get(self, key: str) -> bytes | None:
+        return self.data.get(key)
+
+    def set(self, key: str, value: str) -> None:
+        self.data[key] = value.encode()
+
+    def incr(self, key: str) -> int:
+        count = int(self.data.get(key, b"0")) + 1
+        self.set(key, str(count))
+        return count
+
+    def pipeline(self) -> SimpleNamespace:
+        results: list[Any] = []
+        return SimpleNamespace(
+            incr=lambda key: results.append(self.incr(key)),
+            expire=lambda key, seconds: results.append(True),
+            execute=lambda: results,
+        )
+
+
+def make_limiter(limit_per_minute: int) -> RateLimiter:
+    return RateLimiter(limit_per_minute, redis=cast(Any, FakeRedis()))
+
+
+class FakeMemory:
+    """RedisSessionMemory without Redis."""
+
+    def __init__(self, max_messages: int = 10) -> None:
+        self.max_messages = max_messages
+        self.sessions: dict[str, list[dict[str, str]]] = {}
+        self.updated_at: dict[str, float] = {}
+
+    def get(self, session_id: str) -> list[dict[str, str]]:
+        return [dict(message) for message in self.sessions.get(session_id, [])]
+
+    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
+        turn = [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
+        self.sessions[session_id] = [*self.get(session_id), *turn][-self.max_messages :]
+        self.updated_at[session_id] = time.time()
+
+    def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
+        mine = [key for key in self.sessions if key.startswith(f"{client}:")]
+        mine.sort(key=self.updated_at.__getitem__, reverse=True)
+        return [
+            Conversation(
+                session_id=key.removeprefix(f"{client}:"),
+                last_question=self.sessions[key][-2]["content"],
+                updated_at=self.updated_at[key],
+            )
+            for key in mine[:limit]
+        ]
+
+
+class FakeJobQueue:
+    """RedisJobQueue without Redis. Callers get copies, as they do from Redis."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, Job] = {}
+        self.waiting: list[str] = []
+        self.claimed: list[str] = []
+        self.dead: list[str] = []
+        self.alive_until = 0.0
+
+    def submit(self, job: Job) -> None:
+        self.jobs[job.id] = replace(job)
+        self.waiting.append(job.id)
+
+    def claim(self) -> Job | None:
+        if not self.waiting:
+            return None
+        job_id = self.waiting.pop(0)
+        self.claimed.append(job_id)
+        self.jobs[job_id].start()
+        return replace(self.jobs[job_id])
+
+    def finish(self, job: Job, dead_letter: bool = False) -> None:
+        self.jobs[job.id] = replace(job)
+        self.claimed.remove(job.id)
+        if dead_letter:
+            self.dead.append(job.id)
+
+    def get(self, job_id: str) -> Job | None:
+        job = self.jobs.get(job_id)
+        return replace(job) if job else None
+
+    def stats(self) -> QueueStats:
+        now = time.time()
+        oldest = self.jobs[self.waiting[0]].created_at if self.waiting else now
+        started = self.jobs[self.claimed[0]].started_at if self.claimed else now
+        return QueueStats(
+            queued=len(self.waiting),
+            running=len(self.claimed),
+            dead_letter=len(self.dead),
+            oldest_wait_seconds=now - oldest,
+            current_run_seconds=now - (started or now),
+            worker_alive=self.worker_alive(),
+        )
+
+    def dead_letters(self, limit: int = 50) -> list[Job]:
+        return [replace(self.jobs[job_id]) for job_id in self.dead[::-1][:limit]]
+
+    def retry_dead_letter(self, job_id: str) -> Job | None:
+        if job_id not in self.dead:
+            return None
+        self.dead.remove(job_id)
+        old = self.jobs[job_id]
+        job = Job.new(old.client, old.relative_path)
+        self.submit(job)
+        return job
+
+    def queued_count(self) -> int:
+        return len(self.waiting)
+
+    def find_queued(self, client: str, relative_path: str) -> Job | None:
+        for job in [self.jobs[job_id] for job_id in list(self.waiting)]:
+            if (job.client, job.relative_path) == (client, relative_path):
+                return replace(job)
+        return None
+
+    def requeue_abandoned(self) -> int:
+        abandoned, self.claimed = self.claimed, []
+        for job_id in abandoned:
+            self.jobs[job_id].status = QUEUED
+        self.waiting[:0] = abandoned
+        return len(abandoned)
+
+    def worker_heartbeat(self, ttl_seconds: float) -> None:
+        self.alive_until = time.monotonic() + ttl_seconds
+
+    def worker_stopped(self) -> None:
+        self.alive_until = 0.0
+
+    def worker_alive(self) -> bool:
+        return time.monotonic() < self.alive_until
+
+
+class FakeCache:
+    """RedisCache without Redis: a dict, and a clock the test can move."""
+
+    def __init__(self, ttl_seconds: int = 30, clock: Callable[[], float] = time.monotonic) -> None:
+        self.ttl_seconds = ttl_seconds
+        self.clock = clock
+        self.data: dict[str, tuple[float, Any]] = {}
+        self.reads = 0
+
+    def get(self, key: str) -> Any | None:
+        self.reads += 1
+        expires_at, value = self.data.get(key, (0.0, None))
+        return value if self.clock() < expires_at else None
+
+    def get_many(self, keys: list[str]) -> list[Any | None]:
+        return [self.get(key) for key in keys]
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = (self.clock() + self.ttl_seconds, value)
+
+    def set_many(self, items: dict[str, Any]) -> None:
+        for key, value in items.items():
+            self.set(key, value)
+
+    def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+
+
 # ---------- Wiring ----------
 
 
@@ -238,8 +412,7 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         rerank_candidates=settings.rerank_candidates,
         final_top_k=settings.final_top_k,
     )
-    # No Redis in unit tests: one process, so syncing is a no-op.
-    index_sync = IndexVersionSync(None, retriever=retriever, store=store)
+    index_sync = IndexVersionSync(cast(Any, FakeRedis()), retriever=retriever, store=store)
     ingestion = IngestionPipeline(
         settings=settings,
         loader=DocumentLoader(),
@@ -248,12 +421,16 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         retriever=retriever,
         index_sync=index_sync,
     )
-    agent = AgenticRAG(settings=settings, retriever=retriever, llm=llm or ScriptedLLM([]))
-    job_queue = MemoryJobQueue()
+    agent = AgenticRAG(
+        settings=settings,
+        retriever=retriever,
+        llm=llm or ScriptedLLM([]),
+        memory=FakeMemory(settings.max_history_messages),
+    )
+    job_queue = FakeJobQueue()
 
     return SimpleNamespace(
         settings=settings,
-        redis=None,  # as Application without REDIS_URL
         db_engine=None,  # as Application without DATABASE_URL
         access_tokens=None,
         auth_cache=None,  # as Application with AUTH_CACHE_TTL_SECONDS=0
@@ -265,6 +442,6 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         job_queue=job_queue,
         ingest_worker=IngestWorker(job_queue, ingestion, index_sync, poll_seconds=0.05),
         agent=agent,
-        rate_limiter=RateLimiter(settings.rate_limit_per_minute),
+        rate_limiter=make_limiter(settings.rate_limit_per_minute),
         chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),
     )

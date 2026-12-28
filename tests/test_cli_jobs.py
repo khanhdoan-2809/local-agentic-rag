@@ -23,14 +23,6 @@ def run_jobs(monkeypatch, app, *args: str) -> None:
     cli.main()
 
 
-@pytest.fixture
-def shared_app(app):
-    """As if REDIS_URL were set: the queue is shared with the API and worker.
-    (It stays the in-memory one: the commands only talk to the queue.)"""
-    app.redis = object()
-    return app
-
-
 def fail_a_job(app, path: str = "a.md") -> Job:
     job = Job.new("alice", path)
     app.job_queue.submit(job)
@@ -40,11 +32,11 @@ def fail_a_job(app, path: str = "a.md") -> Job:
     return claimed
 
 
-def test_stats_prints_the_queue_state(monkeypatch, capsys, shared_app):
-    shared_app.job_queue.submit(Job.new("alice", "a.md"))
-    fail_a_job(shared_app, "b.md")
+def test_stats_prints_the_queue_state(monkeypatch, capsys, app):
+    app.job_queue.submit(Job.new("alice", "a.md"))
+    fail_a_job(app, "b.md")
 
-    run_jobs(monkeypatch, shared_app, "stats")
+    run_jobs(monkeypatch, app, "stats")
 
     stats = json.loads(capsys.readouterr().out)
     assert stats["queued"] == 1
@@ -53,10 +45,10 @@ def test_stats_prints_the_queue_state(monkeypatch, capsys, shared_app):
     assert stats["worker_alive"] is False
 
 
-def test_failed_lists_what_a_human_needs_to_look_at(monkeypatch, capsys, shared_app):
-    job = fail_a_job(shared_app)
+def test_failed_lists_what_a_human_needs_to_look_at(monkeypatch, capsys, app):
+    job = fail_a_job(app)
 
-    run_jobs(monkeypatch, shared_app, "failed")
+    run_jobs(monkeypatch, app, "failed")
 
     [listed] = json.loads(capsys.readouterr().out)
     assert listed["id"] == job.id
@@ -66,39 +58,32 @@ def test_failed_lists_what_a_human_needs_to_look_at(monkeypatch, capsys, shared_
     assert listed["failed_at"].endswith("+00:00")
 
 
-def test_retry_queues_a_new_job_for_the_same_path(monkeypatch, capsys, shared_app):
-    old = fail_a_job(shared_app)
+def test_retry_queues_a_new_job_for_the_same_path(monkeypatch, capsys, app):
+    old = fail_a_job(app)
 
-    run_jobs(monkeypatch, shared_app, "retry", old.id)
+    run_jobs(monkeypatch, app, "retry", old.id)
 
     assert "Queued job" in capsys.readouterr().out
-    new = shared_app.job_queue.claim()
+    new = app.job_queue.claim()
     assert new is not None and new.id != old.id and new.relative_path == "a.md"
     assert new.client == "alice"  # still the client's job: they can read it
-    assert shared_app.job_queue.get(old.id).status == FAILED  # kept as history
-    assert shared_app.job_queue.dead_letters() == []
+    assert app.job_queue.get(old.id).status == FAILED  # kept as history
+    assert app.job_queue.dead_letters() == []
 
 
-def test_retry_refuses_a_job_that_is_not_on_the_failed_list(monkeypatch, shared_app):
+def test_retry_refuses_a_job_that_is_not_on_the_failed_list(monkeypatch, app):
     job = Job.new("alice", "a.md")
-    shared_app.job_queue.submit(job)
+    app.job_queue.submit(job)
 
     with pytest.raises(SystemExit, match="Not on the failed list"):
-        run_jobs(monkeypatch, shared_app, "retry", job.id)
+        run_jobs(monkeypatch, app, "retry", job.id)
 
-    assert shared_app.job_queue.get(job.id).status == QUEUED
-
-
-def test_jobs_needs_redis(monkeypatch, app):
-    # Without Redis the queue lives in the API's memory: this process would
-    # only see its own empty queue and report "all fine".
-    with pytest.raises(SystemExit, match="REDIS_URL"):
-        run_jobs(monkeypatch, app, "stats")
+    assert app.job_queue.get(job.id).status == QUEUED
 
 
-def test_jobs_says_when_redis_is_unreachable(monkeypatch, shared_app):
+def test_jobs_says_when_redis_is_unreachable(monkeypatch, app):
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
-    shared_app.job_queue = RedisJobQueue(down)
+    app.job_queue = RedisJobQueue(down)
 
     with pytest.raises(SystemExit, match="unreachable"):
-        run_jobs(monkeypatch, shared_app, "failed")
+        run_jobs(monkeypatch, app, "failed")

@@ -32,7 +32,7 @@ import uvicorn  # noqa: E402
 from fakes import build_app, cite_first_evidence, make_settings  # noqa: E402
 
 from rag_assistant import api  # noqa: E402
-from rag_assistant.auth.permissions import Principal, Role  # noqa: E402
+from rag_shared.auth.permissions import Principal, Role  # noqa: E402
 
 DOCUMENT = """# Loan Policy
 

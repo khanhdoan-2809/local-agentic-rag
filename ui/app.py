@@ -48,23 +48,19 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     """
 
     request_id = f"ui-{uuid.uuid4().hex[:12]}"
-    headers = {"X-Request-ID": request_id}
-
-    token = st.session_state.token
-
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
+    tokens = st.session_state.tokens
     started = time.perf_counter()
 
     try:
-        response = requests.request(
-            method,
-            f"{API_URL}{path}",
-            json=json,
-            headers=headers,
-            timeout=TIMEOUT_SECONDS,
-        )
+        response = _send(method, path, json, request_id, tokens)
+
+        # The access token lasts 15 minutes. The API refused the request before
+        # doing anything, so it is safe to send it again.
+        if response.status_code == 401 and tokens:
+            refreshed = _refresh(tokens, request_id)
+            response = (
+                _send(method, path, json, request_id, tokens) if refreshed.ok else refreshed
+            )
 
     except requests.Timeout:
         return _failure(
@@ -74,9 +70,9 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
     except requests.ConnectionError:
         return _failure(request_id, started, f"Không kết nối được API tại {API_URL}.")
 
-    # The login ended (15 minutes, or the account was disabled): ask again.
-    if response.status_code == 401 and token:
-        st.session_state.token = None
+    # The login ended (too old, or the account was disabled): ask again.
+    if response.status_code == 401 and tokens:
+        st.session_state.tokens = None
         st.session_state.login_ended = True
         st.rerun()
 
@@ -108,6 +104,42 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
         "request_id": request_id,
         "seconds": seconds,
     }
+
+
+def _send(
+    method: str, path: str, json: dict | None, request_id: str, tokens: dict | None = None
+) -> requests.Response:
+    headers = {"X-Request-ID": request_id}
+
+    if tokens:
+        headers["Authorization"] = f"Bearer {tokens['access_token']}"
+
+    return requests.request(
+        method,
+        f"{API_URL}{path}",
+        json=json,
+        headers=headers,
+        timeout=TIMEOUT_SECONDS,
+    )
+
+
+def _refresh(tokens: dict, request_id: str) -> requests.Response:
+    """Trade the refresh token for a new pair. It works once."""
+
+    response = _send(
+        "POST",
+        "/api/v1/auth/refresh",
+        {"refresh_token": tokens["refresh_token"]},
+        request_id,
+    )
+
+    if response.ok:
+        # Change the dict itself. After a click, Streamlit stops the script at the
+        # next `st.session_state.x = ...`, BEFORE saving: the new token would be
+        # lost, and using the old one again ends the login.
+        tokens.update(response.json())
+
+    return response
 
 
 def _failure(request_id: str, started: float, error: str) -> dict:
@@ -251,7 +283,7 @@ def login_form() -> None:
         clear_chat()
 
     st.session_state.email = email
-    st.session_state.token = result["data"]["access_token"]
+    st.session_state.tokens = result["data"]
     st.session_state.login_ended = False
     st.rerun()
 
@@ -298,7 +330,7 @@ def sidebar() -> None:
         if st.button("Đăng xuất", width="stretch"):
             clear_chat()
             call_api("POST", "/api/v1/auth/logout")
-            st.session_state.token = None
+            st.session_state.tokens = None
             st.rerun()
 
 
@@ -306,14 +338,14 @@ def main() -> None:
     st.set_page_config(page_title="Trợ lý Khoản vay", page_icon="📄")
 
     # Streamlit reruns this whole script on every click: keep state here.
-    # It stays on this server. The browser never gets the token.
-    st.session_state.setdefault("token", None)
+    # It stays on this server. The browser never gets the tokens.
+    st.session_state.setdefault("tokens", None)
     st.session_state.setdefault("email", "")
     st.session_state.setdefault("login_ended", False)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("session_id", None)
 
-    if not st.session_state.token:
+    if not st.session_state.tokens:
         login_form()
         return
 

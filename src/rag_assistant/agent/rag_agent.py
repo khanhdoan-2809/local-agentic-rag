@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import json
+import operator
 import re
 import uuid
-from dataclasses import dataclass, field
-from typing import Any
+from collections.abc import Sequence
+from typing import Annotated, Any, NamedTuple, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from rag_shared.interfaces import Cache
+from rag_shared.observability import timed
 
 from ..cache import make_key
 from ..config import Settings
-from ..interfaces import Cache, ChatClient, Retriever, SessionStore
+from ..interfaces import ChatClient, Retriever, SessionStore
 from ..models import Activity, AgentResult, RetrievedChunk
-from ..observability import timed
-from .llm import SessionMemory
 from .small_talk import ASSISTANT_NAME_EN, ASSISTANT_NAME_VI, REPLIES, small_talk_reply
 
 # The model is told to say exactly this, and the code returns exactly this
@@ -379,27 +383,65 @@ def _check_question(question: str) -> str:
     return question
 
 
-def _reply_text(message: Any) -> str:
-    """The text of an LLM message, "" when it has none."""
+class _Question(TypedDict):
+    """What run() puts into the graph."""
 
-    return (getattr(message, "content", None) or "").strip()
+    question: str
+    session_id: str
 
 
-@dataclass(slots=True)
-class _Turn:
-    """Everything gathered while answering one question.
+class _State(_Question):
+    """One question on its way through the graph.
 
-    One object instead of four loose variables passed to every step.
+    A node returns only the keys it changes. Nodes never change a value in
+    place: only what they return is part of the state.
     """
 
+    # Read once, by check_cache.
+    history: list[dict]
+    index_version: str
+    cache_keys: list[tuple[str, str]]
+    cache_status: str
+
+    # With a reducer: what a node returns is ADDED to what is there.
+    messages: Annotated[list[dict], operator.add]
+    activities: Annotated[list[Activity], operator.add]
     # chunk ID -> chunk, from every search in this question: the answer may
     # cite any of them.
-    evidence: dict[str, RetrievedChunk] = field(default_factory=dict)
-    activities: list[Activity] = field(default_factory=list)
+    evidence: Annotated[dict[str, RetrievedChunk], operator.or_]
+
+    # Without one: a new value REPLACES the old one.
     # Normalized queries already searched, so a repeat is skipped.
-    searched_queries: set[str] = field(default_factory=set)
+    searched_queries: set[str]
     # Counts toward MAX_AGENT_TOOL_CALLS, the first automatic search included.
-    tool_calls_used: int = 0
+    tool_calls_used: int
+
+    # The result.
+    answer: str
+    sources: list[RetrievedChunk]
+
+
+class _ToolResult(NamedTuple):
+    """What one tool call gives back."""
+
+    text: str  # for the LLM
+    activity: Activity | None = None
+    chunks: Sequence[RetrievedChunk] = ()
+
+
+def _by_id(chunks: Sequence[RetrievedChunk]) -> dict[str, RetrievedChunk]:
+
+    return {chunk.chunk_id: chunk for chunk in chunks}
+
+
+def _is_answered(state: _State) -> bool:
+
+    return "answer" in state
+
+
+def _is_fallback(state: _State) -> bool:
+
+    return state["answer"] in FALLBACK_MESSAGES
 
 
 class AgenticRAG:
@@ -409,7 +451,7 @@ class AgenticRAG:
         settings: Settings,
         retriever: Retriever,
         llm: ChatClient,
-        memory: SessionStore | None = None,
+        memory: SessionStore,
         answer_cache: Cache | None = None,
     ) -> None:
 
@@ -417,15 +459,13 @@ class AgenticRAG:
         self.retriever = retriever
         self.llm = llm
 
-        self.memory = (
-            memory
-            or SessionMemory(
-                settings.max_history_messages
-            )
-        )
+        self.memory = memory
 
         # None = answer caching is off.
         self.answer_cache = answer_cache
+
+        # Built once and shared by all requests: it holds no request data.
+        self._graph = self._build_graph()
 
     def warm_up(self) -> None:
         """
@@ -449,127 +489,375 @@ class AgenticRAG:
             tools=[SEARCH_TOOL]
         )
 
-    # ---------- The pipeline ----------
-
     def run(
         self,
         question: str,
         session_id: str | None = None
     ) -> AgentResult:
-        """Answer one question. Each step can end the request early."""
+        """Answer one question. The steps and their order are in _build_graph."""
 
         question = _check_question(question)
         session_id = session_id or str(uuid.uuid4())
 
-        # 1. Answers that need no LLM and no search.
-        for shortcut in (self._small_talk, self._empty_index):
-            result = shortcut(question, session_id)
-            if result is not None:
-                return result
+        final = self._graph.invoke({"question": question, "session_id": session_id})
 
-        # 2. An answer already in the cache.
+        return AgentResult(
+            answer=final["answer"],
+            session_id=session_id,
+            activities=final["activities"],
+            sources=final.get("sources", []),
+            cache_status=final.get("cache_status", "not_checked"),
+        )
+
+    # ---------- The graph ----------
+
+    def _build_graph(self):
+
+        graph = StateGraph(_State, input_schema=_Question)
+
+        graph.add_node("shortcuts", self._shortcuts)
+        graph.add_node("check_cache", self._check_cache)
+        graph.add_node("first_search", self._first_search)
+        graph.add_node("ask_llm", self._ask_llm)
+        graph.add_node("run_tools", self._run_tools)
+        graph.add_node("force_answer", self._force_answer)
+        graph.add_node("check_citations", self._check_citations)
+        graph.add_node("remember", self._remember)
+
+        # Each of the first three can answer by itself, which ends the question.
+        graph.add_edge(START, "shortcuts")
+        graph.add_conditional_edges("shortcuts", _is_answered, {True: END, False: "check_cache"})
+        graph.add_conditional_edges("check_cache", _is_answered, {True: END, False: "first_search"})
+        graph.add_conditional_edges("first_search", _is_answered, {True: END, False: "ask_llm"})
+
+        # The LLM answers, or searches again within the budget.
+        graph.add_conditional_edges("ask_llm", self._after_llm, ["run_tools", "check_citations"])
+        graph.add_conditional_edges("run_tools", self._after_tools, ["ask_llm", "force_answer"])
+        graph.add_edge("force_answer", "check_citations")
+
+        # Fallback replies are neither cached (the next try may work) nor
+        # remembered (see FALLBACK_MESSAGES).
+        graph.add_conditional_edges("check_citations", _is_fallback, {True: END, False: "remember"})
+        graph.add_edge("remember", END)
+
+        return graph.compile()
+
+    def _after_llm(self, state: _State) -> str:
+
+        return "run_tools" if state["messages"][-1].get("tool_calls") else "check_citations"
+
+    def _after_tools(self, state: _State) -> str:
+
+        used_up = state["tool_calls_used"] >= self.settings.max_agent_tool_calls
+
+        return "force_answer" if used_up else "ask_llm"
+
+    # ---------- Before the LLM ----------
+
+    def _shortcuts(self, state: _State) -> dict:
+        """Answers that need no LLM and no search."""
+
+        question = state["question"]
+
+        # "hi", "tên bạn là gì": a fixed reply. Only an exact whole-message
+        # match counts (see small_talk.py).
+        reply = small_talk_reply(question)
+
+        if reply is not None:
+            self.memory.append_turn(state["session_id"], question, reply)
+
+            return {
+                "answer": reply,
+                "activities": [
+                    Activity(
+                        action="small_talk",
+                        detail="Answered directly; no LLM or search calls",
+                    )
+                ],
+            }
+
+        # Nothing ingested yet: say so, instead of a misleading "not found".
+        if self.retriever.chunk_count == 0:
+            return {
+                "answer": EMPTY_INDEX_MESSAGE,
+                "activities": [
+                    Activity(
+                        action="empty_index",
+                        detail="No documents are indexed; no LLM or search calls",
+                    )
+                ],
+            }
+
+        return {}
+
+    def _check_cache(self, state: _State) -> dict:
+
+        question, session_id = state["question"], state["session_id"]
+
         history = self.memory.get(session_id)
         index_version = self.retriever.index_version
         cache_keys = self._cache_keys(question, session_id, history, index_version)
 
-        cached = self._cached_answer(question, session_id, cache_keys)
-        if cached is not None:
-            return cached
+        if self.answer_cache is not None:
+            for hit_status, key in cache_keys:
 
-        cache_status = self._cache_status(cache_keys)
+                cached = self.answer_cache.get(key)
 
-        # 3. Search with the question itself, in code. The model only decides
-        # whether to search AGAIN. Left to decide alone, a small model skips
-        # the search when an earlier "not found" is in the chat history, then
-        # answers from memory.
-        turn = _Turn(searched_queries={_normalize_question(question)})
+                if cached is None:
+                    continue
 
-        first_results = self._search(
+                answer, cited_sources = cached
+
+                self.memory.append_turn(session_id, question, answer)
+
+                return {
+                    "answer": answer,
+                    "sources": list(cited_sources),
+                    "cache_status": hit_status,
+                    "activities": [
+                        Activity(
+                            action="answer_cache_hit",
+                            detail=CACHE_HIT_DETAILS[hit_status],
+                        )
+                    ],
+                }
+
+        return {
+            "history": history,
+            "index_version": index_version,
+            "cache_keys": cache_keys,
+            "cache_status": self._cache_status(cache_keys),
+        }
+
+    def _first_search(self, state: _State) -> dict:
+        """Search with the question itself, in code.
+
+        The model only decides whether to search AGAIN. Left to decide alone,
+        a small model skips the search when an earlier "not found" is in the
+        chat history, then answers from memory.
+        """
+
+        question = state["question"]
+
+        chunks, activity = self._search(
             question,
-            turn,
             detail="Automatic first search with the question",
         )
 
-        if not first_results:
+        if not chunks:
             # Nothing to answer from, so don't let the LLM guess.
-            return AgentResult(
-                answer=NOT_FOUND_MESSAGE,
-                session_id=session_id,
-                activities=turn.activities,
-                cache_status=cache_status,
+            return {"answer": NOT_FOUND_MESSAGE, "activities": [activity]}
+
+        with timed("context"):
+            messages = self._first_messages(question, state["history"], chunks)
+
+        return {
+            "messages": messages,
+            "activities": [activity],
+            "evidence": _by_id(chunks),
+            "searched_queries": {_normalize_question(question)},
+            "tool_calls_used": 1,
+        }
+
+    # ---------- The LLM loop ----------
+
+    def _ask_llm(self, state: _State) -> dict:
+
+        response = self.llm.complete(state["messages"], tools=[SEARCH_TOOL])
+
+        return {"messages": [_message_dict(response.choices[0].message)]}
+
+    def _run_tools(self, state: _State) -> dict:
+        """Run the tool calls of the last LLM message, one after the other."""
+
+        messages: list[dict] = []
+        activities: list[Activity] = []
+        evidence: dict[str, RetrievedChunk] = {}
+        searched = set(state["searched_queries"])
+        used = state["tool_calls_used"]
+
+        for call in state["messages"][-1]["tool_calls"]:
+
+            # Enforce the retrieval budget.
+            if used >= self.settings.max_agent_tool_calls:
+                result = _ToolResult(
+                    SEARCH_LIMIT_MESSAGE,
+                    Activity(
+                        action="limit_reached",
+                        detail="Maximum tool-call budget reached"
+                    ),
+                )
+            else:
+                used += 1
+                result = self._run_tool_call(call["function"], searched)
+
+            # Send the tool's result (evidence or an error) back to the LLM.
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": result.text,
+                }
+            )
+            evidence |= _by_id(result.chunks)
+
+            if result.activity is not None:
+                activities.append(result.activity)
+
+        return {
+            "messages": messages,
+            "activities": activities,
+            "evidence": evidence,
+            "searched_queries": searched,
+            "tool_calls_used": used,
+        }
+
+    def _force_answer(self, state: _State) -> dict:
+        """Budget used up: one last call WITHOUT tools forces an answer."""
+
+        stop = {"role": "system", "content": BUDGET_EXHAUSTED_PROMPT}
+        response = self.llm.complete([*state["messages"], stop])
+
+        return {"messages": [stop, _message_dict(response.choices[0].message)]}
+
+    def _run_tool_call(self, function: dict, searched: set[str]) -> _ToolResult:
+        """Run one tool call from the LLM. Adds its query to `searched`."""
+
+        if function["name"] != "search_documents":
+            return _ToolResult(f"Unsupported tool: {function['name']}")
+
+        # Note: this also turns a ValueError or TypeError raised by the search
+        # itself (not only by bad arguments) into "Invalid search request".
+        try:
+            return self._search_for_llm(function["arguments"], searched)
+
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+
+            return _ToolResult(
+                f"Invalid search request: {exc}",
+                Activity(
+                    action="invalid_tool_request",
+                    detail=str(exc)
+                ),
             )
 
-        turn.tool_calls_used = 1
+    def _search_for_llm(self, arguments: str, searched: set[str]) -> _ToolResult:
+        """A search the LLM asked for, unless it repeats an earlier one."""
 
-        # 4. The LLM answers, or searches again within the budget.
-        final_text = self._agent_loop(question, history, first_results, turn)
+        query = _tool_query(arguments)
+        normalized_query = _normalize_question(query)
 
-        # 5. Keep the answer only if it cites chunks that were retrieved.
-        if final_text:
-            answer, cited_sources = _validate_citations(final_text, turn.evidence)
-        else:
-            answer, cited_sources = NO_RESPONSE_MESSAGE, []
+        if normalized_query in searched:
 
-        # 6. Fallback replies are neither cached (the next try may work)
-        # nor remembered (see FALLBACK_MESSAGES).
-        if answer not in FALLBACK_MESSAGES:
-            if self.retriever.index_version != index_version:
-                # An ingest finished while the LLM was working. The answer may
-                # use the new documents, but its keys say the old index.
-                cache_keys = []
-
-            self._remember(question, session_id, answer, cited_sources, cache_keys)
-
-        return AgentResult(
-            answer=answer,
-            session_id=session_id,
-            activities=turn.activities,
-            sources=cited_sources,
-            cache_status=cache_status,
-        )
-
-    # ---------- 1. Shortcuts ----------
-
-    def _small_talk(self, question: str, session_id: str) -> AgentResult | None:
-        """ "hi", "tên bạn là gì": a fixed reply. Only an exact whole-message
-        match counts (see small_talk.py)."""
-
-        reply = small_talk_reply(question)
-
-        if reply is None:
-            return None
-
-        self.memory.append_turn(session_id, question, reply)
-
-        return AgentResult(
-            answer=reply,
-            session_id=session_id,
-            activities=[
+            return _ToolResult(
+                DUPLICATE_SEARCH_MESSAGE,
                 Activity(
-                    action="small_talk",
-                    detail="Answered directly; no LLM or search calls",
-                )
-            ],
+                    action="duplicate_search_skipped",
+                    query=query
+                ),
+            )
+
+        searched.add(normalized_query)
+
+        chunks, activity = self._search(query)
+
+        with timed("context"):
+            return _ToolResult(_format_tool_results(chunks), activity, chunks)
+
+    def _search(
+        self,
+        query: str,
+        detail: str = "Hybrid retrieval + cross-encoder reranking",
+    ) -> tuple[list[RetrievedChunk], Activity]:
+        """Run one hybrid search. Returns the chunks and a record of the search."""
+
+        chunks = self.retriever.search(query)
+
+        return chunks, Activity(
+            action="search_documents",
+            query=query,
+            result_count=len(chunks),
+            detail=detail,
         )
 
-    def _empty_index(self, question: str, session_id: str) -> AgentResult | None:
-        """Nothing ingested yet: say so, instead of a misleading "not found"."""
+    def _first_messages(
+        self,
+        question: str,
+        history: list[dict],
+        first_results: list[RetrievedChunk],
+    ) -> list[dict]:
+        """The prompt the LLM reads first.
 
-        if self.retriever.chunk_count != 0:
-            return None
+        The first search result is shown as if the LLM had called the tool
+        itself: the format it was trained on.
+        """
 
-        return AgentResult(
-            answer=EMPTY_INDEX_MESSAGE,
-            session_id=session_id,
-            activities=[
-                Activity(
-                    action="empty_index",
-                    detail="No documents are indexed; no LLM or search calls",
-                )
-            ],
-        )
+        return [
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT
+            },
+            *history,
+            {
+                "role": "user",
+                "content": question
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": FIRST_SEARCH_CALL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": "search_documents",
+                            "arguments": json.dumps(
+                                {"query": question},
+                                ensure_ascii=False
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": FIRST_SEARCH_CALL_ID,
+                "content": _format_tool_results(first_results),
+            },
+        ]
 
-    # ---------- 2. Answer cache ----------
+    # ---------- After the LLM ----------
+
+    def _check_citations(self, state: _State) -> dict:
+        """Keep the answer only if it cites chunks that were retrieved."""
+
+        text = (state["messages"][-1].get("content") or "").strip()
+
+        if not text:
+            return {"answer": NO_RESPONSE_MESSAGE, "sources": []}
+
+        answer, cited_sources = _validate_citations(text, state["evidence"])
+
+        return {"answer": answer, "sources": cited_sources}
+
+    def _remember(self, state: _State) -> dict:
+
+        answer, cited_sources = state["answer"], state["sources"]
+
+        # If an ingest finished while the LLM was working, the answer may use
+        # the new documents, but its keys say the old index: don't cache it.
+        same_index = self.retriever.index_version == state["index_version"]
+
+        if self.answer_cache is not None and same_index:
+            for _, key in state["cache_keys"]:
+                self.answer_cache.set(key, (answer, tuple(cited_sources)))
+
+        # Store this turn in the current session.
+        self.memory.append_turn(state["session_id"], state["question"], answer)
+
+        return {}
+
+    # ---------- Answer cache ----------
 
     def _answer_cache_key(
         self,
@@ -622,44 +910,6 @@ class AgenticRAG:
 
         return keys
 
-    def _cached_answer(
-        self,
-        question: str,
-        session_id: str,
-        cache_keys: list[tuple[str, str]],
-    ) -> AgentResult | None:
-
-        cache = self.answer_cache
-
-        if cache is None:
-            return None
-
-        for hit_status, key in cache_keys:
-
-            cached = cache.get(key)
-
-            if cached is None:
-                continue
-
-            answer, cited_sources = cached
-
-            self.memory.append_turn(session_id, question, answer)
-
-            return AgentResult(
-                answer=answer,
-                session_id=session_id,
-                activities=[
-                    Activity(
-                        action="answer_cache_hit",
-                        detail=CACHE_HIT_DETAILS[hit_status],
-                    )
-                ],
-                sources=list(cited_sources),
-                cache_status=hit_status,
-            )
-
-        return None
-
     def _cache_status(self, cache_keys: list[tuple[str, str]]) -> str:
         """For the "Chat completed" log, so the hit rate can be measured."""
 
@@ -670,199 +920,3 @@ class AgenticRAG:
             return "miss"
 
         return "chat_miss"  # only this chat's cache was checked
-
-    # ---------- 3-4. Search and the agent loop ----------
-
-    def _search(
-        self,
-        query: str,
-        turn: _Turn,
-        detail: str = "Hybrid retrieval + cross-encoder reranking",
-    ) -> list[RetrievedChunk]:
-        """
-        Run one hybrid search and record it.
-
-        Results are added to the evidence, so the final answer may cite any
-        chunk from any search in this question.
-        """
-
-        results = self.retriever.search(query)
-
-        for item in results:
-            turn.evidence[item.chunk_id] = item
-
-        turn.activities.append(
-            Activity(
-                action="search_documents",
-                query=query,
-                result_count=len(results),
-                detail=detail,
-            )
-        )
-
-        return results
-
-    def _first_messages(
-        self,
-        question: str,
-        history: list[dict],
-        first_results: list[RetrievedChunk],
-    ) -> list[dict]:
-        """The prompt the LLM reads first.
-
-        The first search result is shown as if the LLM had called the tool
-        itself: the format it was trained on.
-        """
-
-        return [
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT
-            },
-            *history,
-            {
-                "role": "user",
-                "content": question
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": FIRST_SEARCH_CALL_ID,
-                        "type": "function",
-                        "function": {
-                            "name": "search_documents",
-                            "arguments": json.dumps(
-                                {"query": question},
-                                ensure_ascii=False
-                            ),
-                        },
-                    }
-                ],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": FIRST_SEARCH_CALL_ID,
-                "content": _format_tool_results(first_results),
-            },
-        ]
-
-    def _agent_loop(
-        self,
-        question: str,
-        history: list[dict],
-        first_results: list[RetrievedChunk],
-        turn: _Turn,
-    ) -> str:
-        """Call the LLM until it answers. Returns its final text ("" if none)."""
-
-        with timed("context"):
-            messages = self._first_messages(question, history, first_results)
-
-        while True:
-
-            response = self.llm.complete(messages, tools=[SEARCH_TOOL])
-            message = response.choices[0].message
-            tool_calls = getattr(message, "tool_calls", None) or []
-
-            # No tool call: the LLM has answered.
-            if not tool_calls:
-                return _reply_text(message)
-
-            messages.append(_message_dict(message))
-
-            for call in tool_calls:
-                # Send the tool's result (evidence or an error) back to the LLM.
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": self._run_tool_call(call, turn),
-                    }
-                )
-
-            # Budget used up: one last call WITHOUT tools forces an answer.
-            if turn.tool_calls_used >= self.settings.max_agent_tool_calls:
-                messages.append({"role": "system", "content": BUDGET_EXHAUSTED_PROMPT})
-                final_response = self.llm.complete(messages)
-                return _reply_text(final_response.choices[0].message)
-
-    def _run_tool_call(self, call: Any, turn: _Turn) -> str:
-        """Run one tool call from the LLM. Returns the text to send back."""
-
-        # Enforce the retrieval budget.
-        if turn.tool_calls_used >= self.settings.max_agent_tool_calls:
-
-            turn.activities.append(
-                Activity(
-                    action="limit_reached",
-                    detail="Maximum tool-call budget reached"
-                )
-            )
-
-            return SEARCH_LIMIT_MESSAGE
-
-        turn.tool_calls_used += 1
-
-        if call.function.name != "search_documents":
-            return f"Unsupported tool: {call.function.name}"
-
-        # Note: this also turns a ValueError or TypeError raised by the search
-        # itself (not only by bad arguments) into "Invalid search request".
-        # Kept as it was: this refactor changes no behaviour.
-        try:
-            return self._search_for_llm(call.function.arguments, turn)
-
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
-
-            turn.activities.append(
-                Activity(
-                    action="invalid_tool_request",
-                    detail=str(exc)
-                )
-            )
-
-            return f"Invalid search request: {exc}"
-
-    def _search_for_llm(self, arguments: str, turn: _Turn) -> str:
-        """A search the LLM asked for, unless it repeats an earlier one."""
-
-        query = _tool_query(arguments)
-        normalized_query = _normalize_question(query)
-
-        if normalized_query in turn.searched_queries:
-
-            turn.activities.append(
-                Activity(
-                    action="duplicate_search_skipped",
-                    query=query
-                )
-            )
-
-            return DUPLICATE_SEARCH_MESSAGE
-
-        turn.searched_queries.add(normalized_query)
-
-        results = self._search(query, turn)
-
-        with timed("context"):
-            return _format_tool_results(results)
-
-    # ---------- 6. Remember ----------
-
-    def _remember(
-        self,
-        question: str,
-        session_id: str,
-        answer: str,
-        cited_sources: list[RetrievedChunk],
-        cache_keys: list[tuple[str, str]],
-    ) -> None:
-
-        if self.answer_cache is not None:
-            for _, key in cache_keys:
-                self.answer_cache.set(key, (answer, tuple(cited_sources)))
-
-        # Store this turn in the current session.
-        self.memory.append_turn(session_id, question, answer)

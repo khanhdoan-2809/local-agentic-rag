@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 
 import pytest
-from fakes import FakeRetriever, ScriptedLLM, answer, make_settings
+from fakes import FakeMemory, FakeRetriever, ScriptedLLM, answer, make_settings
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
@@ -92,7 +92,12 @@ def test_system_prompt_gives_the_assistant_its_name():
 
 def test_small_talk_turn_is_kept_in_the_conversation(tmp_path):
     llm = ScriptedLLM([answer("Không tìm thấy thông tin này trong tài liệu.")])
-    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([CHUNK]), llm=llm)
+    agent = AgenticRAG(
+        settings=make_settings(tmp_path),
+        retriever=FakeRetriever([CHUNK]),
+        llm=llm,
+        memory=FakeMemory(),
+    )
 
     first = agent.run("xin chào")
     agent.run("What is the pet policy?", session_id=first.session_id)

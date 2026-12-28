@@ -20,7 +20,7 @@ Six rules keep it simple:
 |---|---|
 | Label the **evidence**, never the chunk ID | `chunk_id = sha256(source\|page\|chunk_index\|text)`: change `CHUNK_WORDS` and every ID changes. That is an auto-increment ID used as a foreign key across a migration. Label a natural key instead: `source + page + short quote` |
 | **Deterministic checks first**, LLM judge last | String and ID checks are free, fast and give the same result every run. A judge costs money, adds noise and must be calibrated |
-| The eval **skips the answer cache and chat history** | A cache hit grades yesterday's answer. Build the agent with `answer_cache=None`, an in-memory `SessionMemory`, and a new `session_id` per question |
+| The eval **skips the answer cache and chat history** | A cache hit grades yesterday's answer. Build the agent with `answer_cache=None`, a `SessionStore` that keeps nothing, and a new `session_id` per question |
 | Every run is **saved with its config** | A score without the config that produced it is a benchmark without the hardware spec |
 | Compare **per question**, not only averages | The average can stay flat while 2 questions flip from pass to fail |
 | The real-model eval stays **out of PR CI** | It needs bge-m3 (~2 GB) and an LLM. CI keeps the fake-model gate; the real eval is a local command |
@@ -143,7 +143,7 @@ and unit tests cover the relevance rule, Recall@K and the report diff.
 
 `evaluate_answers(agent, dataset, repeats=3)` calls `agent.run(question,
 session_id=<new uuid>)` for each question, on an agent built for the eval: no answer
-cache, in-memory session memory (no Redis writes).
+cache, and a `SessionStore` that keeps nothing (no Redis writes).
 
 | Metric | How (no judge) | Catches |
 |---|---|---|

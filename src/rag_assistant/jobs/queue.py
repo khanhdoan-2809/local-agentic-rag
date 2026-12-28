@@ -9,10 +9,8 @@ So the work is split in two, like orders in a restaurant: the API takes the
 order (202 Accepted + a job ID) and returns at once; one worker cooks the
 orders one at a time; the client asks GET /api/jobs/<id> until it is done.
 
-Two backends with the same behaviour:
-- MemoryJobQueue: inside this process (tests, local runs without Redis).
-- RedisJobQueue: in Redis, so jobs survive an API restart and a separate
-  worker process can take them.
+The queue is in Redis, so jobs survive an API restart and a separate worker
+process can take them.
 
 Unlike the caches, the queue fails CLOSED: with Redis down the API refuses
 the job (503) rather than accept a job it cannot keep.
@@ -22,16 +20,14 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 import uuid
-from collections import deque
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol, cast
 
 from redis import Redis
 
-from ..observability import record_job_dropped
+from rag_shared.observability import record_job_dropped
 
 logger = logging.getLogger(__name__)
 
@@ -188,123 +184,6 @@ class JobQueue(Protocol):
 
     def worker_alive(self) -> bool:
         ...
-
-
-class MemoryJobQueue:
-    """In-process queue. Jobs are lost when the process stops: local use only."""
-
-    def __init__(self, ttl_seconds: int = JOB_TTL_SECONDS) -> None:
-        self._jobs: dict[str, Job] = {}
-        self._queue: deque[str] = deque()
-        self._claimed: list[str] = []
-        # Dead-letter list: job ID -> when it failed.
-        self._dead: dict[str, float] = {}
-        self._worker_alive_until = 0.0
-        self.ttl_seconds = ttl_seconds
-        self._lock = threading.Lock()
-
-    # Callers get copies, as with Redis: changing a Job they hold changes
-    # nothing until they hand it back with finish().
-
-    def submit(self, job: Job) -> None:
-        with self._lock:
-            self._jobs[job.id] = replace(job)
-            self._queue.append(job.id)
-
-    def claim(self) -> Job | None:
-        with self._lock:
-            if not self._queue:
-                return None
-
-            job_id = self._queue.popleft()
-            self._claimed.append(job_id)
-            self._jobs[job_id].start()
-            return replace(self._jobs[job_id])
-
-    def finish(self, job: Job, dead_letter: bool = False) -> None:
-        with self._lock:
-            self._jobs[job.id] = replace(job)
-            self._claimed.remove(job.id)
-
-            now = time.time()
-            if dead_letter:
-                self._dead[job.id] = job.finished_at or now
-
-            # Same rule as Redis: an entry leaves when its job would expire.
-            cutoff = now - self.ttl_seconds
-            self._dead = {job_id: at for job_id, at in self._dead.items() if at > cutoff}
-
-    def get(self, job_id: str) -> Job | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            return replace(job) if job else None
-
-    def stats(self) -> QueueStats:
-        now = time.time()
-        alive = self.worker_alive()
-
-        with self._lock:
-            oldest = self._jobs[self._queue[0]] if self._queue else None
-            return QueueStats(
-                queued=len(self._queue),
-                running=len(self._claimed),
-                dead_letter=len(self._dead),
-                oldest_wait_seconds=_oldest_wait(oldest, now),
-                current_run_seconds=_longest_run([self._jobs[i] for i in self._claimed], now),
-                worker_alive=alive,
-            )
-
-    def dead_letters(self, limit: int = 50) -> list[Job]:
-        with self._lock:
-            newest_first = sorted(self._dead, key=self._dead.__getitem__, reverse=True)
-            return [replace(self._jobs[job_id]) for job_id in newest_first[:limit]]
-
-    def retry_dead_letter(self, job_id: str) -> Job | None:
-        with self._lock:
-            if self._dead.pop(job_id, None) is None:
-                return None
-
-            old = self._jobs[job_id]
-            job = Job.new(old.client, old.relative_path)
-            self._jobs[job.id] = job
-            self._queue.append(job.id)
-            return replace(job)
-
-    def queued_count(self) -> int:
-        with self._lock:
-            return len(self._queue)
-
-    def find_queued(self, client: str, relative_path: str) -> Job | None:
-        with self._lock:
-            for job_id in self._queue:
-                job = self._jobs[job_id]
-                if job.client == client and job.relative_path == relative_path:
-                    return replace(job)
-            return None
-
-    def requeue_abandoned(self) -> int:
-        with self._lock:
-            abandoned = self._claimed
-            self._claimed = []
-
-            # To the FRONT: they were first in line already.
-            for job_id in reversed(abandoned):
-                self._jobs[job_id].status = QUEUED
-                self._queue.appendleft(job_id)
-
-            return len(abandoned)
-
-    def worker_heartbeat(self, ttl_seconds: float) -> None:
-        with self._lock:
-            self._worker_alive_until = time.monotonic() + ttl_seconds
-
-    def worker_stopped(self) -> None:
-        with self._lock:
-            self._worker_alive_until = 0.0
-
-    def worker_alive(self) -> bool:
-        with self._lock:
-            return time.monotonic() < self._worker_alive_until
 
 
 class RedisJobQueue:
@@ -504,8 +383,3 @@ class RedisJobQueue:
 
     def worker_alive(self) -> bool:
         return bool(self.redis.exists(self.worker_key))
-
-
-def create_job_queue(redis: Redis | None) -> JobQueue:
-    """Redis when there is one (shared by the API and the worker), else memory."""
-    return RedisJobQueue(redis) if redis is not None else MemoryJobQueue()

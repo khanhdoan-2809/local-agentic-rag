@@ -14,10 +14,10 @@ from typing import Any
 import jwt
 import pytest
 
-from rag_assistant.auth import passwords
-from rag_assistant.auth.passwords import DUMMY_HASH, hash_password, verify_password
-from rag_assistant.auth.permissions import Permission, Principal, Role
-from rag_assistant.auth.tokens import ISSUER, AccessTokens, TokenClaims
+from rag_shared.auth import passwords
+from rag_shared.auth.passwords import DUMMY_HASH, hash_password, verify_password
+from rag_shared.auth.permissions import Permission, Principal, Role
+from rag_shared.auth.tokens import ISSUER, AccessTokens, TokenClaims
 
 PASSWORD = "correct horse battery"
 SECRET = "s" * 32

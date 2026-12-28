@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import secrets
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -62,3 +64,13 @@ class AccessTokens:
             return TokenClaims(uuid.UUID(str(claims["sub"])), uuid.UUID(str(claims["sid"])))
         except (jwt.InvalidTokenError, ValueError):
             return None
+
+
+def new_refresh_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    """What the database keeps. A fast hash is safe: nobody can guess 256 random bits."""
+
+    return hashlib.sha256(token.encode()).hexdigest()

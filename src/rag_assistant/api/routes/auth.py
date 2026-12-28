@@ -1,16 +1,33 @@
-"""POST /auth/login and POST /auth/logout."""
+"""Login for the chat API: /auth/login, /auth/refresh, /auth/logout and /auth/logout-all."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Response
 
-from ...auth.service import forget_login, log_in, log_out
+from rag_shared.api.errors import ErrorCode, error_responses, not_logged_in
+from rag_shared.api.schemas import LoginRequest
+from rag_shared.auth.service import (
+    TokenPair,
+    forget_login,
+    log_in,
+    log_out,
+    log_out_everywhere,
+    refresh_login,
+)
+from rag_shared.auth.tokens import AccessTokens
+
 from .. import dependencies
 from ..dependencies import CurrentPrincipal
-from ..errors import ApiError, ErrorCode, error_responses
-from ..schemas import LoginRequest, LoginResponse
+from ..schemas import LoginResponse, RefreshRequest
 
 router = APIRouter(prefix="/auth")
+
+ERRORS = error_responses(
+    {
+        401: [ErrorCode.INVALID_TOKEN],
+        503: [ErrorCode.DATABASE_UNAVAILABLE],
+    }
+)
 
 
 @router.post(
@@ -25,34 +42,52 @@ router = APIRouter(prefix="/auth")
 )
 def login(body: LoginRequest, response: Response) -> dict:
     engine, tokens = dependencies.login_tools()
-    token = log_in(engine, tokens, body.email, body.password)
+    pair = log_in(engine, tokens, body.email, body.password)
 
-    if token is None:
-        raise ApiError(
-            status_code=401,
-            code=ErrorCode.INVALID_CREDENTIALS,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    if pair is None:
+        raise not_logged_in(ErrorCode.INVALID_CREDENTIALS, "Invalid email or password")
 
+    return _token_response(pair, tokens, response)
+
+
+@router.post("/refresh", response_model=LoginResponse, responses=ERRORS)
+def refresh(body: RefreshRequest, response: Response) -> dict:
+    engine, tokens = dependencies.login_tools()
+    pair = refresh_login(
+        engine, tokens, body.refresh_token, dependencies.get_application().auth_cache
+    )
+
+    if pair is None:
+        raise not_logged_in(ErrorCode.INVALID_TOKEN, "Invalid refresh token")
+
+    return _token_response(pair, tokens, response)
+
+
+def _token_response(pair: TokenPair, tokens: AccessTokens, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
 
-    return {"access_token": token, "expires_in": int(tokens.lifetime.total_seconds())}
+    return {
+        "access_token": pair.access_token,
+        "expires_in": int(tokens.lifetime.total_seconds()),
+        "refresh_token": pair.refresh_token,
+        "refresh_expires_in": pair.refresh_expires_in,
+    }
 
 
-@router.post(
-    "/logout",
-    status_code=204,
-    responses=error_responses(
-        {
-            401: [ErrorCode.INVALID_TOKEN],
-            503: [ErrorCode.DATABASE_UNAVAILABLE],
-        }
-    ),
-)
+@router.post("/logout", status_code=204, responses=ERRORS)
 def logout(principal: CurrentPrincipal) -> None:
     engine, tokens = dependencies.login_tools()
     log_out(engine, principal.session_id)
     forget_login(
         dependencies.get_application().auth_cache, tokens.audience, principal.session_id
     )
+
+
+@router.post("/logout-all", status_code=204, responses=ERRORS)
+def logout_all(principal: CurrentPrincipal) -> None:
+    """End all of the caller's logins: this one, other devices and the admin portal."""
+
+    engine, tokens = dependencies.login_tools()
+
+    for session_id in log_out_everywhere(engine, principal.user_id):
+        forget_login(dependencies.get_application().auth_cache, tokens.audience, session_id)

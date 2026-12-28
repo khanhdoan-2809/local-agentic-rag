@@ -21,13 +21,14 @@ import signal
 import threading
 import time
 
-from ..ingestion import IngestionPipeline
-from ..observability import (
+from rag_shared.observability import (
     log_fields,
     record_job_claimed,
     record_job_finished,
     start_metrics_server,
 )
+
+from ..ingestion import IngestionPipeline
 from ..retrieval import IndexVersionSync
 from .queue import Job, JobQueue
 from .sampler import QueueStatsSampler

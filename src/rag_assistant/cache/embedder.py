@@ -4,7 +4,9 @@ from typing import cast
 
 import numpy as np
 
-from ..interfaces import Cache, Embedder
+from rag_shared.interfaces import Cache
+
+from ..interfaces import Embedder
 from .backends import make_key
 
 

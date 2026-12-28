@@ -1,6 +1,6 @@
 """Caching for the RAG app.
 
-backends.py    - TTLCache (memory), RedisCache, and the factory that picks one
+backends.py    - RedisCache, and the factory that builds it or turns it off
 fail_fast.py   - skips Redis while it is down
 serializers.py - bytes <-> Python values for Redis
 embedder.py    - CachedEmbedder, wraps the embedding model
@@ -10,7 +10,6 @@ versions.py    - version numbers in the Redis keys, and when to raise them
 from .backends import (
     Cache,
     RedisCache,
-    TTLCache,
     create_cache,
     create_redis_client,
     make_key,
@@ -33,7 +32,6 @@ __all__ = [
     "Cache",
     "CachedEmbedder",
     "RedisCache",
-    "TTLCache",
     "create_cache",
     "create_redis_client",
     "dump_answer",

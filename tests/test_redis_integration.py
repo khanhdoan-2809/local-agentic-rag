@@ -5,9 +5,8 @@ can show: bytes round-trips, TTLs, MGET order, and state SHARED between two
 instances (two API workers, or the API before and after a restart).
 
 Where Redis comes from:
-- REDIS_TEST_URL set (CI sets it): Redis must be reachable, else the tests FAIL.
-  A skipped test in CI is a test that silently stopped running.
-- Not set (local): try redis://127.0.0.1:6379/15 (docker compose up redis),
+- REDIS_TEST_URL set: Redis must be reachable, else the tests FAIL.
+- Not set: try redis://127.0.0.1:6379/15 (docker compose up redis),
   and skip if nothing answers.
 
 Database 15 and a unique key prefix per test: they never touch the app's data
@@ -33,7 +32,6 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from rag_assistant.agent import RedisSessionMemory
-from rag_assistant.auth.permissions import Principal, Role
 from rag_assistant.cache import (
     CachedEmbedder,
     RedisCache,
@@ -50,6 +48,7 @@ from rag_assistant.models import RetrievedChunk
 from rag_assistant.retrieval import IndexVersionSync
 from rag_assistant.security import RateLimiter
 from rag_assistant.security.rate_limit import KEY_PREFIX
+from rag_shared.auth.permissions import Principal, Role
 
 pytestmark = pytest.mark.integration
 
@@ -284,6 +283,22 @@ def test_sessions_are_separate_and_expire(redis_client, prefix):
     assert 0 < redis_client.ttl(f"{prefix}:alice:s1") <= 600
 
 
+def test_the_chat_list_is_newest_first_and_only_the_users_own(redis_client, prefix):
+    memory = RedisSessionMemory(redis_client, namespace=prefix)
+    memory.append_turn("alice:s1", "first question", "a")
+    memory.append_turn("bob:s9", "not hers", "a")
+    memory.append_turn("alice:s2", "other chat", "a")
+    memory.append_turn("alice:s1", "follow-up", "a")
+
+    chats = memory.list_sessions("alice")
+
+    assert [(chat.session_id, chat.last_question) for chat in chats] == [
+        ("s1", "follow-up"),
+        ("s2", "other chat"),
+    ]
+    assert len(memory.list_sessions("alice", limit=1)) == 1
+
+
 def test_session_memory_fails_open_when_redis_is_down():
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
     memory = RedisSessionMemory(down)
@@ -388,6 +403,19 @@ def test_a_crashed_workers_job_is_put_back_and_runs_again(redis_client, prefix):
 
     again = restarted.claim()
     assert again is not None and again.id == job.id and again.attempts == 2
+
+
+def test_requeued_jobs_go_back_to_the_front_of_the_line(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    first, second = Job.new("alice", "a.md"), Job.new("alice", "b.md")
+    queue.submit(first)
+    queue.submit(second)
+
+    queue.claim()  # first is claimed; its worker dies
+    queue.requeue_abandoned()
+
+    claimed = queue.claim()
+    assert claimed is not None and claimed.id == first.id
 
 
 def test_two_workers_never_take_the_same_job(redis_client, prefix):

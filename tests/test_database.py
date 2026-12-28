@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from rag_assistant.db import create_db_engine, database_is_up
+from rag_shared.db import create_db_engine, database_is_up
 
 
 def test_no_database_url_means_no_engine():

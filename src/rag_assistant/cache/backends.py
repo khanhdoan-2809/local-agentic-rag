@@ -1,23 +1,18 @@
-"""Where cached values live: in process memory or in Redis.
-
-Both backends satisfy the Cache protocol (interfaces.py):
-get, get_many, set, set_many, delete, stats.
-"""
+"""Cached values live in Redis only, never in this process."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
 import threading
-import time
-from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, cast
 
 from redis import Redis
 from redis.exceptions import RedisError
 
-from ..interfaces import Cache
+from rag_shared.interfaces import Cache
+
 from .fail_fast import FailFastPool
 
 logger = logging.getLogger(__name__)
@@ -29,101 +24,12 @@ def make_key(*parts: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-class TTLCache:
-    """
-    Thread-safe in-memory LRU cache with an optional time-to-live.
-
-    Used when REDIS_URL is empty (tests, quick local runs).
-    - max_size: oldest-used entries are evicted first, so memory stays bounded.
-    - ttl_seconds: entries expire after this many seconds (0 = never expire).
-    """
-
-    def __init__(
-        self,
-        max_size: int,
-        ttl_seconds: int = 0,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-
-        if max_size < 1:
-            raise ValueError("max_size must be >= 1")
-
-        self.max_size = max_size
-        self.ttl_seconds = ttl_seconds
-        self._clock = clock
-        self._data: OrderedDict[str, tuple[float, Any]] = OrderedDict()
-        self._lock = threading.Lock()
-        self.hits = 0
-        self.misses = 0
-
-    def get(self, key: str) -> Any | None:
-
-        with self._lock:
-
-            item = self._data.get(key)
-
-            if item is None:
-                self.misses += 1
-                return None
-
-            expires_at, value = item
-
-            if expires_at and self._clock() >= expires_at:
-                del self._data[key]
-                self.misses += 1
-                return None
-
-            self._data.move_to_end(key)
-            self.hits += 1
-            return value
-
-    def get_many(self, keys: list[str]) -> list[Any | None]:
-
-        return [self.get(key) for key in keys]
-
-    def set(self, key: str, value: Any) -> None:
-
-        expires_at = (
-            self._clock() + self.ttl_seconds
-            if self.ttl_seconds > 0
-            else 0.0
-        )
-
-        with self._lock:
-
-            self._data[key] = (expires_at, value)
-            self._data.move_to_end(key)
-
-            while len(self._data) > self.max_size:
-                self._data.popitem(last=False)
-
-    def set_many(self, items: dict[str, Any]) -> None:
-
-        for key, value in items.items():
-            self.set(key, value)
-
-    def delete(self, key: str) -> None:
-
-        with self._lock:
-            self._data.pop(key, None)
-
-    def stats(self) -> dict[str, Any]:
-
-        with self._lock:
-            return {
-                "backend": "memory",
-                "size": len(self._data),
-                "hits": self.hits,
-                "misses": self.misses,
-            }
-
-
 class RedisCache:
     """
     Redis-backed cache shared by every API worker and kept across restarts.
 
     - namespace: key prefix, e.g. "rag:answer:v1" -> "rag:answer:v1:<key>" (see versions.py).
-    - Size is limited by Redis itself (maxmemory + allkeys-lru in docker-compose).
+    - Size is limited by Redis itself (maxmemory + volatile-lru in docker-compose).
     - dumps/loads turn Python values into bytes and back. We use JSON and raw
       float32 bytes, never pickle: unpickling data from a shared store can run code.
     - Fails open: if Redis is down, reads are misses and writes are skipped,
@@ -241,7 +147,6 @@ class RedisCache:
 
         with self._lock:
             return {
-                "backend": "redis",
                 "namespace": self.namespace,
                 "hits": self.hits,
                 "misses": self.misses,
@@ -249,11 +154,13 @@ class RedisCache:
             }
 
 
-def create_redis_client(redis_url: str) -> Redis | None:
-    """None when REDIS_URL is empty, so the app falls back to in-memory caches."""
+def create_redis_client(redis_url: str) -> Redis:
 
     if not redis_url:
-        return None
+        raise ValueError(
+            "REDIS_URL is not set, and the app needs Redis. Start it with "
+            "`docker compose up -d redis` and set REDIS_URL=redis://localhost:6379/0 in .env."
+        )
 
     # Short timeouts: a slow cache must never make a request slower than no cache.
     return Redis(
@@ -266,16 +173,16 @@ def create_redis_client(redis_url: str) -> Redis | None:
 
 
 def create_cache(
-    client: Redis | None,
+    client: Redis,
     namespace: str,
-    max_size: int,
     ttl_seconds: int,
     dumps: Callable[[Any], bytes | str],
     loads: Callable[[bytes], Any],
-) -> Cache:
+) -> Cache | None:
+    """None = this cache is off: a TTL of 0."""
 
-    if client is None:
-        return TTLCache(max_size=max_size, ttl_seconds=ttl_seconds)
+    if ttl_seconds == 0:
+        return None
 
     return RedisCache(
         client,

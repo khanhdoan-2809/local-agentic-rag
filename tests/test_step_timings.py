@@ -9,7 +9,7 @@ from fakes import ScriptedLLM, cite_first_evidence
 from fastapi.testclient import TestClient
 
 from rag_assistant import api, cli
-from rag_assistant.observability.metrics import STEPS
+from rag_shared.observability.metrics import STEPS
 
 LTV = "What is the max LTV?"
 # The fake LLM is not timed (the real client times its own calls), so "llm"

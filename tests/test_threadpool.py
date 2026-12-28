@@ -19,8 +19,8 @@ from fakes import build_app, cite_first_evidence, make_settings
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
-from rag_assistant.observability.metrics import CHAT_FAILURES
 from rag_assistant.security import ConcurrencyLimit
+from rag_shared.observability.metrics import CHAT_FAILURES
 
 
 class BlockingLLM:

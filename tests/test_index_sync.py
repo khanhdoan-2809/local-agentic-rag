@@ -1,6 +1,6 @@
 """Module 6: reload the in-memory index when another process changed it.
 
-Unit tests: a dict stands in for Redis and a fake for the index. The real
+Unit tests: fakes stand in for Redis and for the index. The real
 thing (two processes, one Chroma folder, a real Redis) is tested in
 test_redis_integration.py.
 """
@@ -12,6 +12,7 @@ import time
 from typing import Any, cast
 
 import pytest
+from fakes import FakeRedis
 from fastapi.testclient import TestClient
 from redis import Redis
 
@@ -19,19 +20,6 @@ from rag_assistant import api
 from rag_assistant.retrieval import IndexVersionSync
 
 KEY = "rag:index_version:test"
-
-
-class DictRedis:
-    """Just GET and SET, like Redis: values come back as bytes."""
-
-    def __init__(self) -> None:
-        self.data: dict[str, bytes] = {}
-
-    def get(self, key: str) -> bytes | None:
-        return self.data.get(key)
-
-    def set(self, key: str, value: str) -> None:
-        self.data[key] = value.encode()
 
 
 class Disk:
@@ -67,11 +55,11 @@ def make_sync(redis: object, index: FakeIndex) -> IndexVersionSync:
 
 
 @pytest.fixture
-def redis() -> DictRedis:
-    return DictRedis()
+def redis() -> FakeRedis:
+    return FakeRedis()
 
 
-def another_process_ingests(disk: Disk, redis: DictRedis, version: str) -> None:
+def another_process_ingests(disk: Disk, redis: FakeRedis, version: str) -> None:
     disk.version = version
     redis.set(KEY, version)
 
@@ -158,14 +146,6 @@ def test_a_failed_reload_keeps_the_old_index_and_tries_again_next_chat(redis):
 
     assert sync.ensure_fresh() is True
     assert index.index_version == "v2"
-
-
-def test_without_redis_there_is_nothing_to_sync():
-    index = FakeIndex(Disk())
-    sync = make_sync(None, index)
-
-    sync.publish()
-    assert sync.ensure_fresh() is False
 
 
 def test_redis_down_keeps_the_current_index():

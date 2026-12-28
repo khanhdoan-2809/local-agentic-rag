@@ -11,16 +11,18 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import ScriptedLLM, cite_first_evidence, search_call
+from fakes import ScriptedLLM, cite_first_evidence, make_limiter, search_call
 from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 
+from rag_admin import api as admin_api
 from rag_assistant import api
-from rag_assistant.auth.tokens import AccessTokens
-from rag_assistant.db import create_db_engine
-from rag_assistant.security import ConcurrencyLimit, RateLimiter
+from rag_assistant.security import ConcurrencyLimit
+from rag_shared.auth.tokens import AccessTokens
+from rag_shared.db import create_db_engine
 
-OPENAPI_FILE = Path(__file__).parent.parent / "docs" / "openapi.json"
+DOCS = Path(__file__).parent.parent / "docs"
+CONTRACTS = {"openapi.json": api.app, "openapi-admin.json": admin_api.app}
 
 
 @pytest.fixture
@@ -57,7 +59,7 @@ def real_login(indexed_app):
     indexed_app.access_tokens = AccessTokens("s" * 32, audience="chat")
 
 
-PUBLIC = {"/health", "/ready", "/metrics", "/api/v1/auth/login"}
+PUBLIC = {"/health", "/ready", "/metrics", "/api/v1/auth/login", "/api/v1/auth/refresh"}
 
 
 def test_every_route_needs_a_login(client, real_login):
@@ -75,7 +77,8 @@ def test_every_route_needs_a_login(client, real_login):
                 assert response.headers["WWW-Authenticate"] == "Bearer"
                 closed += 1
 
-    assert closed == 9  # chat, conversations, ingest, jobs on both prefixes, and logout
+    # chat, conversations, ingest, jobs on both prefixes, logout and logout-all
+    assert closed == 10
 
 
 def test_missing_or_forged_token(client, real_login):
@@ -103,7 +106,7 @@ def test_without_a_database_nobody_gets_in(client):
 
 
 def test_rate_limited(client, indexed_app):
-    indexed_app.rate_limiter = RateLimiter(1)
+    indexed_app.rate_limiter = make_limiter(1)
     client.post("/api/v1/ingest", json={})
 
     response = client.post("/api/v1/ingest", json={})
@@ -282,10 +285,13 @@ def test_a_path_that_never_existed_is_not_called_deprecated(client):
 # --- OpenAPI: the written contract matches the code ---
 
 
-def test_openapi_file_is_up_to_date():
-    assert json.loads(OPENAPI_FILE.read_text(encoding="utf-8")) == api.app.openapi(), (
+@pytest.mark.parametrize("name", CONTRACTS)
+def test_openapi_file_is_up_to_date(name):
+    written = json.loads((DOCS / name).read_text(encoding="utf-8"))
+
+    assert written == CONTRACTS[name].openapi(), (
         "The API contract changed. Is the change safe for existing clients? "
-        "If yes: python tools/export_openapi.py, then commit docs/openapi.json. "
+        "If yes: python tools/export_openapi.py, then commit the files in docs/. "
         "If no (field removed, renamed, now required...): it belongs in /api/v2."
     )
 
@@ -296,6 +302,8 @@ def test_openapi_describes_v1_only():
     assert {path for path in paths if path.startswith("/api/")} == {
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
+        "/api/v1/auth/logout-all",
+        "/api/v1/auth/refresh",
         "/api/v1/chat",
         "/api/v1/conversations",
         "/api/v1/ingest",
@@ -303,8 +311,18 @@ def test_openapi_describes_v1_only():
     }
 
 
-def test_openapi_documents_every_error_as_a_problem():
-    spec = api.app.openapi()
+def test_the_admin_api_has_only_its_own_routes():
+    # And the test above: no admin route on the chat API.
+    assert set(admin_api.app.openapi()["paths"]) == {
+        "/api/v1/auth/browser/login",
+        "/api/v1/auth/browser/logout",
+        "/api/v1/auth/browser/refresh",
+    }
+
+
+@pytest.mark.parametrize("app", CONTRACTS.values(), ids=CONTRACTS.keys())
+def test_openapi_documents_every_error_as_a_problem(app):
+    spec = app.openapi()
 
     for path, operations in spec["paths"].items():
         if not path.startswith("/api/"):

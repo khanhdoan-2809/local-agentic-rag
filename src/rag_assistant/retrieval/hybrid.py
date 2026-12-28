@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from rag_shared.observability import timed
+
 from ..interfaces import DocumentStore, Embedder, Reranker
 from ..models import RetrievedChunk
-from ..observability import timed
 from .bm25 import BM25Index
 
 TOKEN_RE = re.compile(

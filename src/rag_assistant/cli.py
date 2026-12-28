@@ -12,16 +12,17 @@ from typing import Any
 
 from redis.exceptions import RedisError
 
-from .application import Application
-from .evaluation import compare_reports, evaluate_retrieval
-from .jobs import DONE, FAILED, Job, run_worker_process
-from .observability import (
+from rag_shared.observability import (
     clean_request_id,
     end_request,
     get_timings,
     setup_logging,
     start_request,
 )
+
+from .application import Application
+from .evaluation import compare_reports, evaluate_retrieval
+from .jobs import DONE, FAILED, Job, run_worker_process
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
     # Worker command: runs ingest jobs submitted through the API.
     subparsers.add_parser(
         "worker",
-        help="Run ingest jobs from the queue until stopped (needs REDIS_URL)"
+        help="Run ingest jobs from the queue until stopped"
     )
 
     # Jobs commands: look at the ingest queue in Redis.
     jobs_parser = subparsers.add_parser(
         "jobs",
-        help="Look at the ingest queue: stats, failed jobs, retry (needs REDIS_URL)"
+        help="Look at the ingest queue: stats, failed jobs, retry"
     )
 
     jobs_commands = jobs_parser.add_subparsers(
@@ -164,13 +165,7 @@ def main() -> None:
 
     if args.command == "worker":
 
-        if app.redis is None:
-            raise SystemExit(
-                "The worker needs REDIS_URL: it takes jobs from the queue the API writes to."
-            )
-
-        setup_logging(app.settings.log_level)
-        run_worker_process(app.ingest_worker, app.settings.worker_metrics_port)
+        _run_worker(app)
 
     elif args.command == "jobs":
 
@@ -285,13 +280,14 @@ def _evaluate(app: Application, args: argparse.Namespace) -> None:
     print(json.dumps(output, indent=2, ensure_ascii=False))
 
 
+def _run_worker(app: Application) -> None:
+
+    setup_logging(app.settings.log_level)
+    run_worker_process(app.ingest_worker, app.settings.worker_metrics_port)
+
+
 def _jobs(app: Application, args: argparse.Namespace) -> None:
     """`local-rag jobs stats | failed | retry <id>`: the queue as an operator sees it."""
-
-    if app.redis is None:
-        # Without Redis the queue lives in the API process's memory: this
-        # process would only see its own, empty one.
-        raise SystemExit("`local-rag jobs` reads the queue in Redis: set REDIS_URL.")
 
     queue = app.job_queue
 
@@ -351,8 +347,7 @@ def _ingest(app: Application, path: str) -> dict[str, Any]:
         # Like the queue, fail CLOSED: maybe a worker is writing right now.
         raise SystemExit(
             "Redis (REDIS_URL) is unreachable, so it is unknown whether the ingest "
-            "worker is writing to the index right now. Start Redis and try again, "
-            f"or run without REDIS_URL to index without it. ({exc})"
+            f"worker is writing to the index right now. Start Redis and try again. ({exc})"
         ) from None
 
     if worker_running:
