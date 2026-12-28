@@ -7,9 +7,10 @@ import re
 from fastapi import APIRouter
 from redis.exceptions import RedisError
 
+from rag_shared.api.errors import ApiError, ErrorCode, error_responses
+
 from .. import dependencies
 from ..dependencies import Authenticated
-from ..errors import ApiError, ErrorCode, error_responses
 from ..schemas import JobResponse
 
 # Sent with a 503 when the job queue (Redis) is unreachable.

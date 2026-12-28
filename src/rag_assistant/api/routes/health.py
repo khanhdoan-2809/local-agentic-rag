@@ -8,8 +8,9 @@ import urllib.request
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from ...db import database_is_up
-from ...observability import render_metrics
+from rag_shared.db import database_is_up
+from rag_shared.observability import render_metrics
+
 from .. import dependencies
 
 router = APIRouter()

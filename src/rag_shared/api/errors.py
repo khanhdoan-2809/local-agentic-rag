@@ -32,7 +32,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .versioning import is_legacy
 
-logger = logging.getLogger("rag_assistant.api")
+logger = logging.getLogger("rag_shared.api")
 
 PROBLEM_JSON = "application/problem+json"
 

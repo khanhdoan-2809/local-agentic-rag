@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from fakes import (
+    FakeMemory,
     FakeRetriever,
     ScriptedLLM,
     answer,
@@ -35,6 +36,7 @@ def make_agent(tmp_path, steps, results=(CHUNK,), chunk_count=10, **settings_ove
         settings=make_settings(tmp_path, **settings_overrides),
         retriever=retriever,
         llm=llm,
+        memory=FakeMemory(),
     )
     return agent, llm, retriever
 

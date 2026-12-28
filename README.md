@@ -7,7 +7,7 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Chat model:** Ollama + Qwen 2.5 7B
 - **Embeddings & reranker:** Sentence Transformers
 - **Vector database:** ChromaDB
-- **Cache:** Redis (or in-memory)
+- **Cache:** Redis
 - **API:** FastAPI
 - **Chat UI:** Streamlit
 - **Monitoring:** Prometheus, Loki, Alloy and Grafana
@@ -91,7 +91,13 @@ uv sync --extra dev          # .venv with the exact versions in uv.lock
 Copy-Item .env.example .env
 ```
 
-The API needs a login, so it needs two settings in `.env`. The `local-rag` commands below work without them.
+The API and the `local-rag` commands need Redis: they stop at once without `REDIS_URL`. `.env.example` sets it, so just start Redis:
+
+```powershell
+docker compose up -d redis
+```
+
+The API also needs a login, so it needs two more settings in `.env`. The `local-rag` commands below work without them.
 
 - **`JWT_SECRET`** signs the login tokens (at least 32 bytes):
 
@@ -115,9 +121,9 @@ pyright                                            # type-check
 pytest                                             # run tests
 ```
 
-`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only), so start one first with `docker compose up -d redis`. Without one, those tests are skipped locally; in CI they must run. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
 
-Redis is optional. Without `REDIS_URL`, caches live in memory (see [Caching](#caching)).
+CI does not run `pytest`, so run it before you merge or tag a release.
 
 ## Run the API
 
@@ -170,7 +176,7 @@ $h = @{ Authorization = "Bearer $($login.access_token)" }
 - **Never send two refreshes at once with the same token**, for the same reason.
 - A login ends after 7 days without a refresh, and always after 30 days.
 
-`local-rag auth cleanup` deletes logins that expired more than a day ago. It only saves space. Run it with `rag_admin` in `DATABASE_URL`: `rag_chat` may not delete logins.
+`local-rag-admin auth cleanup` deletes logins that expired more than a day ago. It only saves space. Run it with `rag_admin` in `DATABASE_URL`: `rag_chat` may not delete logins.
 
 ### List conversations
 
@@ -191,7 +197,7 @@ Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | 
 - **`last_question`:** the first 100 characters of the last question.
 - **`updated_at`:** when the chat was last used, in Unix time (seconds).
 
-Each user sees only their own chats. With Redis, a chat leaves the list after `SESSION_TTL_SECONDS` without use. Without `REDIS_URL`, the list is lost when the API restarts.
+Each user sees only their own chats. A chat leaves the list after `SESSION_TTL_SECONDS` without use.
 
 ### API contract
 
@@ -208,10 +214,10 @@ Each user sees only their own chats. With Redis, a chat leaves the list after `S
 }
 ```
 
-- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable`, `history_unavailable` or `database_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_assistant/api/errors.py).
+- **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable`, `history_unavailable` or `database_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_shared/api/errors.py).
 - **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
 - **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
-- **Changing the API:** a test fails when the code and its file differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), or `ADMIN_CONTRACT_VERSION` in [admin_main.py](src/rag_assistant/api/admin_main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
+- **Changing the API:** a test fails when the code and its file differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), or `ADMIN_CONTRACT_VERSION` in [the admin API's main.py](src/rag_admin/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
 
 ```powershell
 python tools/export_openapi.py
@@ -221,7 +227,7 @@ Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), and [ADR 0002]
 
 ### Admin API
 
-A second, smaller app for the admin portal, which is still being built. It loads no models and needs no Redis. So far it only has the portal's login:
+A second, smaller app for the admin portal, which is still being built. Its code is the `rag_admin` project (see [Project structure](#project-structure)). It loads no models and needs no Redis. So far it only has the portal's login:
 
 | Endpoint | Purpose |
 |---|---|
@@ -235,7 +241,7 @@ These answer 403 unless the `Origin` header is exactly `ADMIN_ORIGIN`, so that a
 $env:DATABASE_URL = "postgresql://rag_admin:dev-admin@127.0.0.1:5432/rag"
 $env:ADMIN_ORIGIN = "http://localhost:8001"
 $env:JWT_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
-uvicorn rag_assistant.api.admin_main:app --port 8001
+uvicorn rag_admin.api:app --port 8001
 ```
 
 Use a new terminal, because these settings replace the ones in `.env`. **Give each API its own `JWT_SECRET`**, so that neither can sign tokens for the other. Each one refuses the other's tokens in any case.
@@ -378,19 +384,18 @@ To see the keys: `docker compose exec redis redis-cli --scan --pattern "rag:answ
 
 ### Where the caches live
 
-- **With `REDIS_URL`** (Docker sets it): in Redis. All API workers share it, and it survives API restarts. If Redis is down, every lookup is a miss: the app gets slower, never broken. Only the first request waits for the failed connection (about 8 s when the container is stopped). After that the app skips Redis, and a background thread checks every second until it answers.
-- **Without `REDIS_URL`:** in the API's memory, and lost on restart. The size settings cap the number of entries; the least recently used are removed first.
+Only in Redis, never in the API's own memory. All API workers share them, and they survive API restarts.
+
+If Redis goes down, every lookup is a miss: the app gets slower, never broken. Only the first request waits for the failed connection (about 8 s when the container is stopped). After that the app skips Redis, and a background thread checks every second until it answers.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `REDIS_URL` | empty | Empty = caches in memory |
-| `ANSWER_CACHE_SIZE` | `256` | `0` turns the answer cache off. Otherwise, the most answers kept in memory (Redis ignores it) |
-| `ANSWER_CACHE_TTL_SECONDS` | `604800` (7 days) | How long an answer is kept |
-| `EMBEDDING_CACHE_SIZE` | `2048` | The most vectors kept in memory (Redis ignores it) |
-| `EMBEDDING_CACHE_TTL_SECONDS` | `604800` (7 days) | How long a vector is kept |
+| `REDIS_URL` | none, required | The app refuses to start without it. Docker sets it |
+| `ANSWER_CACHE_TTL_SECONDS` | `604800` (7 days) | How long an answer is kept. `0` = off |
+| `EMBEDDING_CACHE_TTL_SECONDS` | `604800` (7 days) | How long a vector is kept. `0` = off |
 | `AUTH_CACHE_TTL_SECONDS` | `0` (off) | How long a login check is kept. Logout deletes the copy, but a disabled user or a new role can take this long to count |
 
-An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_SECONDS=3600` (1 hour).
+An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_SECONDS=3600` (1 hour). `ANSWER_CACHE_SIZE` and `EMBEDDING_CACHE_SIZE` no longer do anything: if you had `ANSWER_CACHE_SIZE=0`, set `ANSWER_CACHE_TTL_SECONDS=0`.
 
 ### How to see it
 
@@ -403,7 +408,7 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
   | `chat_hit` | Answered from this chat's cache (the same question earlier in this chat) |
   | `miss` | Not in either cache, so the agent searched and answered |
   | `chat_miss` | The chat already had a document question, so only this chat's cache was checked |
-  | `off` | `ANSWER_CACHE_SIZE=0` |
+  | `off` | `ANSWER_CACHE_TTL_SECONDS=0` |
   | `not_checked` | Small talk, or no documents are indexed |
 
 - **Grafana:** the **answer cache hit ratio** panel (see [Monitoring](#monitoring)).
@@ -491,7 +496,7 @@ RATE_LIMIT_PER_MINUTE=3, one user
 |---|---|---|
 | `RATE_LIMIT_PER_MINUTE` | `0` | Requests per user per minute. `0` turns it off |
 
-- **Where it counts:** in Redis when `REDIS_URL` is set (shared by all workers), in memory otherwise.
+- **Where it counts:** in Redis, shared by all workers.
 - **Redis down:** requests are allowed (fail open) and one WARNING is logged, so an outage never blocks chat.
 - **Not limited:** `/health`, `/ready` and `/metrics`. A request without a valid login gets 401, and an ingest by someone who is not an admin gets 403, before it is counted.
 - **Visible in Grafana:** 429s are counted in `rag_http_requests_total{status="429"}`, and each one logs `Rate limit exceeded` with the user's ID.
@@ -550,9 +555,9 @@ The API runs as **one process** by default (`WEB_CONCURRENCY=1` in the Dockerfil
 | State | Where it lives |
 |---|---|
 | Answer and embedding caches, rate-limit counters | Redis |
-| Chat history | Redis (in memory without `REDIS_URL`) |
+| Chat history | Redis |
 | Index version | Redis key `rag:index_version:<collection>` |
-| Ingest jobs | Redis queue (in memory without `REDIS_URL`) |
+| Ingest jobs | Redis queue |
 | Models (embedder, reranker) | Each process loads its own copy (GBs of RAM) |
 | BM25 index, Chroma vector index | Each process keeps an in-memory copy of the files |
 
@@ -577,7 +582,7 @@ flowchart LR
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker); needs `REDIS_URL` |
+| `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker) |
 | `WEB_CONCURRENCY` | `1` | API processes (read by uvicorn). More than 1 needs `INGEST_WORKER=external` |
 | `MAX_QUEUED_JOBS` | `20` | Jobs that may wait in the queue. One more gets **503** + `Retry-After: 30`. 0 = no limit |
 | `WORKER_METRICS_PORT` | `9101` | Port of `local-rag worker`'s own `/metrics` (job counters and durations). 0 = off. Unused in `thread` mode: the API's `/metrics` has them |
@@ -601,7 +606,7 @@ The queue is five Redis keys and one worker. This is everything it does; the sec
 | | Errors | A job that raises an error is `failed` at once (not retried). Its `error` gives the job ID to find in the worker log, not internal details |
 | | Dead-letter list | Jobs that raised or were given up go on a list of failures a human must look at: `local-rag jobs failed`, then `local-rag jobs retry <id>` |
 | One writer | Exactly one worker | Only the worker writes the index. It runs in the API (`INGEST_WORKER=thread`) or as `local-rag worker` (`external`) |
-| | Startup guards | The API refuses to start in a setup with two writers (`thread` with `WEB_CONCURRENCY` > 1) or with no shared queue (`external` without `REDIS_URL`) |
+| | Startup guards | The API refuses to start in a setup with two writers (`thread` with `WEB_CONCURRENCY` > 1) |
 | | Worker heartbeat | `rag:jobs:worker` tells `local-rag ingest` that a worker is alive, so the CLI queues a job instead of writing the index itself |
 | | Safe to run twice | Stable chunk IDs, upsert then delete stale chunks, and an index version from a content hash: running a job again gives the same index |
 | | Other processes see the change | After each job the index version is published in Redis; API processes notice it and reload before their next chat |
@@ -617,7 +622,6 @@ The queue is five Redis keys and one worker. This is everything it does; the sec
 | Observability | Metrics | Queue depth, oldest wait, running time, worker heartbeat, outcomes, retries, wait and run times: see [Ingest jobs](#ingest-jobs) in Monitoring |
 | | Alerts | Worker down, queue stuck, job hung, jobs failing, queue unreadable: see the [runbook](#runbook-ingest-queue-alerts) |
 | | One ID in every log line | The API's "Ingest job queued" line has the `request_id` and the `job_id`; every worker line has the `job_id` |
-| Local use | Without Redis | No `REDIS_URL`: the queue lives in the API's memory. Same API, but jobs are lost when the API stops |
 
 ### Redis keys
 
@@ -648,7 +652,7 @@ local-rag jobs failed           # ID, failed at, attempts, path, error, newest f
 local-rag jobs retry <job_id>   # queue a NEW job for the same path
 ```
 
-They need `REDIS_URL` (without Redis the queue lives in the API's memory). In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
+In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
 
 `retry` takes the job off the list and queues a new job for the same client and path. The old job stays `failed` as history. Find out why it failed first: search its `job_id` in the [job_id box](#ingest-jobs) of the dashboard.
 
@@ -692,11 +696,11 @@ sh deploy/redis-enable-aof.sh
 | Situation | What `local-rag ingest` does |
 |---|---|
 | A worker is running | Queues a job for it (client `cli`), waits, and prints the worker's result. Ctrl+C stops waiting; the job still runs |
-| No worker is running, or no `REDIS_URL` | Indexes in its own process, as before. Nothing else is writing |
+| No worker is running | Indexes in its own process, as before. Nothing else is writing |
 | Redis unreachable | Refuses. It cannot tell whether a worker is writing right now (fails closed, like the queue) |
 | The worker stops while the CLI waits | Exits with an error. The job stays queued and runs when a worker starts again |
 
-Limits: without Redis the CLI cannot see the worker thread of a running API (each process has its own memory), so do not run both without Redis. And a worker that *starts* while the CLI is already indexing in its own process becomes a second writer; a writer lock (lease) in Redis would close that gap.
+One limit: a worker that *starts* while the CLI is already indexing in its own process becomes a second writer; a writer lock (lease) in Redis would close that gap.
 
 ## Monitoring
 
@@ -801,50 +805,44 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 
 ```mermaid
 flowchart TD
-    A["Push or pull request"] --> T["Lint, type-check and test<br/>ruff, pyright, pytest + Redis"]
+    A["Push or pull request"] --> L["Lint and type-check<br/>ruff, pyright"]
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
-    A --> TF["Terraform<br/>fmt, validate"]
+    A --> TF["Terraform<br/>fmt, validate, test"]
 ```
 
 All four jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint, type-check and test** | Checks that both Dockerfiles use the Python in `.python-version`, installs the exact `uv.lock` versions, then runs `ruff check .`, `pyright` and `pytest` with a real Redis service. Fails if coverage drops below 85% |
+| **Lint and type-check** | Installs the versions in `uv.lock`, then runs `ruff check .` and `pyright` |
 | **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
-| **Terraform** | In `infra/`: `terraform fmt -check`, then `terraform init -backend=false` and `terraform validate`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
+| **Terraform** | In `infra/`: `terraform fmt -check`, `validate` and `test`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
-- **CPU-only torch:** CI installs torch from the PyTorch CPU index before the project. The default Linux build pulls several GB of CUDA libraries that CI doesn't need.
-- **Locked:** CI installs the exact versions in `uv.lock`, the same list the Docker image installs (`uv export --locked`). CI tests what production runs. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit `uv.lock`.
-- **Real Redis:** a `redis` service container backs `tests/test_redis_integration.py`. CI sets `REDIS_TEST_URL`, so those tests fail instead of being skipped if Redis is missing.
+- **No Python tests:** CI does not run `pytest`. Run it on your machine, with Redis and PostgreSQL started (see [Quick start](#quick-start)).
+- **CPU-only torch:** the default Linux build of torch pulls several GB of CUDA libraries that CI doesn't need.
+- **Locked:** CI installs the versions in `uv.lock`, like the Docker image. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit `uv.lock`.
 - **Complexity ratchet:** ruff fails on any function more complex than `max-complexity` in `pyproject.toml`. Lower it as functions get split; never raise it.
-- **No caching:** every run downloads dependencies and builds the images from scratch, so a run takes a few minutes.
 
-The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday, on every release, and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
-
-The chat model does not run in CI (no GPU): tests use a fake LLM.
+The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
 
 ## Releases
 
-Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if the code passes CI.
+Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if CI passes. CI does not run `pytest`, so run it yourself before you tag.
 
 ```mermaid
 flowchart TD
-    A["Push tag v0.2.0"] --> C["CI<br/>same lint, tests and Docker build"]
+    A["Push tag v0.2.0"] --> C["CI<br/>lint, Docker build, Terraform"]
     A --> V["Version check<br/>tag on master, matches pyproject.toml"]
-    A --> S["Image scan<br/>Trivy, report only"]
     C --> P["Publish images<br/>api and ui to GHCR"]
     V --> P
-    S --> P
     P --> R["GitHub Release<br/>notes from commits and PRs"]
 ```
 
 | Job | What it does |
 |---|---|
-| **CI** | Reuses `ci.yml` (lint, tests, Docker build), so a release is tested the same way as a pull request |
+| **CI** | Reuses `ci.yml` (lint, type-check, Docker build, Terraform), so a release passes the same checks as a pull request |
 | **Version check** | Fails if the tagged commit is not on `master`, or if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`). Publish, release and deploy all wait for it, so a tag on an unmerged branch ships nothing |
-| **Image scan** | Reuses `image-scan.yml`: a Trivy scan of both images before they are published. It only reports, so it never blocks a release |
 | **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
 | **Deploy** | Logs in to AWS with OIDC and tells the EC2 server to run the new images (see [Deploy to AWS](#deploy-to-aws)) |
@@ -863,7 +861,7 @@ git push origin v0.3.0
 ```
 
 - **`uv version`** updates `pyproject.toml` and `uv.lock` together. If you edit `pyproject.toml` by hand, run `uv lock` too: `uv.lock` also stores the project version, and CI fails with `The lockfile at uv.lock needs to be updated`.
-- **Pre-releases:** a tag with a dash (`v0.3.0-rc.1`) is marked as a pre-release.
+- **No pre-releases:** only a tag like `v0.3.0` starts a release. `v0.3.0rc1` or `v0.3.0-rc.1` starts nothing, because every release is deployed.
 - **No secrets to set up:** publishing uses the built-in `GITHUB_TOKEN`, and the deploy uses OIDC, so no AWS key is stored in GitHub. Only the jobs that publish get write access. The deploy needs three repository variables (see [Deploy to AWS](#deploy-to-aws)).
 - **A release failed?** Nothing is published until CI and the version check pass. Fix the problem, then move the tag:
 
@@ -1019,10 +1017,12 @@ These are variables, not secrets: none of them gives access on its own.
 [Make a release](#make-a-release). After the images are published, the **Deploy** job:
 
 1. logs in to AWS with OIDC,
-2. sends one SSM command to the server: download `deploy/compose.prod.yml` and `deploy/redis-enable-aof.sh` at that tag, `docker compose pull`, run the script (turns on Redis AOF without losing data; does nothing once it is on), `docker compose up -d`,
-3. waits for `GET /health` to answer (up to 10 minutes; the first pull is slow).
+2. sends one SSM command to the server: download `deploy/compose.prod.yml` and `deploy/redis-enable-aof.sh` at that tag, write the tag into the Compose file, `docker compose pull`, run the script (turns on Redis AOF without losing data; does nothing once it is on), `docker compose up -d`,
+3. waits for `GET /health` to answer (up to 5 minutes), then deletes the images of older versions. If the check fails, they stay.
 
-`deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images (`IMAGE_TAG`) instead of building, and Redis is not exposed. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
+Only one deploy runs at a time: the next one waits. The server stops a deploy after 15 minutes.
+
+`deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images instead of building, and Redis is not exposed. The file in git needs `IMAGE_TAG`; the one on the server names its version, so running `docker compose up -d` there by hand keeps that version. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
 
 After the first deploy, [log in](#log-in) to the server's API as an admin and index the documents once, then check the job until `status` is `done`:
 
@@ -1038,13 +1038,14 @@ The server runs the ingest worker as a thread inside the API (`INGEST_WORKER=thr
 
 Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` for the API.
 
-- **Rollback:** open the previous tag's **Release** run in GitHub Actions and re-run its `deploy` job. It deploys that older tag again.
+- **Rollback:** open the previous tag's **Release** run in GitHub Actions and re-run its `deploy` job. It deploys that older tag again, and pulls its images again if they were deleted. GitHub allows re-runs for 30 days.
 - **Test by hand:** in an SSM session, run the same steps with a tag that already exists:
 
   ```bash
   cd /opt/rag
   sudo curl -fsSL -o compose.yml https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/<branch-or-tag>/deploy/compose.prod.yml
-  sudo IMAGE_TAG=v0.2.0 docker compose up -d
+  sudo sed -i 's/${IMAGE_TAG[^}]*}/v0.2.0/' compose.yml
+  sudo docker compose up -d
   ```
 
 ### Troubleshooting
@@ -1095,38 +1096,56 @@ Once the database exists, Terraform refuses this, so the accounts cannot be dele
 
 PostgreSQL holds the user accounts and their logins. With `DATABASE_URL`, `JWT_SECRET` is required. Without `DATABASE_URL` nobody can log in: every route that needs a login answers 503, and `/ready` is 503 with `"database": "off"`. The admin portal is still being built ([plan](docs/plans/admin-portal-implementation-plan.md)).
 
-The `users`, `auth_sessions` and `refresh_tokens` tables are defined in `db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist with the rights below, a real login fails.
+The `users`, `auth_sessions` and `refresh_tokens` tables are defined in `rag_shared/db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist with the rights below, a real login fails.
 
 Each part of the app logs in as its own database user:
 
 | User | Used by | Rights it needs |
 |---|---|---|
 | `rag_owner` | You, by hand | Owns the tables |
-| `rag_admin` | The [admin API](#admin-api), and `local-rag auth cleanup` | The same as `rag_chat`, and delete in `auth_sessions` |
+| `rag_admin` | The [admin API](#admin-api), and `local-rag-admin auth cleanup` | The same as `rag_chat`, and delete in `auth_sessions` |
 | `rag_chat` | The API | `users`: read, and change `last_login_at` and `updated_at`. `auth_sessions`: read, add, and change `revoked_at`. `refresh_tokens`: read, add, and change `used_at`. It can't change a role or a password |
 
 - [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the PostgreSQL volume is empty. If you started PostgreSQL before that file existed, delete the volume first.
 
 ## Project structure
 
+One repository, two projects, and the code they share:
+
+| Project | Package | For | Start its API |
+|---|---|---|---|
+| **User** | `rag_assistant`, and the chat page in `ui/` | Everyone who chats | `uvicorn rag_assistant.api:app --port 8000` |
+| **Admin** | `rag_admin` | Admins, through the portal | `uvicorn rag_admin.api:app --port 8001` |
+| Shared | `rag_shared` | Both projects | |
+
+The two projects never import each other. Code that both need goes in `rag_shared`, which imports neither of them. `tests/test_architecture.py` checks this. They are installed together and run from the same Docker image.
+
 ```text
-src/rag_assistant/
-├── api/            # FastAPI apps (main.py: chat, admin_main.py: admin): routes, API versions, error format, request and response bodies
-├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs, auth)
+src/rag_admin/      # ADMIN project
+├── api/            # The admin API: the portal's login
+├── cli.py          # local-rag-admin commands (auth cleanup)
+└── config.py       # Its settings from .env
+src/rag_assistant/  # USER project
+├── api/            # The chat API: routes, request and response bodies
+├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs)
 ├── application.py  # Builds and wires every component once
-├── config.py       # Settings from .env
-├── models.py       # Shared data types (chunks, sources, results)
-├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore, Cache
+├── config.py       # Its settings from .env
+├── models.py       # Data types (chunks, sources, results)
+├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
+├── agent/          # Agent loop (a LangGraph graph), tool calling, Ollama client, chat memory in Redis, small talk
+├── cache/          # Caching in Redis
+├── jobs/           # Ingest job queue in Redis, dead-letter list, the ingest worker, queue stats sampler
+└── security/       # Rate limiting, concurrent-chat limit
+src/rag_shared/     # Used by both
+├── api/            # Error format, API versions, login bodies, request logging
 ├── auth/           # Login: passwords, access and refresh tokens, sessions, roles
 ├── db/             # PostgreSQL: connection pool, tables
-├── agent/          # Agent loop, tool calling, Ollama client, chat memory (in memory or Redis), small talk
-├── cache/          # Redis / in-memory caching
-├── jobs/           # Ingest job queue (Redis / in-memory), dead-letter list, the ingest worker, queue stats sampler
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
-└── security/       # Rate limiting, concurrent-chat limit
+├── config.py       # Reads .env; the settings both read the same way
+└── interfaces.py   # Protocol: Cache
 ui/                 # Streamlit chat page (own Dockerfile)
 tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py, export_openapi.py
 docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
@@ -1145,10 +1164,10 @@ docs/images/        # Screenshots for this README
 
 - Models download once (when the API first starts, or on the first CLI command that needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
-- Chat history is in Redis when `REDIS_URL` is set (kept across restarts, deleted after `SESSION_TTL_SECONDS` unused), in memory otherwise. The BM25 index is rebuilt from Chroma at startup and after every ingest.
+- Chat history is in Redis: kept across restarts, deleted after `SESSION_TTL_SECONDS` unused. The BM25 index is rebuilt from Chroma at startup and after every ingest.
 - `local-rag eval` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
 - `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
-- CI (GitHub Actions) runs lint, tests, Docker builds and Trivy scans: see [CI](#ci).
+- CI (GitHub Actions) runs lint, type-check, Docker builds and Terraform checks, but not `pytest`: see [CI](#ci).
 - A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).
 - The same tag deploys to one EC2 server created with Terraform: see [Deploy to AWS](#deploy-to-aws).

@@ -11,11 +11,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Response
 
-from ...auth.service import TokenPair, log_in, log_out_with_refresh_token, refresh_login
-from ..admin_dependencies import AdminTools, Tools, require_portal_origin
-from ..errors import ErrorCode, error_responses, not_logged_in
-from ..schemas import AccessTokenResponse, LoginRequest
-from ..versioning import V1_PREFIX
+from rag_shared.api.errors import ErrorCode, error_responses, not_logged_in
+from rag_shared.api.schemas import AccessTokenResponse, LoginRequest
+from rag_shared.api.versioning import V1_PREFIX
+from rag_shared.auth.service import TokenPair, log_in, log_out_with_refresh_token, refresh_login
+
+from ..dependencies import AdminTools, Tools, require_portal_origin
 
 router = APIRouter(prefix="/auth/browser", dependencies=[Depends(require_portal_origin)])
 

@@ -8,11 +8,14 @@ behaviour changed, whether or not the change looks harmless.
 
 from __future__ import annotations
 
+import copy
 import json
+from typing import Any
 
 import pytest
 from fakes import (
     FakeFunction,
+    FakeMemory,
     FakeMessage,
     FakeRetriever,
     FakeToolCall,
@@ -53,7 +56,9 @@ class FirstSearchOnlyRetriever(FakeRetriever):
 def make_agent(tmp_path, steps, retriever=None):
     llm = ScriptedLLM(steps)
     retriever = retriever or FakeRetriever([CHUNK])
-    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=retriever, llm=llm)
+    agent = AgenticRAG(
+        settings=make_settings(tmp_path), retriever=retriever, llm=llm, memory=FakeMemory()
+    )
     return agent, llm, retriever
 
 
@@ -143,6 +148,46 @@ def test_a_later_search_with_no_results_tells_the_llm_so(tmp_path):
     ]
     # Evidence from the first search can still be cited.
     assert [s.chunk_id for s in result.sources] == [CHUNK.chunk_id]
+
+
+# ---------- What the LLM sees on each call ----------
+
+
+def test_each_llm_call_has_all_earlier_messages_exactly_once(tmp_path):
+    agent, llm, _ = make_agent(
+        tmp_path, [search_call("fees"), search_call("age limit"), answer(CITED_ANSWER)]
+    )
+
+    agent.run(QUESTION)
+
+    first, second, last = [call["messages"] for call in llm.calls]
+
+    assert [m["role"] for m in first] == ["system", "user", "assistant", "tool"]
+    assert second[: len(first)] == first
+    assert [m["role"] for m in second[len(first) :]] == ["assistant", "tool"]
+    assert last[: len(second)] == second
+    # The budget (3 searches) is used up, so the last call also says to stop.
+    assert [m["role"] for m in last[len(second) :]] == ["assistant", "tool", "system"]
+
+
+def test_run_tools_returns_its_changes_and_leaves_the_state_alone(tmp_path):
+    # A change made in place works in memory, but is lost when a saved state is loaded.
+    agent, _, _ = make_agent(tmp_path, [])
+    state: Any = {
+        "messages": [search_call("fees").model_dump()],
+        "activities": [],
+        "evidence": {},
+        "searched_queries": {"what is the max ltv?"},
+        "tool_calls_used": 1,
+    }
+    before = copy.deepcopy(state)
+
+    update = agent._run_tools(state)
+
+    assert state == before
+    assert update["evidence"] == {CHUNK.chunk_id: CHUNK}
+    assert update["searched_queries"] == {"what is the max ltv?", "fees"}
+    assert update["tool_calls_used"] == 2
 
 
 # ---------- Empty replies ----------

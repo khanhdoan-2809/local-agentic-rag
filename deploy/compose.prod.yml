@@ -1,8 +1,9 @@
 # no build:
 # use for publishing image
+# The deploy replaces IMAGE_TAG in this file with the released version.
 services:
   api:
-    image: ghcr.io/khanhdoan-2809/local-agentic-rag-api:${IMAGE_TAG:-latest}
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-api:${IMAGE_TAG:?set it to a released version, like v0.3.0}
     env_file: .env
     environment:
       CHROMA_PATH: /app/data/chroma
@@ -30,7 +31,7 @@ services:
     restart: unless-stopped
 
   ui:
-    image: ghcr.io/khanhdoan-2809/local-agentic-rag-ui:${IMAGE_TAG:-latest}
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-ui:${IMAGE_TAG:?set it to a released version, like v0.3.0}
     ports:
       - "8501:8501"
     environment:

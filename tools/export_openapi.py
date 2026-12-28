@@ -13,11 +13,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from rag_admin import api as admin_api
 from rag_assistant import api
-from rag_assistant.api import admin_main
 
 DOCS = Path(__file__).parent.parent / "docs"
-CONTRACTS = {"openapi.json": api.app, "openapi-admin.json": admin_main.app}
+CONTRACTS = {"openapi.json": api.app, "openapi-admin.json": admin_api.app}
 
 
 def main() -> None:

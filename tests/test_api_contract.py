@@ -11,18 +11,18 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import ScriptedLLM, cite_first_evidence, search_call
+from fakes import ScriptedLLM, cite_first_evidence, make_limiter, search_call
 from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 
+from rag_admin import api as admin_api
 from rag_assistant import api
-from rag_assistant.api import admin_main
-from rag_assistant.auth.tokens import AccessTokens
-from rag_assistant.db import create_db_engine
-from rag_assistant.security import ConcurrencyLimit, RateLimiter
+from rag_assistant.security import ConcurrencyLimit
+from rag_shared.auth.tokens import AccessTokens
+from rag_shared.db import create_db_engine
 
 DOCS = Path(__file__).parent.parent / "docs"
-CONTRACTS = {"openapi.json": api.app, "openapi-admin.json": admin_main.app}
+CONTRACTS = {"openapi.json": api.app, "openapi-admin.json": admin_api.app}
 
 
 @pytest.fixture
@@ -106,7 +106,7 @@ def test_without_a_database_nobody_gets_in(client):
 
 
 def test_rate_limited(client, indexed_app):
-    indexed_app.rate_limiter = RateLimiter(1)
+    indexed_app.rate_limiter = make_limiter(1)
     client.post("/api/v1/ingest", json={})
 
     response = client.post("/api/v1/ingest", json={})
@@ -313,7 +313,7 @@ def test_openapi_describes_v1_only():
 
 def test_the_admin_api_has_only_its_own_routes():
     # And the test above: no admin route on the chat API.
-    assert set(admin_main.app.openapi()["paths"]) == {
+    assert set(admin_api.app.openapi()["paths"]) == {
         "/api/v1/auth/browser/login",
         "/api/v1/auth/browser/logout",
         "/api/v1/auth/browser/refresh",

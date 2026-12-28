@@ -100,7 +100,7 @@ flowchart TD
 | Memory | About 3 GB for the models | Small: loads no models |
 | Compose file | `deploy/compose.prod.yml` | `deploy/compose.admin.yml` |
 
-- **Same image, different start command.** `admin-api` runs the `api` image with `rag_assistant.api.admin_main:app`, as `worker` already reuses it. It never builds `Application`, so no model, Chroma or Redis is loaded. The heavy libraries are already imported only when used.
+- **Same image, different start command.** `admin-api` runs the `api` image with `rag_admin.api:app`, as `worker` already reuses it. It never imports the user project, so no model, Chroma or Redis is loaded. The heavy libraries are already imported only when used.
 - **Admin routes exist only on the admin API.** On the chat server `/api/v1/admin/*` is a 404, even for an admin.
 - **They share only the database.** Neither server calls the other, so each keeps working when the other is down. Disabling a user still takes effect on that user's next chat request, because the chat API checks the database every time.
 - **The chat API is not public.** Only Streamlit calls it. To ingest documents or run a script against production, open an SSM tunnel to port 8000 on the chat server. Today that port is open to your IP address, and the README's ingest commands use it.
@@ -262,19 +262,25 @@ All under `/api/v1/admin`, served only by the admin API, with the existing error
 
 ## 10. Code layout
 
+Since 2026-12-28 the admin and the user side are two projects in this repository. They share only `rag_shared`.
+
 ```text
-src/rag_assistant/
-├── api/main.py                # chat API: no admin routes
-├── api/admin_main.py          # admin API: NEW app, builds no Application
+src/rag_admin/                 # admin project: imports nothing from rag_assistant
+├── api/main.py                # admin API
 ├── api/routes/admin.py        # users, sessions, audit log (split if it grows)
-├── api/routes/auth.py         # auth.md's endpoints (chat API)
-├── api/routes/browser_auth.py # cookie login (admin API)
+├── api/routes/browser_auth.py # cookie login
+├── cli.py                     # local-rag-admin: auth cleanup
+├── config.py                  # ADMIN_ORIGIN and the few other settings it needs
+└── users.py                   # list, search, update, last-admin check
+src/rag_assistant/             # user project: no admin routes
+└── api/routes/auth.py         # auth.md's endpoints
+src/rag_shared/
+├── api/                       # error format, versions, login bodies, request logs
 ├── auth/                      # auth.md §7; framework-free
-├── db/
-│   ├── models.py              # + AuditLog, UsageEvent
-│   ├── setup.py               # init_db: tables and each user's rights
-│   ├── users.py               # list, search, update, last-admin check
-│   └── audit.py               # record(session, ...), list
+└── db/
+    ├── models.py              # + AuditLog, UsageEvent
+    ├── setup.py               # init_db: tables and each user's rights
+    └── audit.py               # record(session, ...), list: chat's /ingest writes to it too
 admin-ui/
 ├── src/{api,components,pages}/
 ├── Caddyfile
@@ -284,7 +290,7 @@ deploy/
 └── compose.admin.yml          # admin server
 ```
 
-`tests/test_architecture.py` already fails if anything outside `api/` imports FastAPI. Today `api/dependencies.py` imports `Application`, so the login and permission dependencies need a module of their own that the admin API can import without it.
+`tests/test_architecture.py` fails if the two projects import each other, or if anything outside an `api/` folder imports FastAPI. The chat API's login and permission dependencies import `Application`, so the ones M4 needs go in `rag_admin/api/dependencies.py`; move what is the same to `rag_shared/api/`.
 
 **New settings, besides auth.md's:** `ADMIN_ORIGIN`, `SETUP_TOKEN_HOURS=24`, and Uvicorn's own `FORWARDED_ALLOW_IPS` (C12).
 
@@ -381,7 +387,7 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 - [x] Refresh rotation, reuse detection, logout everywhere, cleanup command
 - [x] Streamlit refreshes its tokens
-- [x] `admin_main.py` with the three browser endpoints, cookie and `Origin` checks
+- [x] The admin API (`rag_admin`) with the three browser endpoints, cookie and `Origin` checks
 - [x] Sessions tied to one app, with separate JWT secrets
 - [x] The `refresh_tokens` table and its rights in the local database: set up by hand as `rag_owner`, not by the code
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from botocore.exceptions import ReadTimeoutError
-from fakes import FakeRetriever, make_settings
+from fakes import FakeMemory, FakeRetriever, make_settings
 
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.agent.bedrock_llm import BedrockChatClient
@@ -46,6 +46,7 @@ def make_agent(tmp_path, *replies, **settings):
         settings=settings,
         retriever=FakeRetriever([CHUNK]),
         llm=BedrockChatClient(settings, client=bedrock),
+        memory=FakeMemory(),
     )
     return agent, bedrock
 

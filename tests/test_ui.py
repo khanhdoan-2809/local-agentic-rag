@@ -1,7 +1,6 @@
 """Logging in on the Streamlit page, against a scripted API.
 
-Needs the `ui` extra. CI installs it, so there the tests FAIL without it.
-Locally they are skipped.
+Needs the `ui` extra. Without it they are skipped, or FAIL if `CI` is set.
 """
 
 from __future__ import annotations

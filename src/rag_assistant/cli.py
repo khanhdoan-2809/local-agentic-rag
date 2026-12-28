@@ -11,21 +11,18 @@ from pathlib import Path
 from typing import Any
 
 from redis.exceptions import RedisError
-from sqlalchemy.exc import DBAPIError
 
-from .application import Application
-from .auth.service import delete_ended_sessions
-from .config import Settings
-from .db import create_db_engine
-from .evaluation import compare_reports, evaluate_retrieval
-from .jobs import DONE, FAILED, Job, run_worker_process
-from .observability import (
+from rag_shared.observability import (
     clean_request_id,
     end_request,
     get_timings,
     setup_logging,
     start_request,
 )
+
+from .application import Application
+from .evaluation import compare_reports, evaluate_retrieval
+from .jobs import DONE, FAILED, Job, run_worker_process
 
 logger = logging.getLogger(__name__)
 
@@ -47,13 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
     # Worker command: runs ingest jobs submitted through the API.
     subparsers.add_parser(
         "worker",
-        help="Run ingest jobs from the queue until stopped (needs REDIS_URL)"
+        help="Run ingest jobs from the queue until stopped"
     )
 
     # Jobs commands: look at the ingest queue in Redis.
     jobs_parser = subparsers.add_parser(
         "jobs",
-        help="Look at the ingest queue: stats, failed jobs, retry (needs REDIS_URL)"
+        help="Look at the ingest queue: stats, failed jobs, retry"
     )
 
     jobs_commands = jobs_parser.add_subparsers(
@@ -85,22 +82,6 @@ def build_parser() -> argparse.ArgumentParser:
     retry_parser.add_argument(
         "job_id",
         help="ID from `local-rag jobs failed`"
-    )
-
-    # Auth commands: only the accounts database, no models or Redis.
-    auth_parser = subparsers.add_parser(
-        "auth",
-        help="Look after the logins in PostgreSQL (needs DATABASE_URL)"
-    )
-
-    auth_commands = auth_parser.add_subparsers(
-        dest="auth_command",
-        required=True
-    )
-
-    auth_commands.add_parser(
-        "cleanup",
-        help="Delete logins that ended more than a day ago, with their refresh tokens"
     )
 
     # Ingest command
@@ -179,11 +160,6 @@ def main() -> None:
     )
 
     args = build_parser().parse_args()
-
-    if args.command == "auth":
-        # Before Application(): the admin server has no Chroma and no Redis.
-        _clean_up_logins()
-        return
 
     app = Application()
 
@@ -306,41 +282,12 @@ def _evaluate(app: Application, args: argparse.Namespace) -> None:
 
 def _run_worker(app: Application) -> None:
 
-    if app.redis is None:
-        raise SystemExit(
-            "The worker needs REDIS_URL: it takes jobs from the queue the API writes to."
-        )
-
     setup_logging(app.settings.log_level)
     run_worker_process(app.ingest_worker, app.settings.worker_metrics_port)
 
 
-def _clean_up_logins() -> None:
-    """`local-rag auth cleanup`: only saves space. An expired login is refused anyway."""
-
-    engine = create_db_engine(Settings.from_env().database_url)
-
-    if engine is None:
-        raise SystemExit("`local-rag auth` works on the accounts database: set DATABASE_URL.")
-
-    try:
-        deleted = delete_ended_sessions(engine)
-    except DBAPIError as exc:
-        raise SystemExit(
-            f"PostgreSQL: {exc.orig}\n"
-            "If this is about permissions: rag_admin may delete logins, rag_chat may not."
-        ) from None
-
-    print(f"Deleted {deleted} ended logins.")
-
-
 def _jobs(app: Application, args: argparse.Namespace) -> None:
     """`local-rag jobs stats | failed | retry <id>`: the queue as an operator sees it."""
-
-    if app.redis is None:
-        # Without Redis the queue lives in the API process's memory: this
-        # process would only see its own, empty one.
-        raise SystemExit("`local-rag jobs` reads the queue in Redis: set REDIS_URL.")
 
     queue = app.job_queue
 
@@ -400,8 +347,7 @@ def _ingest(app: Application, path: str) -> dict[str, Any]:
         # Like the queue, fail CLOSED: maybe a worker is writing right now.
         raise SystemExit(
             "Redis (REDIS_URL) is unreachable, so it is unknown whether the ingest "
-            "worker is writing to the index right now. Start Redis and try again, "
-            f"or run without REDIS_URL to index without it. ({exc})"
+            f"worker is writing to the index right now. Start Redis and try again. ({exc})"
         ) from None
 
     if worker_running:

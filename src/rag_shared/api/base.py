@@ -22,8 +22,7 @@ from ..observability import (
 from .errors import use_problem_media_type
 from .versioning import deprecation_headers, is_legacy, version_prefix
 
-# One logger name for the whole HTTP layer: tests capture its logs by this name.
-logger = logging.getLogger("rag_assistant.api")
+logger = logging.getLogger("rag_shared.api")
 
 # Docker checks /health every 30 s and Prometheus scrapes /metrics every 15 s:
 # log them only at DEBUG to keep the logs readable.

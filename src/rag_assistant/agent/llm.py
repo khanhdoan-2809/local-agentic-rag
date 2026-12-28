@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import time
+from rag_shared.observability import DeadlineExceeded, remaining_seconds, timed
 
 from ..config import Settings
-from ..models import Conversation
-from ..observability import DeadlineExceeded, remaining_seconds, timed
 
 # Don't start an LLM call with less time than this left: it cannot finish.
 MIN_LLM_CALL_SECONDS = 1.0
@@ -93,73 +91,3 @@ class OllamaChatClient:
                 raise TimeoutError(
                     f"LLM call took longer than {timeout:.0f} s"
                 ) from exc
-
-class SessionMemory:
-    """Small in-memory conversation history, isolated by session ID."""
-
-    def __init__(
-            self,
-            max_messages: int = 10) -> None:
-
-        from threading import Lock
-        self.max_messages = max_messages
-        self._sessions: dict[
-            str,
-            list[dict[str, str]]
-        ] = {}
-
-        self._updated_at: dict[str, float] = {}
-        self._lock = Lock()
-
-    def get(self, session_id: str) -> list[dict[str, str]]:
-        with self._lock:
-            return [
-                dict(item)
-                for item in self._sessions.get(
-                    session_id,
-                    []
-                )
-            ]
-
-    def append_turn(self, session_id: str, user: str, assistant: str):
-        with self._lock:
-            history = self._sessions.setdefault(
-                session_id,
-                []
-            )
-
-            history.extend(
-                [
-                    {
-                        "role": "user",
-                        "content": user
-                    },
-                    {
-                        "role": "assistant",
-                        "content": assistant
-                    },
-                ]
-            )
-
-            self._sessions[session_id] = (
-                history[-self.max_messages:]
-            )
-
-            self._updated_at[session_id] = time.time()
-
-    def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
-        prefix = f"{client}:"
-
-        with self._lock:
-            conversations = [
-                Conversation(
-                    session_id=key.removeprefix(prefix),
-                    last_question=history[-2]["content"],
-                    updated_at=self._updated_at[key],
-                )
-                for key, history in self._sessions.items()
-                if key.startswith(prefix) and len(history) >= 2
-            ]
-
-        conversations.sort(key=lambda item: item.updated_at, reverse=True)
-        return conversations[:limit]

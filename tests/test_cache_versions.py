@@ -9,17 +9,26 @@ import json
 import uuid
 
 import numpy as np
+import pytest
 from fakes import make_settings
+from fastapi.testclient import TestClient
 
+from rag_assistant import api
 from rag_assistant.application import Application
-from rag_assistant.auth.permissions import Principal, Role
-from rag_assistant.cache import RedisCache, dump_answer, dump_principal, dump_vector
+from rag_assistant.cache import (
+    CachedEmbedder,
+    RedisCache,
+    dump_answer,
+    dump_principal,
+    dump_vector,
+)
 from rag_assistant.cache.versions import (
     ANSWER_CACHE_VERSION,
     AUTH_CACHE_VERSION,
     EMBEDDING_CACHE_VERSION,
 )
 from rag_assistant.models import RetrievedChunk
+from rag_shared.auth.permissions import Principal, Role
 
 CHUNK = RetrievedChunk(
     chunk_id="0123456789abcdef01234567",
@@ -31,14 +40,46 @@ CHUNK = RetrievedChunk(
 )
 
 
-def test_both_redis_caches_have_a_version_in_their_keys(tmp_path):
-    # Nothing connects here: the client is lazy, and port 1 has no Redis.
-    app = Application(make_settings(tmp_path, redis_url="redis://127.0.0.1:1/0"))
+# Nothing connects here: the client is lazy, and port 1 has no Redis.
+NO_REDIS_THERE = "redis://127.0.0.1:1/0"
 
-    assert isinstance(app.answer_cache, RedisCache)
-    assert isinstance(app.embedder.cache, RedisCache)
-    assert app.answer_cache.namespace == f"rag:answer:v{ANSWER_CACHE_VERSION}"
-    assert app.embedder.cache.namespace == f"rag:embedding:v{EMBEDDING_CACHE_VERSION}"
+
+def test_every_cache_is_in_redis_with_a_version_in_its_keys(tmp_path):
+    app = Application(make_settings(tmp_path, redis_url=NO_REDIS_THERE, auth_cache_ttl_seconds=30))
+
+    assert isinstance(app.embedder, CachedEmbedder)
+    caches = [app.answer_cache, app.embedder.cache, app.auth_cache]
+
+    assert [(cache.namespace, cache.ttl_seconds) for cache in caches if isinstance(cache, RedisCache)] == [
+        (f"rag:answer:v{ANSWER_CACHE_VERSION}", 7 * 24 * 3600),
+        (f"rag:embedding:v{EMBEDDING_CACHE_VERSION}", 7 * 24 * 3600),
+        (f"rag:auth:v{AUTH_CACHE_VERSION}", 30),
+    ]
+
+
+def test_a_ttl_of_0_turns_a_cache_off(tmp_path):
+    # Not "keep forever": Redis never evicts a key without a TTL (volatile-lru).
+    app = Application(
+        make_settings(
+            tmp_path,
+            redis_url=NO_REDIS_THERE,
+            answer_cache_ttl_seconds=0,
+            embedding_cache_ttl_seconds=0,
+            auth_cache_ttl_seconds=0,
+        )
+    )
+
+    assert (app.answer_cache, app.auth_cache) == (None, None)
+    assert app.embedder is app.local_embedder
+
+
+def test_the_api_refuses_to_start_without_redis(monkeypatch, tmp_path):
+    settings = make_settings(tmp_path, redis_url="")
+    monkeypatch.setattr(api.dependencies, "get_application", lambda: Application(settings))
+
+    with pytest.raises(ValueError, match="REDIS_URL is not set"):
+        with TestClient(api.app):
+            pass
 
 
 # These fail when the stored format changes. Then: raise the version in

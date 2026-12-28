@@ -1,10 +1,9 @@
 """
-The chat API: startup and shutdown, routers. The admin API is api/admin_main.py.
+The chat API: startup and shutdown, routers. The admin API is another project, rag_admin.
 
 The endpoints live in api/routes/, the dependencies they share in
-api/dependencies.py, the bodies in api/schemas.py, the error format in
-api/errors.py, the API versions in api/versioning.py, and request logging
-and metrics in api/base.py.
+api/dependencies.py, the bodies in api/schemas.py. What both APIs share (error
+format, API versions, request logging and metrics) is in rag_shared/api/.
 """
 
 from __future__ import annotations
@@ -18,15 +17,16 @@ from functools import cache
 
 from fastapi import FastAPI
 
+from rag_shared.api.base import RagAPI, log_and_measure_requests, route_paths
+from rag_shared.api.errors import install_error_handlers
+from rag_shared.api.versioning import LEGACY_PREFIX, V1_PREFIX
+from rag_shared.observability import log_fields, setup_logging
+
 from ..application import Application
 from ..config import Settings
 from ..jobs import QueueStatsSampler
-from ..observability import log_fields, setup_logging
 from . import dependencies
-from .base import RagAPI, log_and_measure_requests, route_paths
-from .errors import install_error_handlers
 from .routes import auth, chat, conversations, health, ingest, jobs
-from .versioning import LEGACY_PREFIX, V1_PREFIX
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
@@ -114,16 +114,7 @@ def _start_ingest_worker(
     Refuses to start in a setup that would break the one-writer rule.
     """
 
-    settings = application.settings
-
-    if settings.ingest_worker == "external":
-
-        if not settings.redis_url:
-            raise RuntimeError(
-                "INGEST_WORKER=external needs REDIS_URL: the API and the worker "
-                "share the job queue through Redis."
-            )
-
+    if application.settings.ingest_worker == "external":
         return None
 
     if _api_processes() > 1:

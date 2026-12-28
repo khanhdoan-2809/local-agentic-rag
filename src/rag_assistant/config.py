@@ -5,15 +5,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+from rag_shared.config import PROJECT_ROOT, log_level_from_env
 
-LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LLM_PROVIDERS = ("ollama", "bedrock")
 # Where ingest jobs run: a thread in the API, or a separate worker process.
 INGEST_WORKERS = ("thread", "external")
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(PROJECT_ROOT / ".env")
 
 CHUNK_BY_VALUES = ("words", "article")
 
@@ -109,31 +105,6 @@ def _chunk_by_from_env(default: str = "article") -> str:
     return value
 
 
-def _log_level_from_env(default: str = "INFO") -> str:
-    value = os.getenv("LOG_LEVEL", default).strip().upper()
-
-    if value not in LOG_LEVELS:
-        raise ValueError(
-            f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; received {value!r}"
-        )
-
-    return value
-
-
-def _admin_origin_from_env() -> str:
-    """Exactly what a browser sends as `Origin`: no path, and no slash at the end."""
-
-    value = os.getenv("ADMIN_ORIGIN", "").strip().lower()
-
-    if value and not re.fullmatch(r"https?://[^/?#\s]+", value):
-        raise ValueError(
-            "ADMIN_ORIGIN must be a scheme and a host, like https://admin.example.com; "
-            f"received {value!r}"
-        )
-
-    return value
-
-
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Application configuration, read from environment variables / .env."""
@@ -177,24 +148,21 @@ class Settings:
     # so the first question does not pay for loading them.
     warmup_on_startup: bool = True
 
-    # Cache. Empty redis_url = in-memory caches (tests, quick local runs).
+    # Holds the caches, chat history, ingest jobs and rate limits.
+    # Application refuses to start without it.
     redis_url: str = ""
-    embedding_cache_size: int = 2048
+    # Caches. A TTL of 0 turns that one off.
     embedding_cache_ttl_seconds: int = 7 * 24 * 3600
-    answer_cache_size: int = 256
     # Safe to keep long: the key changes when the documents, models, prompt or search settings change.
     answer_cache_ttl_seconds: int = 7 * 24 * 3600
-    # Chat history lives in Redis when redis_url is set. A session nobody used
-    # for this long is deleted.
+    # Chat history. A session nobody used for this long is deleted.
     session_ttl_seconds: int = 24 * 3600
-    # Login checks kept in the cache. 0 = off: every request asks PostgreSQL.
+    # Login checks. Off by default: every request asks PostgreSQL.
     auth_cache_ttl_seconds: int = 0
 
     database_url: str = field(default="", repr=False)
     # Each API has its own, so neither can sign tokens for the other.
     jwt_secret: str = field(default="", repr=False)
-    # The portal's address. Only the admin API uses it.
-    admin_origin: str = ""
 
     rate_limit_per_minute: int = 0
 
@@ -206,7 +174,7 @@ class Settings:
     # the queue cannot grow without limit (Redis memory, wait times). 0 = no limit.
     max_queued_jobs: int = 20
     # thread: the API runs ingest jobs itself, in one background thread.
-    # external: a separate `local-rag worker` process does (needs Redis).
+    # external: a separate `local-rag worker` process does.
     ingest_worker: str = "thread"
 
     # Observability.
@@ -271,12 +239,9 @@ class Settings:
             llm_keep_alive=_keep_alive_from_env(),
             warmup_on_startup=_bool_from_env("WARMUP_ON_STARTUP", True),
             redis_url=os.getenv("REDIS_URL", ""),
-            embedding_cache_size=_int_from_env("EMBEDDING_CACHE_SIZE", 2048),
             embedding_cache_ttl_seconds=_int_from_env(
                 "EMBEDDING_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
-            # 0 turns the answer cache off.
-            answer_cache_size=_int_from_env("ANSWER_CACHE_SIZE", 256, minimum=0),
             answer_cache_ttl_seconds=_int_from_env(
                 "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
@@ -284,12 +249,11 @@ class Settings:
             auth_cache_ttl_seconds=_int_from_env("AUTH_CACHE_TTL_SECONDS", 0, minimum=0),
             database_url=os.getenv("DATABASE_URL", "").strip(),
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
-            admin_origin=_admin_origin_from_env(),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),
             ingest_worker=_ingest_worker_from_env(),
-            log_level=_log_level_from_env(),
+            log_level=log_level_from_env(),
             worker_metrics_port=_int_from_env("WORKER_METRICS_PORT", 9101, minimum=0),
             llm_provider=llm_provider,
             aws_region=aws_region,

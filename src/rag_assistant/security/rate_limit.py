@@ -7,14 +7,13 @@ never take chat down. A WARNING is logged once per outage.
 from __future__ import annotations
 
 import logging
-import threading
 import time
 from dataclasses import dataclass
 
 from redis import Redis
 from redis.exceptions import RedisError
 
-from ..observability import log_fields
+from rag_shared.observability import log_fields
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +31,9 @@ class RateLimitResult:
 
 class RateLimiter:
 
-    def __init__(self, limit_per_minute: int, redis: Redis | None = None) -> None:
+    def __init__(self, limit_per_minute: int, redis: Redis) -> None:
         self.limit = limit_per_minute
         self.redis = redis
-
-        # Memory backend: client -> (window number, count in that window).
-        self._counts: dict[str, tuple[int, int]] = {}
-        self._lock = threading.Lock()  # sync endpoints run in a threadpool
-
         self._redis_ok = True
 
     @property
@@ -54,10 +48,7 @@ class RateLimiter:
         window = int(now // WINDOW_SECONDS)
         retry_after = max(1, WINDOW_SECONDS - int(now % WINDOW_SECONDS))
 
-        if self.redis is None:
-            count = self._increment_memory(client, window)
-        else:
-            count = self._increment_redis(self.redis, client, window)
+        count = self._increment(client, window)
 
         if count is None:
             # Redis is down: fail open.
@@ -72,27 +63,13 @@ class RateLimiter:
             retry_after=retry_after,
         )
 
-    def _increment_memory(self, client: str, window: int) -> int:
-
-        with self._lock:
-            current_window, count = self._counts.get(client, (window, 0))
-
-            # A new minute started: the old count no longer matters.
-            if current_window != window:
-                count = 0
-
-            count += 1
-            self._counts[client] = (window, count)
-
-            return count
-
-    def _increment_redis(self, redis: Redis, client: str, window: int) -> int | None:
+    def _increment(self, client: str, window: int) -> int | None:
 
         key = f"{KEY_PREFIX}:{client}:{window}"
 
         try:
             # One MULTI/EXEC transaction: the key can never be left without a TTL.
-            pipe = redis.pipeline()
+            pipe = self.redis.pipeline()
             pipe.incr(key)
             pipe.expire(key, WINDOW_SECONDS)
             count, _ = pipe.execute()

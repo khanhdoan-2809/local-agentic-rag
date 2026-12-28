@@ -16,7 +16,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from fakes import build_app, make_settings
+from fakes import FakeJobQueue, make_limiter
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from redis import Redis
@@ -28,16 +28,14 @@ from rag_assistant.jobs import (
     QUEUED,
     IngestWorker,
     Job,
-    MemoryJobQueue,
     QueueStats,
     QueueStatsSampler,
     RedisJobQueue,
     run_worker_process,
 )
 from rag_assistant.jobs import worker as worker_module
-from rag_assistant.observability import mark_queue_unreadable
-from rag_assistant.observability.metrics import HTTP_REQUESTS
-from rag_assistant.security import RateLimiter
+from rag_shared.observability import mark_queue_unreadable
+from rag_shared.observability.metrics import HTTP_REQUESTS
 
 
 @pytest.fixture
@@ -183,19 +181,6 @@ def test_a_job_that_keeps_killing_the_worker_is_given_up(monkeypatch, client, ap
     assert job["error"].startswith("Gave up after 3 attempts")
 
 
-def test_requeued_jobs_go_back_to_the_front_of_the_line():
-    queue = MemoryJobQueue()
-    first, second = Job.new("c", "a.md"), Job.new("c", "b.md")
-    queue.submit(first)
-    queue.submit(second)
-
-    queue.claim()  # first is claimed; its worker dies
-    queue.requeue_abandoned()
-
-    claimed = queue.claim()
-    assert claimed is not None and claimed.id == first.id
-
-
 def test_queue_down_means_503_not_a_job_that_was_never_stored(client, app):
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
     app.job_queue = RedisJobQueue(down)
@@ -224,7 +209,7 @@ def test_a_user_cannot_read_another_users_job(client):
 
 
 def test_polling_a_job_does_not_use_up_the_rate_limit(client, app):
-    app.rate_limiter = RateLimiter(1)  # one ingest or chat per minute
+    app.rate_limiter = make_limiter(1)  # one ingest or chat per minute
 
     job_id = submit(client)
 
@@ -267,15 +252,6 @@ def test_thread_mode_refuses_to_start_in_several_api_processes(monkeypatch, app)
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
 
     with pytest.raises(RuntimeError, match="only one writer"):
-        with TestClient(api.app):
-            pass
-
-
-def test_an_external_worker_needs_redis(monkeypatch, tmp_path):
-    app = build_app(make_settings(tmp_path, ingest_worker="external", warmup_on_startup=False))
-    monkeypatch.setattr(api.dependencies, "get_application", lambda: app)
-
-    with pytest.raises(RuntimeError, match="needs REDIS_URL"):
         with TestClient(api.app):
             pass
 
@@ -345,7 +321,7 @@ def test_the_worker_survives_redis_going_down(app, monkeypatch):
 
 
 def test_a_dead_queue_does_not_flood_the_log(app, caplog):
-    class DeadQueue(MemoryJobQueue):
+    class DeadQueue(FakeJobQueue):
         def claim(self) -> Job | None:
             raise ConnectionError("Redis is down")
 
@@ -455,26 +431,6 @@ def test_stopping_the_api_lets_the_running_job_finish(monkeypatch, app, document
 # ---------- observability: metrics and the dead-letter list ----------
 
 
-def test_stats_show_waiting_running_and_how_old_the_next_job_is():
-    queue = MemoryJobQueue()
-    assert queue.stats() == QueueStats(0, 0, 0, 0.0, 0.0, False)
-
-    first, second = Job.new("c", "a.md"), Job.new("c", "b.md")
-    first.created_at -= 120
-    second.created_at -= 60
-    queue.submit(first)
-    queue.submit(second)
-    queue.submit(Job.new("c", "c.md"))
-    queue.claim()  # first starts running
-    queue.worker_heartbeat(5)
-
-    stats = queue.stats()
-
-    assert (stats.queued, stats.running, stats.dead_letter, stats.worker_alive) == (2, 1, 0, True)
-    assert 60 <= stats.oldest_wait_seconds < 70  # the next to run, not the running one
-    assert 0 <= stats.current_run_seconds < 5
-
-
 def test_a_finished_job_is_counted_with_its_wait_and_duration(client, app):
     done = metric("rag_jobs_finished_total", outcome="done")
     runs = metric("rag_job_duration_seconds_count")
@@ -563,22 +519,7 @@ def test_retrying_a_dead_letter_queues_a_new_job_and_keeps_the_old_one(
     assert status(client, new.id)["status"] == DONE
 
 
-def test_dead_letters_leave_the_list_when_their_jobs_expire():
-    queue = MemoryJobQueue(ttl_seconds=60)
-    old, recent = Job.new("c", "a.md"), Job.new("c", "b.md")
-    for job in (old, recent):
-        queue.submit(job)
-        claimed = queue.claim()
-        assert claimed is not None
-        claimed.fail("boom")
-        if claimed.id == old.id:
-            claimed.finished_at = time.time() - 120  # failed two minutes ago
-        queue.finish(claimed, dead_letter=True)
-
-    assert [job.id for job in queue.dead_letters()] == [recent.id]
-
-
-class FlakyQueue(MemoryJobQueue):
+class FlakyQueue(FakeJobQueue):
     """A queue whose first `failures` reads fail, like Redis going down."""
 
     def __init__(self, failures: int) -> None:

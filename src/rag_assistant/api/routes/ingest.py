@@ -7,15 +7,16 @@ import logging
 from fastapi import APIRouter, Depends, Request, Response
 from redis.exceptions import RedisError
 
+from rag_shared.api.errors import ApiError, ErrorCode, error_responses
+from rag_shared.api.versioning import version_prefix
+from rag_shared.auth.permissions import Permission
+from rag_shared.observability import log_fields
+
 from ...application import Application
-from ...auth.permissions import Permission
 from ...jobs import Job
-from ...observability import log_fields
 from .. import dependencies
 from ..dependencies import Client
-from ..errors import ApiError, ErrorCode, error_responses
 from ..schemas import IngestRequest, JobResponse
-from ..versioning import version_prefix
 from .jobs import QUEUE_RETRY_AFTER_SECONDS
 
 logger = logging.getLogger("rag_assistant.api")

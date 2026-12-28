@@ -1,4 +1,4 @@
-"""What the admin API's routes share. It never builds Application: no models, no Redis."""
+"""What the admin API's routes share. No models, no Redis."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from typing import Annotated
 from fastapi import Depends, Request
 from sqlalchemy import Engine
 
-from ..auth.tokens import AccessTokens
+from rag_shared.api.errors import ApiError, ErrorCode
+from rag_shared.auth.tokens import AccessTokens
+from rag_shared.db import create_db_engine
+
 from ..config import Settings
-from ..db import create_db_engine
-from .errors import ApiError, ErrorCode
 
 
 @dataclass(frozen=True, slots=True)

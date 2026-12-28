@@ -16,7 +16,8 @@ import logging
 import threading
 from dataclasses import asdict
 
-from ..observability import mark_queue_unreadable, record_queue_stats
+from rag_shared.observability import mark_queue_unreadable, record_queue_stats
+
 from .queue import JobQueue
 
 logger = logging.getLogger(__name__)

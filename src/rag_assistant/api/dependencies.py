@@ -15,12 +15,13 @@ from fastapi import Depends, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 
+from rag_shared.api.errors import ApiError, ErrorCode, not_logged_in
+from rag_shared.auth.permissions import Permission, Principal
+from rag_shared.auth.service import find_principal_cached
+from rag_shared.auth.tokens import AccessTokens
+from rag_shared.observability import log_fields, record_chat_failure
+
 from ..application import Application
-from ..auth.permissions import Permission, Principal
-from ..auth.service import find_principal_cached
-from ..auth.tokens import AccessTokens
-from ..observability import log_fields, record_chat_failure
-from .errors import ApiError, ErrorCode, not_logged_in
 
 logger = logging.getLogger("rag_assistant.api")
 

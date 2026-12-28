@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from fakes import build_app, make_settings
+from fakes import build_app, make_limiter, make_settings
 from fastapi.testclient import TestClient
 from redis import Redis
 
@@ -17,7 +17,7 @@ from rag_assistant import api
 from rag_assistant.security import RateLimiter
 from rag_assistant.security import rate_limit as rate_limit_module
 
-# ---------- RateLimiter (memory backend) ----------
+# ---------- RateLimiter ----------
 
 
 class FakeClock:
@@ -39,7 +39,7 @@ def clock(monkeypatch) -> FakeClock:
 
 
 def test_limit_zero_means_the_limiter_is_off():
-    limiter = RateLimiter(0)
+    limiter = make_limiter(0)
 
     results = [limiter.check("alice") for _ in range(100)]
 
@@ -47,7 +47,7 @@ def test_limit_zero_means_the_limiter_is_off():
 
 
 def test_requests_over_the_limit_are_refused_until_the_window_ends(clock):
-    limiter = RateLimiter(2)
+    limiter = make_limiter(2)
 
     first, second, third = (limiter.check("alice") for _ in range(3))
 
@@ -57,7 +57,7 @@ def test_requests_over_the_limit_are_refused_until_the_window_ends(clock):
 
 
 def test_a_new_minute_starts_a_new_count(clock):
-    limiter = RateLimiter(1)
+    limiter = make_limiter(1)
     assert limiter.check("alice").allowed
     assert not limiter.check("alice").allowed
 
@@ -67,7 +67,7 @@ def test_a_new_minute_starts_a_new_count(clock):
 
 
 def test_each_client_has_its_own_count(clock):
-    limiter = RateLimiter(1)
+    limiter = make_limiter(1)
 
     assert limiter.check("alice").allowed
     assert limiter.check("bob").allowed

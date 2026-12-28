@@ -25,7 +25,7 @@ from typing import Protocol, cast
 from redis import Redis
 from redis.exceptions import RedisError
 
-from ..observability import log_fields
+from rag_shared.observability import log_fields
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +47,11 @@ class IndexVersionSync:
 
     def __init__(
         self,
-        redis: Redis | None,
+        redis: Redis,
         retriever: _Retriever,
         store: _Store,
         key: str = KEY_PREFIX,
     ) -> None:
-        """redis None = one process only: nothing to sync, every call is a no-op."""
 
         self.redis = redis
         self.retriever = retriever
@@ -68,9 +67,6 @@ class IndexVersionSync:
 
     def publish(self) -> None:
         """Tell the other processes the index changed. Call after ingest."""
-
-        if self.redis is None:
-            return
 
         version = self.retriever.index_version
 
@@ -128,9 +124,6 @@ class IndexVersionSync:
         return True
 
     def _published(self) -> str | None:
-
-        if self.redis is None:
-            return None
 
         try:
             value = cast("bytes | None", self.redis.get(self.key))

@@ -7,7 +7,8 @@ import uuid
 
 from fastapi import APIRouter
 
-from ...observability import (
+from rag_shared.api.errors import ApiError, ErrorCode, error_responses
+from rag_shared.observability import (
     DeadlineExceeded,
     deadline,
     get_request_id,
@@ -16,9 +17,9 @@ from ...observability import (
     record_chat,
     record_chat_failure,
 )
+
 from .. import dependencies
 from ..dependencies import ChatSlot, Client
-from ..errors import ApiError, ErrorCode, error_responses
 from ..schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger("rag_assistant.api")

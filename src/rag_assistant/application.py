@@ -3,9 +3,12 @@ from __future__ import annotations
 import logging
 import time
 
-from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory, SessionMemory
+from rag_shared.auth.tokens import AccessTokens
+from rag_shared.db import create_db_engine
+from rag_shared.observability import log_fields
+
+from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory
 from .agent.bedrock_llm import BedrockChatClient
-from .auth.tokens import AccessTokens
 from .cache import (
     ANSWER_NAMESPACE,
     AUTH_NAMESPACE,
@@ -21,11 +24,9 @@ from .cache import (
     load_vector,
 )
 from .config import Settings
-from .db import create_db_engine
 from .ingestion import DocumentLoader, IngestionPipeline
-from .jobs import IngestWorker, create_job_queue
+from .jobs import IngestWorker, RedisJobQueue
 from .models import RetrievedChunk
-from .observability import log_fields
 from .retrieval import (
     ChromaStore,
     CrossEncoderReranker,
@@ -56,59 +57,51 @@ class Application:
             exist_ok=True
         )
 
-        # Cache
         self.redis = create_redis_client(self.settings.redis_url)
 
         self.db_engine = create_db_engine(self.settings.database_url)
         self.access_tokens = (AccessTokens(self.settings.jwt_secret, audience="chat")
                               if self.db_engine else None)
 
-        # None = off. A TTL of 0 would mean "keep forever" in the cache itself.
-        self.auth_cache = (
-            create_cache(
-                self.redis,
-                namespace=AUTH_NAMESPACE,
-                max_size=10_000,
-                ttl_seconds=self.settings.auth_cache_ttl_seconds,
-                dumps=dump_principal,
-                loads=load_principal,
-            )
-            if self.settings.auth_cache_ttl_seconds > 0
-            else None
+        self.auth_cache = create_cache(
+            self.redis,
+            namespace=AUTH_NAMESPACE,
+            ttl_seconds=self.settings.auth_cache_ttl_seconds,
+            dumps=dump_principal,
+            loads=load_principal,
         )
 
-        self.embedder = CachedEmbedder(
-            LocalEmbedder(
-                self.settings.embedding_model,
-                expected_dimension=(
-                    self.settings.embedding_dimension
-                ),
-                batch_size=(
-                    self.settings.embedding_batch_size
-                ),
-                num_threads=self.settings.embedding_threads,
-            ),
-            cache=create_cache(
-                self.redis,
-                namespace=EMBEDDING_NAMESPACE,
-                max_size=self.settings.embedding_cache_size,
-                ttl_seconds=self.settings.embedding_cache_ttl_seconds,
-                dumps=dump_vector,
-                loads=load_vector,
-            ),
+        self.answer_cache = create_cache(
+            self.redis,
+            namespace=ANSWER_NAMESPACE,
+            ttl_seconds=self.settings.answer_cache_ttl_seconds,
+            dumps=dump_answer,
+            loads=load_answer,
         )
 
-        self.answer_cache = (
-            create_cache(
-                self.redis,
-                namespace=ANSWER_NAMESPACE,
-                max_size=self.settings.answer_cache_size,
-                ttl_seconds=self.settings.answer_cache_ttl_seconds,
-                dumps=dump_answer,
-                loads=load_answer,
-            )
-            if self.settings.answer_cache_size > 0
-            else None
+        embedding_cache = create_cache(
+            self.redis,
+            namespace=EMBEDDING_NAMESPACE,
+            ttl_seconds=self.settings.embedding_cache_ttl_seconds,
+            dumps=dump_vector,
+            loads=load_vector,
+        )
+
+        self.local_embedder = LocalEmbedder(
+            self.settings.embedding_model,
+            expected_dimension=(
+                self.settings.embedding_dimension
+            ),
+            batch_size=(
+                self.settings.embedding_batch_size
+            ),
+            num_threads=self.settings.embedding_threads,
+        )
+
+        self.embedder = (
+            CachedEmbedder(self.local_embedder, embedding_cache)
+            if embedding_cache is not None
+            else self.local_embedder
         )
 
         self.store = ChromaStore(
@@ -160,7 +153,7 @@ class Application:
         )
 
         # Ingest runs as a job: the API submits it, one worker runs it.
-        self.job_queue = create_job_queue(self.redis)
+        self.job_queue = RedisJobQueue(self.redis)
         self.ingest_worker = IngestWorker(self.job_queue, self.ingestion, self.index_sync)
 
         self.rate_limiter = RateLimiter(
@@ -180,16 +173,10 @@ class Application:
                 else OllamaChatClient(self.settings)
             ),
             answer_cache=self.answer_cache,
-            # In Redis when there is one: any worker, or the API after a
-            # restart, can continue the conversation.
-            memory=(
-                RedisSessionMemory(
-                    self.redis,
-                    max_messages=self.settings.max_history_messages,
-                    ttl_seconds=self.settings.session_ttl_seconds,
-                )
-                if self.redis is not None
-                else SessionMemory(self.settings.max_history_messages)
+            memory=RedisSessionMemory(
+                self.redis,
+                max_messages=self.settings.max_history_messages,
+                ttl_seconds=self.settings.session_ttl_seconds,
             ),
         )
 
@@ -215,8 +202,8 @@ class Application:
         steps = {
             # Load the chat model and cache the system prompt in Ollama.
             "llm": self.agent.warm_up,
-            # The inner embedder, not the cached one: a cache hit would skip loading the model.
-            "embedder": lambda: self.embedder.embedder.embed(["warm-up"]),
+            # Not the cached one: a cache hit would skip loading the model.
+            "embedder": lambda: self.local_embedder.embed(["warm-up"]),
             "reranker": lambda: self.reranker.rerank("warm-up", [warm_up_chunk]),
         }
 

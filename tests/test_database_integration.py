@@ -1,7 +1,7 @@
 """Accounts database against a REAL PostgreSQL: the users table and real logins.
 
-DATABASE_TEST_URL is a superuser login. CI sets it, so there the tests FAIL without
-a database. Locally they use `docker compose up -d postgres`, or skip.
+DATABASE_TEST_URL is a superuser login. If it is set, the tests FAIL without a
+database. If not, they use `docker compose up -d postgres`, or skip.
 
 Every run gets a database of its own and drops it afterwards.
 """
@@ -18,22 +18,23 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fakes import cite_first_evidence
+from fakes import FakeCache, cite_first_evidence
 from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from rag_assistant import api, cli
-from rag_assistant.api import admin_main
-from rag_assistant.api.admin_dependencies import AdminTools, admin_tools
-from rag_assistant.auth import service
-from rag_assistant.auth.passwords import hash_password
-from rag_assistant.auth.service import find_principal
-from rag_assistant.auth.tokens import AccessTokens, hash_refresh_token
-from rag_assistant.cache import RedisCache, TTLCache
-from rag_assistant.db import Base, User, create_db_engine, database_is_up
+from rag_admin import api as admin_api
+from rag_admin import cli
+from rag_admin.api.dependencies import AdminTools, admin_tools
+from rag_assistant import api
+from rag_assistant.cache import RedisCache
+from rag_shared.auth import service
+from rag_shared.auth.passwords import hash_password
+from rag_shared.auth.service import find_principal
+from rag_shared.auth.tokens import AccessTokens, hash_refresh_token
+from rag_shared.db import Base, User, create_db_engine, database_is_up
 
 pytestmark = pytest.mark.integration
 
@@ -308,7 +309,7 @@ def clock(indexed_app) -> list[float]:
     """Turns the login cache on. clock[0] is the time in it."""
 
     now = [100.0]
-    indexed_app.auth_cache = TTLCache(max_size=10, ttl_seconds=30, clock=lambda: now[0])
+    indexed_app.auth_cache = FakeCache(ttl_seconds=30, clock=lambda: now[0])
     return now
 
 
@@ -325,13 +326,13 @@ def test_the_copy_is_deleted_after_the_logout_is_saved(client, owner, indexed_ap
     # The other way round, a request in between would save the old login again.
     ended = []
 
-    class WatchingCache(TTLCache):
+    class WatchingCache(FakeCache):
         def delete(self, key: str) -> None:
             with owner.connect() as connection:
                 ended.append(connection.scalar(text("SELECT revoked_at FROM auth_sessions")))
             super().delete(key)
 
-    indexed_app.auth_cache = WatchingCache(max_size=10, ttl_seconds=30)
+    indexed_app.auth_cache = WatchingCache()
     client.post("/api/v1/auth/logout", headers=bearer(client))
 
     assert len(ended) == 1 and ended[0] is not None
@@ -547,9 +548,9 @@ def portal(admin_account, admin_db) -> Iterator[TestClient]:
     """The portal in a browser: it keeps cookies and sends its Origin."""
 
     tools = AdminTools(admin_db, AccessTokens("a" * 32, audience="admin"), ORIGIN)
-    admin_main.app.dependency_overrides[admin_tools] = lambda: tools
-    yield TestClient(admin_main.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
-    admin_main.app.dependency_overrides.clear()
+    admin_api.app.dependency_overrides[admin_tools] = lambda: tools
+    yield TestClient(admin_api.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+    admin_api.app.dependency_overrides.clear()
 
 
 def portal_login(portal: TestClient, email: str = "an@example.com", password: str = PASSWORD):
@@ -648,7 +649,7 @@ def test_logging_out_of_the_portal_needs_only_the_cookie(portal):
 def test_each_api_refuses_the_tokens_of_the_other(client, portal, chat_db, admin_db, admin_secret):
     admin_tokens = AccessTokens(admin_secret, audience="admin")
     tools = AdminTools(admin_db, admin_tokens, ORIGIN)
-    admin_main.app.dependency_overrides[admin_tools] = lambda: tools
+    admin_api.app.dependency_overrides[admin_tools] = lambda: tools
     chat = new_login(client)
     admin = portal_login(portal).json()
     admin_refresh = {"refresh_token": portal.cookies["refresh_token"]}
@@ -668,7 +669,7 @@ def test_each_api_refuses_the_tokens_of_the_other(client, portal, chat_db, admin
     assert portal_call("refresh", admin_refresh) == 200
 
 
-# --- local-rag auth cleanup ---
+# --- local-rag-admin auth cleanup ---
 
 
 @pytest.fixture
@@ -678,8 +679,7 @@ def clean_up(monkeypatch, database_url) -> Callable[[str], None]:
     def command(user: str) -> None:
         url = database_url.update_query_dict({"options": f"-c role={user}"})
         monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
-        monkeypatch.setattr(sys, "argv", ["local-rag", "auth", "cleanup"])
-        monkeypatch.setattr(cli, "Application", lambda: pytest.fail("It needs no models"))
+        monkeypatch.setattr(sys, "argv", ["local-rag-admin", "auth", "cleanup"])
         cli.main()
 
     return command

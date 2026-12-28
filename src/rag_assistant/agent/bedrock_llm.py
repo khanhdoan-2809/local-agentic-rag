@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 from openai.types.chat import ChatCompletionMessage
 
+from rag_shared.observability import timed
+
 from ..config import Settings
-from ..observability import timed
 
 
 def to_converse(messages: list[dict], tools: list[dict] | None) -> dict:

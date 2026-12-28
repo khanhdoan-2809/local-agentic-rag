@@ -1,7 +1,7 @@
 """
-The admin API, for the portal: a second app from the same code and image.
+The admin API, for the portal. It runs from the same image as the chat API:
 
-    uvicorn rag_assistant.api.admin_main:app --port 8001
+    uvicorn rag_admin.api:app --port 8001
 """
 
 from __future__ import annotations
@@ -11,13 +11,14 @@ from functools import cache
 
 from fastapi import FastAPI
 
+from rag_shared.api.base import RagAPI, log_and_measure_requests, route_paths
+from rag_shared.api.errors import install_error_handlers
+from rag_shared.api.versioning import V1_PREFIX
+from rag_shared.observability import setup_logging
+
 from ..config import Settings
-from ..observability import setup_logging
-from .admin_dependencies import admin_tools
-from .base import RagAPI, log_and_measure_requests, route_paths
-from .errors import install_error_handlers
+from .dependencies import admin_tools
 from .routes import browser_auth
-from .versioning import V1_PREFIX
 
 
 @asynccontextmanager
@@ -28,7 +29,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-# Of docs/openapi-admin.json. Same rule as CONTRACT_VERSION in main.py.
+# Of docs/openapi-admin.json. Same rule as CONTRACT_VERSION in the chat API's main.py.
 ADMIN_CONTRACT_VERSION = "1.0.0"
 
 app = RagAPI(

@@ -1,13 +1,7 @@
-"""Chat history in Redis: the API keeps no conversation state of its own.
+"""Chat history in Redis: the API keeps no conversation state of its own, so
+any API process, also after a restart, can continue any conversation.
 
-SessionMemory keeps history in a dict inside the process. That breaks as
-soon as there is more than one process, or the process restarts:
-- 2 workers: question 1 lands on worker A, the follow-up on worker B, which
-  has never seen the conversation ("it" in the follow-up means nothing);
-- a restart or a deploy forgets every conversation;
-- the dict only grows: sessions are never removed.
-
-Here each session is one Redis list (like a capped table per session):
+Each session is one Redis list (like a capped table per session):
     rag:session:<client>:<session_id> -> [json message, json message, ...]
 RPUSH adds the turn, LTRIM keeps the last N messages, EXPIRE removes a
 session nobody used for SESSION_TTL_SECONDS. The three run in one MULTI/EXEC

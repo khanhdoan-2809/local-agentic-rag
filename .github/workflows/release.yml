@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"] # not v1.2.3rc1: every tag here is deployed
 
 concurrency:
   group: release-${{ github.ref }}
@@ -43,13 +43,8 @@ jobs:
             exit 1
           fi
 
-  # Trivy scan of the images before they are published. It only reports
-  # (results in the job log) and never blocks a release.
-  image-scan:
-    uses: ./.github/workflows/image-scan.yml
-
   publish-images:
-    needs: [ci, check-version, image-scan]
+    needs: [ci, check-version]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -91,15 +86,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FLAGS="--generate-notes --verify-tag"
-          # v0.2.0-rc.1 → mark as pre-release
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then FLAGS="$FLAGS --prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" $FLAGS
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
   deploy:
     needs: [ publish-images ]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+    # One deploy at a time, whatever the tag: a rollback waits for a running deploy.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     permissions:
       id-token: write # lets this job get the OIDC token for AWS
       contents: read
@@ -125,37 +121,45 @@ jobs:
           #   cd /opt/rag     the application directory
           #   curl ...        download the production Compose file and the
           #                   Redis AOF script of this tag
-          #   IMAGE_TAG       the Docker image tag for this deployment
+          #   sed             write this tag into the Compose file, so a later
+          #                   `docker compose up` by hand runs the same version
           #   pull            pull the images for this tag
           #   redis-enable-aof.sh  turn on Redis AOF while Redis still runs, so
           #                   `up -d` does not restart it empty (no-op once on)
           #   up -d           start the new containers
           #   curl /health    wait until the API answers (up to 5 minutes)
+          #   image prune     delete the images of older versions
+          # executionTimeout: the server stops the script after 15 minutes, before
+          # this job gives up and the next deploy may start.
           cat > params.json <<EOF
-          {"commands": [
+          {"executionTimeout": ["900"],
+           "commands": [
             "set -e",
             "cd /opt/rag",
             "curl -fsSL ${COMPOSE_URL} -o compose.yml",
             "curl -fsSL ${REDIS_AOF_URL} -o redis-enable-aof.sh",
-            "export IMAGE_TAG=${TAG}",
+            "sed -i 's/\${IMAGE_TAG[^}]*}/${TAG}/' compose.yml",
             "docker compose pull",
             "sh redis-enable-aof.sh",
             "docker compose up -d",
-            "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health"
+            "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health",
+            "docker image prune -af"
           ]}
           EOF
           
-          # Send the deployment commands to the EC2 instance through AWS SSM
+          # Send the deployment commands to the EC2 instance through AWS SSM.
+          # An offline server may still start them up to 16 minutes later: SSM adds
+          # executionTimeout to timeout-seconds.
           CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
             --comment "deploy $TAG" \
+            --timeout-seconds 60 \
             --parameters file://params.json \
             --query Command.CommandId --output text)
           
-          # Wait up to 10 minutes for the deployment to finish
-          # The first image pull may take longer
-          for i in $(seq 1 60); do
+          # Wait longer than that can take: 16 minutes to start + 15 to run
+          for i in $(seq 1 190); do
             sleep 10
           
             # Get the current execution status of the SSM command
@@ -178,6 +182,5 @@ jobs:
             esac
           done
           
-          # Fail the workflow if deployment takes longer than 10 minutes
-          echo "Deploy did not finish in 10 minutes"
+          echo "No result from the server: check the command in the SSM console before deploying again"
           exit 1

@@ -6,7 +6,8 @@ import uuid
 
 import numpy as np
 
-from ..auth.permissions import Principal, Role
+from rag_shared.auth.permissions import Principal, Role
+
 from ..models import RetrievedChunk
 
 

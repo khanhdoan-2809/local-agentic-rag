@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from fakes import FakeRetriever, ScriptedLLM, answer, build_app, make_settings
+from fakes import FakeMemory, FakeRetriever, ScriptedLLM, answer, build_app, make_settings
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
@@ -90,7 +90,12 @@ def test_agent_warm_up_uses_the_same_prompt_prefix_as_a_real_question(tmp_path):
     chunk = RetrievedChunk(
         chunk_id="0123456789abcdef01234567", text="Hello.", source="a.md", page=0, score=1.0
     )
-    agent = AgenticRAG(settings=make_settings(tmp_path), retriever=FakeRetriever([chunk]), llm=llm)
+    agent = AgenticRAG(
+        settings=make_settings(tmp_path),
+        retriever=FakeRetriever([chunk]),
+        llm=llm,
+        memory=FakeMemory(),
+    )
 
     agent.warm_up()
     agent.run("How are you today?")  # not small talk, so it reaches the LLM
@@ -108,9 +113,7 @@ def make_warmable(calls: list[str], llm_warm_up=None) -> Any:
     """
     return SimpleNamespace(
         agent=SimpleNamespace(warm_up=llm_warm_up or (lambda: calls.append("llm"))),
-        embedder=SimpleNamespace(
-            embedder=SimpleNamespace(embed=lambda texts: calls.append("embedder"))
-        ),
+        local_embedder=SimpleNamespace(embed=lambda texts: calls.append("embedder")),
         reranker=SimpleNamespace(rerank=lambda query, chunks: calls.append("reranker")),
         warmup_status="pending",
     )

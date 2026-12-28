@@ -5,9 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter
 from redis.exceptions import RedisError
 
+from rag_shared.api.errors import ApiError, ErrorCode, error_responses
+
 from .. import dependencies
 from ..dependencies import Authenticated
-from ..errors import ApiError, ErrorCode, error_responses
 from ..schemas import ConversationListResponse
 
 # Sent with a 503 when the chat history (Redis) is unreachable.

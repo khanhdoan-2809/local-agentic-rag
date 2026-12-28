@@ -11,9 +11,9 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
-from rag_assistant.api import admin_main
-from rag_assistant.api.admin_dependencies import admin_tools
-from rag_assistant.config import Settings
+from rag_admin import api as admin_api
+from rag_admin.api.dependencies import admin_tools
+from rag_admin.config import Settings
 
 SETTINGS = {
     "DATABASE_URL": "postgresql://rag_admin:x@127.0.0.1:9/rag",  # nothing listens there
@@ -43,7 +43,7 @@ def environment(monkeypatch):
 def test_a_missing_setting_stops_the_start(monkeypatch, missing, error):
     monkeypatch.setenv(missing, "")
 
-    with pytest.raises(ValueError, match=error), TestClient(admin_main.app):
+    with pytest.raises(ValueError, match=error), TestClient(admin_api.app):
         pass
 
 
@@ -67,7 +67,7 @@ def test_it_uses_its_own_audience():
 
 
 def test_errors_look_like_those_of_the_chat_api():
-    with TestClient(admin_main.app, headers={"Origin": SETTINGS["ADMIN_ORIGIN"]}) as client:
+    with TestClient(admin_api.app, headers={"Origin": SETTINGS["ADMIN_ORIGIN"]}) as client:
         unknown = client.get("/api/v1/chat")
         down = client.post(
             "/api/v1/auth/browser/login", json={"email": "an@example.com", "password": "x"}
@@ -79,13 +79,13 @@ def test_errors_look_like_those_of_the_chat_api():
 
 
 def test_every_route_has_its_own_metrics_label():
-    assert "/api/v1/auth/browser/login" in admin_main._known_routes()
+    assert "/api/v1/auth/browser/login" in admin_api.main._known_routes()
 
 
-def test_it_loads_no_models():
+def test_it_loads_no_models_and_no_redis():
     code = (
-        "import sys, rag_assistant.api.admin_main; "
-        "print([name for name in ('torch', 'chromadb') if name in sys.modules])"
+        "import sys, rag_admin.api; "
+        "print([name for name in ('torch', 'chromadb', 'redis') if name in sys.modules])"
     )
 
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

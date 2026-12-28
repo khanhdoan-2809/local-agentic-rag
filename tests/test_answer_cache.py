@@ -5,13 +5,20 @@ from __future__ import annotations
 import logging
 
 import pytest
-from fakes import FakeRetriever, ScriptedLLM, answer, cite_first_evidence, make_settings
+from fakes import (
+    FakeCache,
+    FakeMemory,
+    FakeRetriever,
+    ScriptedLLM,
+    answer,
+    cite_first_evidence,
+    make_settings,
+)
 from fastapi.testclient import TestClient
 
 from rag_assistant import api
 from rag_assistant.agent import AgenticRAG, rag_agent
 from rag_assistant.agent.rag_agent import NOT_FOUND_MESSAGE
-from rag_assistant.cache import TTLCache
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(
@@ -37,7 +44,8 @@ def make_agent(tmp_path, steps, cache: bool = True):
         settings=make_settings(tmp_path),
         retriever=retriever,
         llm=llm,
-        answer_cache=TTLCache(max_size=100) if cache else None,
+        memory=FakeMemory(),
+        answer_cache=FakeCache() if cache else None,
     )
     return agent, llm, retriever
 
@@ -136,13 +144,14 @@ def test_reingesting_documents_misses_the_old_answer(tmp_path):
 
 def ask_before_and_after(tmp_path, **changed_settings):
     """Ask LTV, "restart" the app with changed settings, ask again (same cache)."""
-    cache = TTLCache(max_size=100)
+    cache = FakeCache()
 
     def app_with(**overrides) -> AgenticRAG:
         return AgenticRAG(
             settings=make_settings(tmp_path, **overrides),
             retriever=FakeRetriever([CHUNK]),
             llm=ScriptedLLM([cited()]),
+            memory=FakeMemory(),
             answer_cache=cache,
         )
 
@@ -214,8 +223,8 @@ def test_the_index_version_is_readable_in_the_key(tmp_path):
 
     agent.run(LTV)
 
-    assert isinstance(agent.answer_cache, TTLCache)
-    assert {key.split(":")[0] for key in agent.answer_cache._data} == {"0123abcd"}
+    assert isinstance(agent.answer_cache, FakeCache)
+    assert {key.split(":")[0] for key in agent.answer_cache.data} == {"0123abcd"}
 
 
 def test_cache_status_is_off_without_a_cache(tmp_path):
@@ -231,7 +240,7 @@ def test_small_talk_does_not_check_the_cache(tmp_path):
 
 
 def test_chat_log_has_the_cache_status(monkeypatch, caplog, indexed_app):
-    indexed_app.agent.answer_cache = TTLCache(max_size=10)
+    indexed_app.agent.answer_cache = FakeCache()
     indexed_app.agent.llm = ScriptedLLM([cited()])
     monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
     client = TestClient(api.app)

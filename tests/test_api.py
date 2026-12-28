@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from rag_assistant import api
 from rag_assistant.agent.rag_agent import EMPTY_INDEX_MESSAGE
 from rag_assistant.api.main import _known_routes
-from rag_assistant.db import create_db_engine
+from rag_shared.db import create_db_engine
 
 
 @pytest.fixture

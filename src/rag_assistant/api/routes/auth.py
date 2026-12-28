@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Response
 
-from ...auth.service import (
+from rag_shared.api.errors import ErrorCode, error_responses, not_logged_in
+from rag_shared.api.schemas import LoginRequest
+from rag_shared.auth.service import (
     TokenPair,
     forget_login,
     log_in,
@@ -12,11 +14,11 @@ from ...auth.service import (
     log_out_everywhere,
     refresh_login,
 )
-from ...auth.tokens import AccessTokens
+from rag_shared.auth.tokens import AccessTokens
+
 from .. import dependencies
 from ..dependencies import CurrentPrincipal
-from ..errors import ErrorCode, error_responses, not_logged_in
-from ..schemas import LoginRequest, LoginResponse, RefreshRequest
+from ..schemas import LoginResponse, RefreshRequest
 
 router = APIRouter(prefix="/auth")
 
