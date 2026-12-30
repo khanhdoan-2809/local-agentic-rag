@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol, cast
 
 from redis import Redis
+from redis.client import Pipeline
 
 from rag_shared.observability import record_job_dropped
 
@@ -92,7 +93,7 @@ class Job:
 
 @dataclass(frozen=True)
 class QueueStats:
-    """The queue's state at one moment, for the metrics sampler and the CLI."""
+    """The queue's state at one moment, for the metrics sampler."""
 
     queued: int
     running: int
@@ -146,10 +147,12 @@ class JobQueue(Protocol):
         already expired is left out."""
         ...
 
-    def retry_dead_letter(self, job_id: str) -> Job | None:
-        """Queue a NEW job for the same client and path, and take the old one
-        off the dead-letter list (it stays `failed`, as history). None when
-        the ID is not on the list."""
+    def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
+        """Queue a NEW job for the same path, and take the old one off the
+        dead-letter list (it stays `failed`, as history). The new job belongs
+        to `client`, who asked for the retry and wants to follow it.
+
+        None when the ID is not on the list. Two retries at once queue one job."""
         ...
 
     def queued_count(self) -> int:
@@ -170,8 +173,8 @@ class JobQueue(Protocol):
         belongs to a worker that is gone. Returns how many were put back."""
         ...
 
-    # Worker heartbeat: lets other processes (the CLI) see that a worker is
-    # running, so they hand it their ingest instead of writing the index too.
+    # Worker heartbeat: shows other processes that a worker is running (the
+    # metrics and the IngestWorkerDown alert use it).
 
     def worker_heartbeat(self, ttl_seconds: float) -> None:
         """Mark a worker as running for the next ttl_seconds. The worker repeats
@@ -312,22 +315,26 @@ class RedisJobQueue:
         ids = cast("list[bytes]", self.redis.zrevrange(self.failed_key, 0, limit - 1))
         return [job for job in self._get_many(ids) if job is not None]
 
-    def retry_dead_letter(self, job_id: str) -> Job | None:
-        if self.redis.zscore(self.failed_key, job_id) is None:
-            return None
+    def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
+        def move(pipe: Pipeline) -> Job | None:
+            listed = pipe.zscore(self.failed_key, job_id) is not None
+            old = self.get(job_id) if listed else None
 
-        old = self.get(job_id)
-        if old is None:  # expired: nothing to retry
-            self.redis.zrem(self.failed_key, job_id)
-            return None
+            pipe.multi()  # the new job and the list change together
+            pipe.zrem(self.failed_key, job_id)
+            if old is None:  # not on the list, or its record expired
+                return None
 
-        job = Job.new(old.client, old.relative_path)
-        pipe = self.redis.pipeline()  # the new job and the list change together
-        pipe.set(self._job_key(job.id), job.to_json())  # no TTL: see JOB_TTL_SECONDS
-        pipe.lpush(self.queue_key, job.id)
-        pipe.zrem(self.failed_key, job_id)
-        pipe.execute()
-        return job
+            job = Job.new(client, old.relative_path)
+            pipe.set(self._job_key(job.id), job.to_json())  # no TTL: see JOB_TTL_SECONDS
+            pipe.lpush(self.queue_key, job.id)
+            return job
+
+        # WATCHes the list: if another retry changes it meanwhile, move() runs again.
+        return cast(
+            "Job | None",
+            self.redis.transaction(cast("Any", move), self.failed_key, value_from_callable=True),
+        )
 
     def queued_count(self) -> int:
         return int(cast("int", self.redis.llen(self.queue_key)))

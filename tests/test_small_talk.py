@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from rag_assistant import api
 from rag_assistant.agent import AgenticRAG
-from rag_assistant.agent.rag_agent import SYSTEM_PROMPT
+from rag_assistant.agent.prompts import SYSTEM_PROMPT
 from rag_assistant.agent.small_talk import (
     ASSISTANT_NAME_EN,
     ASSISTANT_NAME_VI,

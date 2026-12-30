@@ -458,18 +458,18 @@ def test_finished_jobs_leave_the_claimed_list_and_expire(redis_client, prefix):
 
 def test_the_worker_heartbeat_lapses_unless_renewed(redis_client, prefix):
     worker = RedisJobQueue(redis_client, namespace=prefix)
-    cli = RedisJobQueue(redis_client, namespace=prefix)  # another process
-    assert not cli.worker_alive()
+    api = RedisJobQueue(redis_client, namespace=prefix)  # another process
+    assert not api.worker_alive()
 
     worker.worker_heartbeat(0.3)
-    assert cli.worker_alive()
+    assert api.worker_alive()
 
     time.sleep(0.5)  # a killed worker cannot clear it: it must lapse by itself
-    assert not cli.worker_alive()
+    assert not api.worker_alive()
 
     worker.worker_heartbeat(5)
     worker.worker_stopped()  # a clean stop clears it at once
-    assert not cli.worker_alive()
+    assert not api.worker_alive()
 
 
 def test_unfinished_jobs_have_no_ttl_so_redis_never_evicts_them(redis_client, prefix):
@@ -561,13 +561,44 @@ def test_retrying_a_dead_letter_on_redis(redis_client, prefix):
     old = Job.new("alice", "a.md")
     fail_into_dead_letter(queue, old)
 
-    new = queue.retry_dead_letter(old.id)
+    new = queue.retry_dead_letter(old.id, "bob")
 
-    assert new is not None and new.client == "alice" and new.relative_path == "a.md"
+    assert new is not None and new.client == "bob" and new.relative_path == "a.md"
     assert queue.dead_letters() == []
-    assert queue.retry_dead_letter(old.id) is None
+    assert queue.retry_dead_letter(old.id, "bob") is None
+    assert redis_client.ttl(f"{queue.job_prefix}:{new.id}") == -1  # waiting: never evicted
     claimed = queue.claim()
     assert claimed is not None and claimed.id == new.id
+
+
+def test_two_retries_at_once_queue_one_job(redis_client, prefix, monkeypatch):
+    alice, bob = (RedisJobQueue(redis_client, namespace=prefix) for _ in range(2))
+    old = Job.new("alice", "a.md")
+    fail_into_dead_letter(alice, old)
+    real_get, bobs_job = alice.get, []
+
+    def get_while_bob_retries(job_id: str) -> Job | None:
+        # Alice has seen the job on the list; Bob retries it before she writes.
+        if not bobs_job:
+            bobs_job.append(bob.retry_dead_letter(job_id, "bob"))
+        return real_get(job_id)
+
+    monkeypatch.setattr(alice, "get", get_while_bob_retries)
+
+    assert alice.retry_dead_letter(old.id, "alice") is None
+    assert bobs_job[0] is not None
+    assert alice.queued_count() == 1
+
+
+def test_a_dead_letter_whose_record_expired_leaves_the_list(redis_client, prefix):
+    queue = RedisJobQueue(redis_client, namespace=prefix)
+    old = Job.new("alice", "a.md")
+    fail_into_dead_letter(queue, old)
+    redis_client.delete(f"{queue.job_prefix}:{old.id}")
+
+    assert queue.retry_dead_letter(old.id, "alice") is None
+    assert redis_client.zcard(queue.failed_key) == 0
+    assert queue.queued_count() == 0
 
 
 def test_a_queued_job_without_a_record_is_counted_as_dropped(redis_client, prefix):

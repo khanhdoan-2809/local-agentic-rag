@@ -1,12 +1,12 @@
 """Keep this process's in-memory index in step with the index on disk.
 
-Every process that searches (the API, a CLI run, each worker if there are
-several) builds its own in-memory copies when it starts:
+Every process that searches (each API process) builds its own in-memory
+copies when it starts:
 - HybridRetriever's snapshot: the chunk records and the BM25 index;
 - Chroma's vector index (embedded Chroma loads it into the process).
 
 When ANOTHER process ingests, the files on disk change but these copies do
-not. Example: `rag ingest` from the CLI while the API runs. The API keeps
+not. Example: the `worker` service ingests while the API runs. The API keeps
 answering from the old index: BM25 misses the new chunks, dense search
 misses them too, and the answer cache keeps the old index version.
 

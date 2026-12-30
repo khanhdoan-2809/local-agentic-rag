@@ -29,7 +29,7 @@ Six rules keep it simple:
 
 | Area | Today | Gap |
 |---|---|---|
-| Retrieval eval | `evaluation.py`: Hit@K and MRR, run by `local-rag eval` | Labels are file names and the index holds 2 files, so a hit is nearly free. The score cannot drop when retrieval gets worse |
+| Retrieval eval | `evaluation.py`: Hit@K and MRR, run by `tools/evaluate.py` | Labels are file names and the index holds 2 files, so a hit is nearly free. The score cannot drop when retrieval gets worse |
 | Golden set | `data/evaluation/questions.json`: 8 questions, all answerable, one file each | No "not in the documents" questions, no multi-part, no cross-document. One question = 12.5 points |
 | CI gate | `tests/test_evaluation.py`: fake models on 2 Markdown fixtures | Right for its job (catches chunking, BM25, RRF and wiring bugs). Keep it; don't turn it into a quality test |
 | Answer eval | None | Nothing checks the answer, its citations, or that it says "not found" when it should |
@@ -121,11 +121,11 @@ generated questions reuse the chunk's own words, which flatters BM25.
 
 **3.5 Saved runs.**
 
-- `local-rag eval --save` writes `data/evaluation/runs/<date>-<git sha>.json`: the
+- `tools/evaluate.py --save` writes `data/evaluation/runs/<date>-<git sha>.json`: the
   metrics, one row per question, and the config (embedding model, reranker,
   `CHUNK_WORDS`, `CHUNK_OVERLAP_WORDS`, every `*_TOP_K`, `RERANK_CANDIDATES`,
   `index_version`, dataset hash).
-- `local-rag eval --compare <run.json>` prints the change per metric and the
+- `tools/evaluate.py --compare <run.json>` prints the change per metric and the
   questions that flipped. It refuses when the dataset hash differs and warns when
   `index_version` differs.
 - Commit one `data/evaluation/baseline.json`; `data/evaluation/runs/` goes in
@@ -210,7 +210,7 @@ traced to retrieval or generation.
 
 - The fake-model CI gate stays, with fixture cases for the new scorers (an
   unanswerable fixture question, a fabricated citation).
-- The real eval is `local-rag eval` for now. Later, a manual `workflow_dispatch` job
+- The real eval is `tools/evaluate.py` for now. Later, a manual `workflow_dispatch` job
   on Bedrock (GitHub OIDC already exists in `infra/github_oidc.tf`), caching the
   Hugging Face folder so bge-m3 is not downloaded on every run.
 - Every PR that touches retrieval, the prompt or the model pastes the before/after
@@ -225,14 +225,14 @@ traced to retrieval or generation.
 | File | Change |
 |---|---|
 | `src/rag_assistant/evaluation.py` | Phase 1 stays one module. Split into an `evaluation/` package (dataset, retrieval, answers, judge, report) when Phase 2 lands |
-| `src/rag_assistant/cli.py` | `eval --mode retrieval\|answers\|all --save --compare <run> --repeats N` |
+| `tools/evaluate.py` | `--mode retrieval\|answers\|all --save --compare <run> --repeats N` |
 | `data/evaluation/questions.json` | v2 schema, ~30 questions |
 | `data/evaluation/baseline.json` | Committed baseline; `data/evaluation/runs/` ignored |
 | `tests/test_evaluation.py` + new tests | Relevance rule, metrics, scorers, report diff |
 | `README.md` | Evaluation section; "Good to know" says the eval does not check answers |
 
 Per this repo's CLAUDE.md: GitNexus `impact` on `evaluate_retrieval` before editing
-it (callers: `cli.py`, `tests/test_evaluation.py`), and `detect_changes` before
+it (callers: `tools/evaluate.py`, `tests/test_evaluation.py`), and `detect_changes` before
 committing.
 
 ## 8. How it breaks

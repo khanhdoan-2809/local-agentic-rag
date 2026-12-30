@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from rag_assistant import api
 from rag_assistant.agent import AgenticRAG, rag_agent
-from rag_assistant.agent.rag_agent import NOT_FOUND_MESSAGE
+from rag_assistant.agent.prompts import NOT_FOUND_MESSAGE
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(

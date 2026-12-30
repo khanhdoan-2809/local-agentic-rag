@@ -295,12 +295,11 @@ class FakeJobQueue:
     def dead_letters(self, limit: int = 50) -> list[Job]:
         return [replace(self.jobs[job_id]) for job_id in self.dead[::-1][:limit]]
 
-    def retry_dead_letter(self, job_id: str) -> Job | None:
+    def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
         if job_id not in self.dead:
             return None
         self.dead.remove(job_id)
-        old = self.jobs[job_id]
-        job = Job.new(old.client, old.relative_path)
+        job = Job.new(client, self.jobs[job_id].relative_path)
         self.submit(job)
         return job
 

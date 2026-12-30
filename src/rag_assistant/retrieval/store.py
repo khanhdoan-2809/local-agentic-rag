@@ -178,8 +178,8 @@ class ChromaStore:
         """Load the collection again from disk, to see what OTHER processes wrote.
 
         Embedded Chroma loads the vector index into this process's memory.
-        Vectors that another process adds later (a CLI ingest, a second
-        worker) reach the files but not that copy: count() and get() see
+        Vectors that another process adds later (the `worker` service)
+        reach the files but not that copy: count() and get() see
         them at once (SQLite), query() does not, until the index is loaded
         again. Measured with chromadb 1.5.
         """

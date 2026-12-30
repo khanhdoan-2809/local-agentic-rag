@@ -26,7 +26,7 @@ from ..application import Application
 from ..config import Settings
 from ..jobs import QueueStatsSampler
 from . import dependencies
-from .routes import auth, chat, conversations, health, ingest, jobs
+from .routes import auth, chat, conversations, failed_jobs, health, ingest, jobs
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
@@ -109,7 +109,8 @@ def _start_ingest_worker(
 ) -> threading.Thread | None:
     """
     INGEST_WORKER=thread: run the ingest worker in this process, in the
-    background. INGEST_WORKER=external: a separate `local-rag worker` does.
+    background. INGEST_WORKER=external: a separate process does
+    (rag_assistant/worker.py).
 
     Refuses to start in a setup that would break the one-writer rule.
     """
@@ -121,7 +122,7 @@ def _start_ingest_worker(
         raise RuntimeError(
             "INGEST_WORKER=thread starts an ingest worker in EVERY API process, "
             "but embedded Chroma allows only one writer. With WEB_CONCURRENCY > 1, "
-            "set INGEST_WORKER=external and run one `local-rag worker`."
+            "set INGEST_WORKER=external and run one `python -m rag_assistant.worker`."
         )
 
     thread = threading.Thread(
@@ -136,7 +137,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.4.0"
+CONTRACT_VERSION = "1.5.0"
 
 app = RagAPI(
     title="Local Agentic RAG API",
@@ -156,7 +157,7 @@ app = RagAPI(
 # So /health and /metrics are `async def` and do no blocking work: they keep
 # answering even when every thread is busy with chats.
 API_ROUTERS = (ingest.router, jobs.router, chat.router, conversations.router)
-V1_ONLY_ROUTERS = (auth.router,)
+V1_ONLY_ROUTERS = (auth.router, failed_jobs.router)
 
 # Probes and scrapes have no version: Docker and Prometheus call fixed paths.
 app.include_router(health.router)

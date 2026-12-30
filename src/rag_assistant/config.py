@@ -174,7 +174,7 @@ class Settings:
     # the queue cannot grow without limit (Redis memory, wait times). 0 = no limit.
     max_queued_jobs: int = 20
     # thread: the API runs ingest jobs itself, in one background thread.
-    # external: a separate `local-rag worker` process does.
+    # external: a separate process does (rag_assistant/worker.py).
     ingest_worker: str = "thread"
 
     # Observability.

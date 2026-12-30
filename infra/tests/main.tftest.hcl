@@ -37,6 +37,18 @@ run "defaults" {
     condition     = toset([for rule in aws_security_group.server.ingress : rule.from_port]) == toset([80, 443])
     error_message = "The chat server opens only 80 and 443."
   }
+
+  # GitHub's own format for this repo, IDs included. To read it:
+  # gh api repos/{owner}/{repo}/actions/oidc/customization/sub
+  assert {
+    condition = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition == {
+      StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
+      StringLike = {
+        "token.actions.githubusercontent.com:sub" = "repo:khanhdoan-2809@160370780/local-agentic-rag@1479638414:ref:refs/tags/v*"
+      }
+    }
+    error_message = "Only version tags of this repo may use the deploy role, and the subject must match what GitHub sends."
+  }
 }
 
 run "admin_portal_cannot_be_public" {

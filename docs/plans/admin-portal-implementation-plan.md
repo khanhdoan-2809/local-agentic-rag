@@ -445,6 +445,9 @@ This is where the monthly cost starts. Do the steps in this order: chat keeps wo
 - [ ] Certificates: the admin server is closed to the internet, so it needs a DNS check. The chat server can use the default check, because its ports 80 and 443 are public
 - [ ] Give `ui` and `admin-ui` a fixed address on their Compose network, and set each API's `FORWARDED_ALLOW_IPS` to it (C12). Otherwise the audit log and per-IP limits see that container's address, or one a client made up
 - [ ] `release.yml`: publish the `admin-ui` image. Then, in order: `init-db` once, with `db-setup` on the admin server, deploy the chat server, deploy the admin server. Remove old images on the admin server after each deploy: its disk is only 10 GB
+- [ ] Short gap on the chat server: update the API first and wait until it is healthy (`docker compose up -d --wait api`), then update the rest (`docker compose up -d`). Today a single `up -d` removes the old UI before the new API has started. In between, the old UI works with the new API, because `/api/v1` only gets additions
+- [ ] Automatic rollback on the chat server: after a passed health check, copy the server's `compose.yml` to `compose.last-good.yml`. If a later release doesn't become healthy, put that file back and start it. The job still fails, so the release shows as failed and the admin server is not updated. The first release has nothing to go back to
+- [ ] Put these steps in `deploy/deploy.sh`, downloaded with the tag like `redis-enable-aof.sh`, so they can be tried locally. A release plus its rollback must fit in `executionTimeout` (15 min today). If that grows, the job's own wait must grow with it, or two deploys can overlap
 - [ ] auth.md phase 9: trim `/health` and `/ready`, security event logs, README (its production ingest commands go through the SSM tunnel, and the "don't run `terraform apply`" note goes away)
 
 **2. Create the servers and the database**
@@ -466,6 +469,8 @@ This is where the monthly cost starts. Do the steps in this order: chat keeps wo
 - [ ] A chat session and a portal session both show the browser's IP address, not a container's
 - [ ] The `rag_owner` login is not in the environment of `admin-api`
 - [ ] An ingest started through the SSM tunnel finishes
+- [ ] In a local trial of `deploy/deploy.sh`, with the server's Compose version, a working release interrupts the UI for only a few seconds
+- [ ] In the same trial, a release whose API never becomes healthy ends with the previous version running and the script failed
 
 ### M8. Usage
 
@@ -494,6 +499,8 @@ The portal doesn't need these, so they can follow M2 in parallel. **Private uplo
 | Someone runs `terraform apply` before M7 | It cuts off chat and starts the monthly cost. Only the warnings in the README and in M0 prevent it. To get chat back, open the two ports by hand (README) |
 | `terraform destroy` after going live | `prevent_destroy` on the database makes the whole plan fail, so nothing is deleted |
 | The two servers run different versions during a deploy | A change to the tables must also work with the previous release's code |
+| A new release doesn't start | The deploy goes back to the last version that worked (M7). That doesn't bring back `.env`, the index or the database. A release that starts but can't chat is not noticed: the check is `/health` |
+| Every release interrupts chat | The API is updated first, the UI only after it (M7). Accepted: chat fails while the API restarts, for up to 2 min longer if a chat or an ingest job is still running, and users log in again, because Streamlit keeps their tokens in memory. No gap at all needs two copies of the API: more memory than the server has, and only one process may write to Chroma |
 | Connections run out under load | Small pool, short transactions, no connection held during an LLM call |
 | The database keeps costing money when the servers are stopped | Stop it too. AWS starts a stopped RDS instance again after 7 days |
 | A table changes after going live | `init-db` does not do it. Back up, then run `ALTER TABLE` by hand before the release. If this happens often, add a migration tool then |

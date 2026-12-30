@@ -12,7 +12,7 @@ from fakes import (
 )
 
 from rag_assistant.agent import AgenticRAG
-from rag_assistant.agent.rag_agent import (
+from rag_assistant.agent.prompts import (
     EMPTY_INDEX_MESSAGE,
     NO_VALID_CITATION_MESSAGE,
     NOT_FOUND_MESSAGE,
