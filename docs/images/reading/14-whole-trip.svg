@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 878" width="860" height="878" role="img"><title>One question, from the browser and back</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="877" rx="14"/><rect class="in" x="60" y="20" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="43" text-anchor="middle">You type a question</text>
+<text class="s" x="230.0" y="61" text-anchor="middle">browser</text>
+<path class="a" d="M230 74 L230 96" marker-end="url(#e)"/>
+<rect class="do" x="60" y="98" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="121" text-anchor="middle">call_api()</text>
+<text class="s" x="230.0" y="139" text-anchor="middle">ui/app.py (61)</text>
+<text class="l" x="430" y="130" text-anchor="start">adds the token and a request ID</text>
+<path class="a" d="M230 152 L230 174" marker-end="url(#e)"/>
+<rect class="do" x="60" y="176" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="199" text-anchor="middle">log_requests()</text>
+<text class="s" x="230.0" y="217" text-anchor="middle">base.py (48)</text>
+<text class="l" x="430" y="208" text-anchor="start">starts the timer</text>
+<path class="a" d="M230 230 L230 252" marker-end="url(#e)"/>
+<rect class="do" x="60" y="254" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="277" text-anchor="middle">current_principal(), limits</text>
+<text class="s" x="230.0" y="295" text-anchor="middle">dependencies.py (51)</text>
+<text class="l" x="430" y="286" text-anchor="start">may stop here: 401, 429, 503</text>
+<path class="a" d="M230 308 L230 330" marker-end="url(#e)"/>
+<rect class="do" x="60" y="332" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="355" text-anchor="middle">chat()</text>
+<text class="s" x="230.0" y="373" text-anchor="middle">chat.py (52)</text>
+<text class="l" x="430" y="364" text-anchor="start">sets the 180 s budget</text>
+<path class="a" d="M230 386 L230 408" marker-end="url(#e)"/>
+<rect class="do" x="60" y="410" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="433" text-anchor="middle">agent.run()</text>
+<text class="s" x="230.0" y="451" text-anchor="middle">rag_agent.py (22)</text>
+<text class="l" x="430" y="442" text-anchor="start">small talk or saved answer: jump to the end</text>
+<path class="a" d="M230 464 L230 486" marker-end="url(#e)"/>
+<rect class="do" x="60" y="488" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="511" text-anchor="middle">search()</text>
+<text class="s" x="230.0" y="529" text-anchor="middle">hybrid.py (15)</text>
+<text class="l" x="430" y="520" text-anchor="start">20 + 20  →  30  →  6 passages</text>
+<path class="a" d="M230 542 L230 564" marker-end="url(#e)"/>
+<rect class="do" x="60" y="566" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="589" text-anchor="middle">llm.complete()</text>
+<text class="s" x="230.0" y="607" text-anchor="middle">llm.py (19) or bedrock_llm.py (20)</text>
+<text class="l" x="430" y="598" text-anchor="start">almost all of the time is spent here</text>
+<path class="a" d="M230 620 L230 642" marker-end="url(#e)"/>
+<rect class="do" x="60" y="644" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="667" text-anchor="middle">_validate_citations()</text>
+<text class="s" x="230.0" y="685" text-anchor="middle">citations.py (18)</text>
+<text class="l" x="430" y="676" text-anchor="start">no valid source: fixed message</text>
+<path class="a" d="M230 698 L230 720" marker-end="url(#e)"/>
+<rect class="db" x="60" y="722" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="745" text-anchor="middle">Save</text>
+<text class="s" x="230.0" y="763" text-anchor="middle">backends.py (26), redis_memory.py (21)</text>
+<text class="l" x="430" y="754" text-anchor="start">answer cache and chat history</text>
+<path class="a" d="M230 776 L230 798" marker-end="url(#e)"/>
+<rect class="in" x="60" y="800" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="823" text-anchor="middle">You see the answer</text>
+<text class="s" x="230.0" y="841" text-anchor="middle">show_answer() in ui/app.py (61)</text>
+<text class="l" x="430" y="832" text-anchor="start">[[chunk_id]] became [1], [2]</text></svg>

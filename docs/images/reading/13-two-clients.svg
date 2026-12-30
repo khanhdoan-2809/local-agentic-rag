@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 400" width="860" height="400" role="img"><title>Where each client keeps its tokens</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="399" rx="14"/><text class="h" x="220" y="32" text-anchor="middle">CHAT</text>
+<rect class="in" x="60" y="46" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="69" text-anchor="middle">Browser</text>
+<text class="s" x="220.0" y="87" text-anchor="middle">sees only the page</text>
+<path class="a" d="M220 100 L220 138" marker-end="url(#e)"/>
+<rect class="db" x="60" y="140" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="163" text-anchor="middle">Streamlit server</text>
+<text class="s" x="220.0" y="181" text-anchor="middle">keeps both tokens in memory</text>
+<path class="a" d="M220 194 L220 232" marker-end="url(#e)"/>
+<rect class="do" x="60" y="234" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="257" text-anchor="middle">Chat API</text>
+<text class="s" x="220.0" y="275" text-anchor="middle">ui/app.py sends a header</text>
+<text class="l" x="220" y="316" text-anchor="middle">The browser never has a token.</text>
+<text class="h" x="640" y="32" text-anchor="middle">ADMIN PORTAL (page not built yet)</text>
+<rect class="in" x="480" y="46" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="69" text-anchor="middle">Browser</text>
+<text class="s" x="640.0" y="87" text-anchor="middle">access token in memory</text>
+<path class="a" d="M640 100 L640 138" marker-end="url(#e)"/>
+<rect class="db" x="480" y="140" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="163" text-anchor="middle">HttpOnly cookie</text>
+<text class="s" x="640.0" y="181" text-anchor="middle">refresh token: scripts can&#x27;t read it</text>
+<path class="a" d="M640 194 L640 232" marker-end="url(#e)"/>
+<rect class="do" x="480" y="234" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="257" text-anchor="middle">Admin API</text>
+<text class="s" x="640.0" y="275" text-anchor="middle">also checks the Origin header</text>
+<text class="l" x="640" y="316" text-anchor="middle">The browser sends a cookie by itself, so check who asks.</text>
+<text class="l" x="430" y="372" text-anchor="middle">Both use the same tables, but neither API accepts the other&#x27;s tokens.</text></svg>

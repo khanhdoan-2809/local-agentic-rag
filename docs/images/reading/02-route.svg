@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 750" width="860" height="750" role="img"><title>The reading route: 11 parts in order</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="749" rx="14"/><rect class="do" x="60" y="20" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="40" text-anchor="middle">1. Data and settings</text>
+<text class="s" x="225.0" y="58" text-anchor="middle">files 1-5</text>
+<path class="a" d="M225 68 L225 84" marker-end="url(#e)"/>
+<rect class="do" x="60" y="86" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="106" text-anchor="middle">2. From file to index</text>
+<text class="s" x="225.0" y="124" text-anchor="middle">files 6-12</text>
+<path class="a" d="M225 134 L225 150" marker-end="url(#e)"/>
+<rect class="do" x="60" y="152" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="172" text-anchor="middle">3. Search</text>
+<text class="s" x="225.0" y="190" text-anchor="middle">files 13-15</text>
+<path class="a" d="M225 200 L225 216" marker-end="url(#e)"/>
+<rect class="do" x="60" y="218" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="238" text-anchor="middle">4. The agent</text>
+<text class="s" x="225.0" y="256" text-anchor="middle">files 16-22</text>
+<path class="a" d="M225 266 L225 282" marker-end="url(#e)"/>
+<rect class="do" x="60" y="284" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="304" text-anchor="middle">5. Cache and index version</text>
+<text class="s" x="225.0" y="322" text-anchor="middle">files 23-28</text>
+<path class="a" d="M225 332 L225 348" marker-end="url(#e)"/>
+<rect class="do" x="60" y="350" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="370" text-anchor="middle">6. Background jobs</text>
+<text class="s" x="225.0" y="388" text-anchor="middle">files 29-31</text>
+<path class="a" d="M225 398 L225 414" marker-end="url(#e)"/>
+<rect class="do" x="60" y="416" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="436" text-anchor="middle">7. Logs, metrics, time</text>
+<text class="s" x="225.0" y="454" text-anchor="middle">files 32-36</text>
+<path class="a" d="M225 464 L225 480" marker-end="url(#e)"/>
+<rect class="do" x="60" y="482" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="502" text-anchor="middle">8. Login</text>
+<text class="s" x="225.0" y="520" text-anchor="middle">files 37-42</text>
+<path class="a" d="M225 530 L225 546" marker-end="url(#e)"/>
+<rect class="do" x="60" y="548" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="568" text-anchor="middle">9. The HTTP API</text>
+<text class="s" x="225.0" y="586" text-anchor="middle">files 43-60</text>
+<path class="a" d="M225 596 L225 612" marker-end="url(#e)"/>
+<rect class="do" x="60" y="614" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="634" text-anchor="middle">10. The page and the admin project</text>
+<text class="s" x="225.0" y="652" text-anchor="middle">files 61-66</text>
+<path class="a" d="M225 662 L225 678" marker-end="url(#e)"/>
+<rect class="do" x="60" y="680" width="330" height="48" rx="10"/>
+<text class="t" x="225.0" y="700" text-anchor="middle">11. Measuring search</text>
+<text class="s" x="225.0" y="718" text-anchor="middle">files 67-68</text>
+<path class="a" d="M410 20 L424 20 L424 68 L410 68"/>
+<text class="t" x="444" y="39" text-anchor="start">The words</text>
+<text class="l" x="444" y="58" text-anchor="start">What moves through the code.</text>
+<path class="a" d="M410 86 L424 86 L424 266 L410 266"/>
+<text class="t" x="444" y="162" text-anchor="start">The AI part</text>
+<text class="l" x="444" y="181" text-anchor="start">New for a backend developer.</text>
+<text class="l" x="444" y="200" text-anchor="start">Read this slowly.</text>
+<path class="a" d="M410 284 L424 284 L424 530 L410 530"/>
+<text class="t" x="444" y="393" text-anchor="start">What every backend has</text>
+<text class="l" x="444" y="412" text-anchor="start">Cache, queue, logs, login.</text>
+<text class="l" x="444" y="431" text-anchor="start">You know these ideas already: read faster.</text>
+<path class="a" d="M410 548 L424 548 L424 662 L410 662"/>
+<text class="t" x="444" y="591" text-anchor="start">The edges</text>
+<text class="l" x="444" y="610" text-anchor="start">Here everything is connected</text>
+<text class="l" x="444" y="629" text-anchor="start">and people come in.</text>
+<path class="a" d="M410 680 L424 680 L424 728 L410 728"/>
+<text class="t" x="444" y="699" text-anchor="start">The scale</text>
+<text class="l" x="444" y="718" text-anchor="start">How to know if a change helped.</text></svg>

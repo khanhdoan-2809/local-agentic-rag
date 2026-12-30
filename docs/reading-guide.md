@@ -1,426 +1,925 @@
 # Reading guide
 
-How to read this code in 10 stops, one file after another. Tests are left out.
-Written 2026-12-30 from the code at `d97eb6d`; line numbers move when the code changes.
+Read this project file by file, in order: 68 files in 11 parts, about 8,700 lines. Tests are left out.
+Written 2026-12-30 from the code at `a6eef8e`. Line numbers move when the code changes.
 
-## 1. Summary
+**On this page:** [The project in one minute](#the-project-in-one-minute) · [How to use this guide](#how-to-use-this-guide) · Parts [1](#part-1-data-and-settings), [2](#part-2-from-file-to-index), [3](#part-3-search), [4](#part-4-the-agent), [5](#part-5-cache-and-index-version), [6](#part-6-background-jobs), [7](#part-7-logs-metrics-time), [8](#part-8-login), [9](#part-9-the-http-api), [10](#part-10-the-page-and-the-admin-project), [11](#part-11-measuring-search) · [The whole trip](#the-whole-trip) · [Summary](#summary)
 
-A question-answering service over documents (today: two Vietnamese banking laws). It answers only from passages it found, and shows its sources.
+---
 
-For a backend developer, it is a normal service with one unusual dependency:
+## The project in one minute
 
-| Part | Backend analogy | Here |
+You ask a question about your documents (today: two Vietnamese banking laws). The assistant answers **only** from passages it found, and shows where they are.
+
+<img src="images/streamlit-ui.jpg" alt="The chat page: a question, an answer with numbered citations, and the list of sources with page numbers" width="620">
+
+*The picture is a little older: it shows 623 chunks. The code of today makes 658.*
+
+- **Two jobs.** *Load documents*: files become a search index. *Ask a question*: search the index, then let a language model (LLM) write the answer.
+- **They meet in one place:** the index in ChromaDB. One job writes it, the other reads it.
+- **For a backend developer:** a normal service with one strange dependency. The LLM is slow, and it can be wrong while it sounds right.
+- **The main idea: the code doesn't trust the model.** The code does the first search, limits the next ones, and throws away an answer that names no real source.
+
+![The whole system: the browser, the chat page and the chat API at the top. Below, two paths: asking a question goes to the agent and search, loading documents goes to the job queue and the worker. Both meet at ChromaDB](images/reading/01-big-map.svg)
+
+The code is in three packages and one page:
+
+- `src/rag_assistant/`: the chat project. API, agent, search, ingest, cache, jobs.
+- `src/rag_shared/`: what both projects need. Login, database, errors, logs, metrics.
+- `src/rag_admin/`: the admin project. So far only a login for a portal that is not built yet.
+- `ui/app.py`: the page in the picture above.
+
+---
+
+## How to use this guide
+
+**The order:** a file comes after the files it uses. So you can read from top to bottom and rarely meet something unknown.
+
+For each part:
+
+1. Look at the drawing. The numbers in it are the file numbers.
+2. Answer **Guess first** in your head.
+3. Read the files in order. The bullets say where to look.
+4. Read **In short**, then open the answer.
+
+**Not much time?** Read only the files with a ⭐: 14 files, about 3,100 lines. You will know how the whole thing works.
+
+**Skip** the `__init__.py` files. They only pass names on.
+
+![The reading route: 11 parts from data and settings, through search and the agent, to the HTTP API and the page](images/reading/02-route.svg)
+
+A few helpers appear before their own file. This is all you need to know until then:
+
+| You see | It means | File |
 |---|---|---|
-| Ingest | An ETL job that fills a search index | Files → chunks → vectors in ChromaDB |
-| Retrieval | A search query, then a slower and better sort | Vectors + BM25 → merge → reranker |
-| Agent | An orchestrator that calls an unreliable service and checks the result | LangGraph around an LLM |
-| Platform | What every API needs | Login, limits, caches, queue, logs, metrics |
+| `with timed("rerank"):` | Measure how long this block takes | 34 |
+| `extra=log_fields(...)` | Add these fields to the log line | 35 |
+| `record_...()` | Add one to a counter | 33 |
+| `remaining_seconds()`, `DeadlineExceeded` | Time left for this request, and no time left | 36 |
+| `make_key(...)` | Turn several texts into one cache key | 26 |
+| `retriever.refresh()`, `index_sync.publish()` | Load the new index, tell the other processes | 15, 28 |
+| `Principal`, `Role` | The logged-in user and their role | 41 |
 
-**The idea to keep in mind: the code doesn't trust the model.** The code runs the first search, limits the extra ones, and rejects an answer that cites nothing it was given.
+**Your progress**
 
-| Package | Is | Lines |
-|---|---|---|
-| `src/rag_assistant/` | The chat project: API, agent, retrieval, ingest, cache, jobs | about 6,550 |
-| `src/rag_shared/` | Login, database, errors, logs, metrics. Used by both projects | about 1,550 |
-| `src/rag_admin/` | The admin project. So far only the portal's login | about 330 |
-| `ui/app.py` | The Streamlit chat page. Talks to the API over HTTP only | 456 |
+- [ ] Part 1. Data and settings (files 1-5)
+- [ ] Part 2. From file to index (6-12)
+- [ ] Part 3. Search (13-15)
+- [ ] Part 4. The agent (16-22)
+- [ ] Part 5. Cache and index version (23-28)
+- [ ] Part 6. Background jobs (29-31)
+- [ ] Part 7. Logs, metrics, time (32-36)
+- [ ] Part 8. Login (37-42)
+- [ ] Part 9. The HTTP API (43-60)
+- [ ] Part 10. The page and the admin project (61-66)
+- [ ] Part 11. Measuring search (67-68)
 
-`rag_assistant` and `rag_admin` never import each other.
+---
 
-## 2. How it fits together
+## Part 1. Data and settings
 
-Two paths meet at the index. Ingest writes it, chat reads it.
+What moves through the code, and what can be changed without touching it.
 
-```mermaid
-flowchart TD
-    U["Browser → Streamlit<br/>ui/app.py"] --> A["Chat API<br/>login, rate limit, chat slot"]
-    A -->|"question"| G["Agent<br/>LangGraph"]
-    A -->|"ingest: 202 + job ID"| Q[("Redis<br/>queue, caches, chat history")]
-    Q --> W["Ingest worker<br/>exactly one"]
-    W -->|"writes"| C[("ChromaDB<br/>chunks and vectors")]
-    G --> R["Hybrid search<br/>vectors + BM25 → rerank"]
-    R -->|"reads"| C
-    G --> L["LLM<br/>Ollama or Bedrock"]
-    A --> P[("PostgreSQL<br/>users and logins")]
+![One document changes type four times: RawDocument, Chunk, RetrievedChunk, AgentResult](images/reading/03-data.svg)
+
+**Guess first:** you write `FINAL_TOP_K=0` in `.env`. When do you notice the mistake: at the start, or at the first question?
+
+### 1. models.py ⭐
+[src/rag_assistant/models.py](../src/rag_assistant/models.py) · 64 lines
+
+The small data classes that travel through the code. Like DTOs.
+
+- Follow the drawing: [`RawDocument`](../src/rag_assistant/models.py#L8) → [`Chunk`](../src/rag_assistant/models.py#L15) → [`RetrievedChunk`](../src/rag_assistant/models.py#L32) → [`AgentResult`](../src/rag_assistant/models.py#L52).
+- `chunk_id` is the most important field. Citations, the cache and the index all use it.
+- `page` is 0 when the file has no pages (Markdown, Word).
+
+### 2. interfaces.py (shared)
+[src/rag_shared/interfaces.py](../src/rag_shared/interfaces.py) · 17 lines
+
+What a cache must be able to do: five methods.
+
+- `Protocol` is like an interface in Go: a class fits when it has the same methods. It inherits nothing.
+
+### 3. interfaces.py ⭐
+[src/rag_assistant/interfaces.py](../src/rag_assistant/interfaces.py) · 95 lines
+
+What each part needs from the others. These are the seams of the app.
+
+- [`ChatClient`](../src/rag_assistant/interfaces.py#L22): any LLM. Ollama, Amazon Bedrock and a fake all fit.
+- [`Retriever`](../src/rag_assistant/interfaces.py#L70): what the agent needs from search. Only `search()` and two properties.
+- `Embedder`, `Reranker`, `DocumentStore`, `SessionStore`: the same idea.
+- ⚠️ Python doesn't check a Protocol when it runs. `pyright` does.
+
+### 4. config.py (shared)
+[src/rag_shared/config.py](../src/rag_shared/config.py) · 24 lines
+
+Loads `.env` when it is imported, and reads the log level.
+
+### 5. config.py
+[src/rag_assistant/config.py](../src/rag_assistant/config.py) · 261 lines
+
+Every setting of the chat project, with its default.
+
+- Read [`Settings`](../src/rag_assistant/config.py#L109) first: it is the list. Then [`from_env`](../src/rag_assistant/config.py#L199).
+- Skip the small `_..._from_env` functions above it. They read one value and raise an error if it is wrong.
+- The numbers you will meet again: 180 words per chunk, 20 + 20 search results, 30 for the reranker, 6 for the LLM, 3 searches at most.
+- `frozen=True`: nobody can change a setting while the app runs.
+
+**In short**
+- Four types: a page, a chunk, a found chunk, an answer.
+- Parts know each other only by Protocols, so each one can be replaced.
+- All settings are read once, at the start.
+
+<details><summary>Answer</summary>
+
+At the start. `_int_from_env` raises `ValueError: FINAL_TOP_K must be >= 1` before the API takes its first request.
+</details>
+
+---
+
+## Part 2. From file to index
+
+An ETL job: read files, clean them, cut them, store them.
+
+![Ingest from top to bottom: read the text, clean it, split it, turn it into numbers, save it in ChromaDB](images/reading/04-ingest.svg)
+
+**Guess first:** you rename a PDF and change nothing in it. What does the next ingest do?
+
+### 6. loaders.py
+[src/rag_assistant/ingestion/loaders.py](../src/rag_assistant/ingestion/loaders.py) · 128 lines
+
+Opens a file and returns its text.
+
+- A PDF gives one `RawDocument` per page. That is how an answer can name a page.
+- Word: paragraphs first, then the table rows, so a table loses its place in the text.
+- A scanned PDF has no text, so it gives an empty list. There is no OCR.
+
+### 7. normalize.py
+[src/rag_assistant/ingestion/normalize.py](../src/rag_assistant/ingestion/normalize.py) · 112 lines
+
+Cleans the text, so equal words are equal for the computer too.
+
+- [`normalize_documents`](../src/rag_assistant/ingestion/normalize.py#L27) is the whole story in a few lines. The rest are its helpers.
+- **NFC:** "ề" can be stored in more than one way. Here it always becomes the same one. The question gets the same treatment in file 15.
+- [`_remove_page_headers`](../src/rag_assistant/ingestion/normalize.py#L63): a line that opens more than half of the pages is a header, not content.
+- Accents and capital letters stay.
+
+### 8. chunking.py
+[src/rag_assistant/ingestion/chunking.py](../src/rag_assistant/ingestion/chunking.py) · 100 lines
+
+Cuts a text into pieces of 180 words. Used for files that are not laws.
+
+- **Why cut?** A search result must be small enough to give to the LLM, and about one topic.
+- A Markdown heading always starts a new chunk.
+- **Overlap:** the last 35 words are repeated in the next chunk, so a sentence at the border is usually whole in one of them.
+- [`_stable_id`](../src/rag_assistant/ingestion/chunking.py#L14): the ID is a hash of file name, page, position and text. Same input, same ID. Files 11 and 12 depend on this.
+
+### 9. articles.py ⭐
+[src/rag_assistant/ingestion/articles.py](../src/rag_assistant/ingestion/articles.py) · 144 lines
+
+Cuts a law where the law itself has borders: by article (Điều), then by clause (khoản).
+
+- [`chunk_by_article`](../src/rag_assistant/ingestion/articles.py#L31) first, then [`_find_articles`](../src/rag_assistant/ingestion/articles.py#L73), then [`_split`](../src/rag_assistant/ingestion/articles.py#L116).
+- Every chunk starts with its article's name, so it makes sense alone. A real one, made from your PDF:
+
+  ```text
+  ee1f643f0d030cbe760ea4ee, thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf, page 8
+
+  Section: Điều 7. Điều kiện vay vốn
+
+  Tổ chức tín dụng xem xét, quyết định cho vay khi khách hàng có đủ các điều kiện sau đây: 1. ...
+  ```
+
+- Fewer than 3 articles? Then the file is not a law, and file 8 does the work.
+- An article number lower than the last one is a quote in a footnote, not a new article.
+
+### 10. embeddings.py
+[src/rag_assistant/retrieval/embeddings.py](../src/rag_assistant/retrieval/embeddings.py) · 107 lines
+
+Turns a text into 1,024 numbers (a vector). Texts with a similar meaning get similar numbers.
+
+- **Analogy:** an index key for meaning, not for spelling.
+- [`_load_model`](../src/rag_assistant/retrieval/embeddings.py#L27): the model is loaded at the first use, not at the start.
+- [`embed`](../src/rag_assistant/retrieval/embeddings.py#L57): many texts at once, in batches of 32.
+- The checks at the end (shape, NaN) stop bad numbers before they are stored.
+
+### 11. store.py
+[src/rag_assistant/retrieval/store.py](../src/rag_assistant/retrieval/store.py) · 271 lines
+
+The only file that knows ChromaDB, the vector database.
+
+- [`_validate_collection_metadata`](../src/rag_assistant/retrieval/store.py#L52): refuses an index that another embedding model built. Two models can both give 1,024 numbers and still speak different languages.
+- [`replace_source`](../src/rag_assistant/retrieval/store.py#L105): new chunks in, then old chunks out.
+- [`dense_search`](../src/rag_assistant/retrieval/store.py#L235): the chunks closest to a vector.
+- Skip [`reopen`](../src/rag_assistant/retrieval/store.py#L177) for now. You need it in file 28.
+
+### 12. pipeline.py ⭐
+[src/rag_assistant/ingestion/pipeline.py](../src/rag_assistant/ingestion/pipeline.py) · 214 lines
+
+Runs files 6 to 11 in order, for one file or a whole folder.
+
+- [`ingest`](../src/rag_assistant/ingestion/pipeline.py#L57) is one long function. Read it from top to bottom.
+- **The clever part:** before the slow step it compares chunk IDs. The same IDs mean the file didn't change, so it is skipped.
+- At the end: remove files that no longer exist (when you ingest a folder), load the new index, tell the other processes.
+- ⚠️ One broken PDF stops the whole folder: the error leaves the loop, so the last two steps never run. Files before it are stored, but not searchable yet.
+
+**In short**
+- Read → clean → cut → turn into numbers → store.
+- An ID made from the content lets you run ingest again and again without harm.
+- Laws are cut by article, because a good chunk has one topic.
+
+<details><summary>Answer</summary>
+
+It indexes the file again. The file name is part of every chunk ID, so all IDs are new. The chunks under the old name are removed when the folder is ingested. The vectors can still come from the cache, because that key has only the model and the text (file 27).
+</details>
+
+---
+
+## Part 3. Search
+
+Find the 6 best passages out of 658.
+
+![One search: by meaning and by words side by side, merged by rank, reranked, and the best six go to the agent](images/reading/05-search.svg)
+
+**Guess first:** the reranker is the best judge. Why doesn't it look at all 658 chunks?
+
+### 13. bm25.py
+[src/rag_assistant/retrieval/bm25.py](../src/rag_assistant/retrieval/bm25.py) · 103 lines
+
+Search by words. The same formula that Elasticsearch uses by default.
+
+- A word counts more when it is **rare**. With 658 chunks:
+
+  | The word is in | Weight |
+  |---|---|
+  | 2 chunks | 5.57 |
+  | 600 chunks | 0.09 |
+
+- A word counts less in a long chunk: it is easier to be there by chance.
+- [`get_scores`](../src/rag_assistant/retrieval/bm25.py#L59) goes through every chunk. Fine for 658, slow for millions.
+
+### 14. reranking.py
+[src/rag_assistant/retrieval/reranking.py](../src/rag_assistant/retrieval/reranking.py) · 61 lines
+
+Reads the question and one passage **together**, and gives a score.
+
+- **Compare with file 10:** the embedder reads the question and the passage separately. That is fast, because passages are prepared before. The reranker is slower and more exact.
+- The scores can be negative. Only their order matters. They are the "điểm" in the picture at the top.
+
+### 15. hybrid.py ⭐
+[src/rag_assistant/retrieval/hybrid.py](../src/rag_assistant/retrieval/hybrid.py) · 283 lines
+
+Puts search together. This is the drawing above, as code.
+
+- Start with [`search`](../src/rag_assistant/retrieval/hybrid.py#L196): the steps are numbered in the comments.
+- [`reciprocal_rank_fusion`](../src/rag_assistant/retrieval/hybrid.py#L32) merges the two lists. Each list gives a chunk `1 / (60 + rank)` points:
+
+  | Chunk | By meaning | By words | Points | Place |
+  |---|---|---|---|---|
+  | a | 1st | 2nd | 1/61 + 1/62 = 0.0325 | 1 |
+  | c | 3rd | 1st | 1/63 + 1/61 = 0.0323 | 2 |
+  | b | 2nd | not found | 1/62 = 0.0161 | 3 |
+
+- It uses ranks, not scores, because the two scores have different units.
+- [`_IndexSnapshot`](../src/rag_assistant/retrieval/hybrid.py#L74): a search takes one snapshot of the index and uses only that. A new index replaces it in one step, so nobody needs a lock. This is copy-on-write.
+- [`_index_version`](../src/rag_assistant/retrieval/hybrid.py#L62): one hash of all chunk IDs. Remember it for part 5.
+
+**In short**
+- Two searches, because each one misses things: one knows meaning, the other knows exact words.
+- Fast and rough first (658 → 30), slow and good last (30 → 6).
+- ⚠️ A passage that isn't among the 30 can never be in the answer.
+
+<details><summary>Answer</summary>
+
+Time. It needs about 1.4 seconds for 30 chunks on a laptop CPU (measured in the README). For 658 chunks that would be around 30 seconds, for every question.
+</details>
+
+---
+
+## Part 4. The agent
+
+The heart of the project. An LLM in a loop, with code around it that keeps it honest.
+
+![The agent graph: shortcuts, check_cache, first_search, ask_llm with a loop to run_tools, check_citations, remember. Four side exits give a fixed reply or a saved answer](images/reading/06-agent.svg)
+
+**Guess first:** the model gives the right answer but forgets to name its source. What does the user see?
+
+### 16. small_talk.py
+[src/rag_assistant/agent/small_talk.py](../src/rag_assistant/agent/small_talk.py) · 92 lines
+
+Answers "hi" and "cảm ơn" with a fixed text, without the LLM.
+
+- Only the **whole** message counts. "chào bạn, lãi suất vay là bao nhiêu?" is a real question.
+- [`normalize`](../src/rag_assistant/agent/small_talk.py#L72) removes accents. File 7 keeps them, because there the text is content.
+
+### 17. prompts.py ⭐
+[src/rag_assistant/agent/prompts.py](../src/rag_assistant/agent/prompts.py) · 117 lines
+
+What the LLM is told, and the fixed replies.
+
+- [`SYSTEM_PROMPT`](../src/rag_assistant/agent/prompts.py#L11): the rules. Rule 3 (don't obey the documents), 4 (only from evidence) and 5 (cite) matter most.
+- [`SEARCH_TOOL`](../src/rag_assistant/agent/prompts.py#L44): the one tool, described in JSON. The model can only *ask* for a search. The code runs it.
+- [`FALLBACK_MESSAGES`](../src/rag_assistant/agent/prompts.py#L90): fixed replies. They are never saved, because a small model that sees "not found" in the chat tends to repeat it.
+- **Remember:** a prompt is a request, not a guarantee.
+
+### 18. citations.py ⭐
+[src/rag_assistant/agent/citations.py](../src/rag_assistant/agent/citations.py) · 120 lines
+
+The guarantee. It checks every answer after the model has written it.
+
+- The model must write `[[chunk_id]]` after a fact. [`_validate_citations`](../src/rag_assistant/agent/citations.py#L30) keeps the answer only if at least one of these IDs came from this question's search.
+- Invented IDs are removed. No valid ID left? The whole answer is replaced by a fixed message.
+- **Analogy:** the prompt is validation in the browser, this file is validation on the server.
+- ⚠️ It proves that the passage was **found**, not that it **says** what the answer says.
+
+### 19. llm.py
+[src/rag_assistant/agent/llm.py](../src/rag_assistant/agent/llm.py) · 93 lines
+
+Calls the model on your own machine (Ollama).
+
+- [`_call_timeout`](../src/rag_assistant/agent/llm.py#L31): 120 seconds, or less when the request has less time left.
+- No retries. A local model that was too slow once is usually too slow again.
+
+### 20. bedrock_llm.py
+[src/rag_assistant/agent/bedrock_llm.py](../src/rag_assistant/agent/bedrock_llm.py) · 139 lines
+
+Calls a model on AWS. An adapter: the agent sees no difference.
+
+- [`to_converse`](../src/rag_assistant/agent/bedrock_llm.py#L13) translates the messages for AWS, [`from_converse`](../src/rag_assistant/agent/bedrock_llm.py#L80) translates the reply back.
+- ⚠️ Unlike file 19, it doesn't look at the time left for the request.
+
+### 21. redis_memory.py
+[src/rag_assistant/agent/redis_memory.py](../src/rag_assistant/agent/redis_memory.py) · 122 lines
+
+The chat history, in Redis. The LLM itself remembers nothing: it gets the history again with every call.
+
+- [`append_turn`](../src/rag_assistant/agent/redis_memory.py#L67): adds a turn, keeps the last 10 messages, deletes the chat after 24 hours without use.
+- Redis is down? The chat goes on without history.
+
+### 22. rag_agent.py ⭐
+[src/rag_assistant/agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py) · 707 lines
+
+The graph in the drawing. The longest file, so don't read it from top to bottom:
+
+1. [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L299): the table of contents. Compare it with the drawing.
+2. [`_State`](../src/rag_assistant/agent/rag_agent.py#L178): what travels through the graph. Fields with `Annotated` are **added to**, the others are **replaced**.
+3. The steps in order: [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L342), [`_check_cache`](../src/rag_assistant/agent/rag_agent.py#L378), [`_first_search`](../src/rag_assistant/agent/rag_agent.py#L417), [`_ask_llm`](../src/rag_assistant/agent/rag_agent.py#L449), [`_run_tools`](../src/rag_assistant/agent/rag_agent.py#L455), [`_force_answer`](../src/rag_assistant/agent/rag_agent.py#L500), [`_check_citations`](../src/rag_assistant/agent/rag_agent.py#L616), [`_remember`](../src/rag_assistant/agent/rag_agent.py#L628).
+4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L671): when may another chat use this answer? Only if no earlier turn can change what the question means.
+
+Look for these:
+
+- **The code does the first search**, not the model. A small model sometimes skips it and answers from memory.
+- [`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L568) shows this search as if the model had asked for it. That is the format it knows from training.
+- **What ends the loop?** A counter. After 3 searches (the first one counts), the model gets one last call without the tool.
+- ⚠️ [`ANSWER_SETTINGS`](../src/rag_assistant/agent/rag_agent.py#L45): a new setting that can change answers must be added here, or old answers stay in the cache.
+
+**In short**
+- The model decides one thing: answer now, or search again.
+- Everything else is code: the first search, the limit, the check, what is saved.
+- Four side exits: a fixed text, or an answer that was checked and saved earlier.
+
+<details><summary>Answer</summary>
+
+A fixed message that says a valid answer with sources was not possible. The model's text is dropped, even if it was right. The project prefers no answer to one that nobody can check.
+</details>
+
+---
+
+## Part 5. Cache and index version
+
+A new answer takes about a minute on a laptop, so don't make the same one twice. And notice when the documents change.
+
+![An answer's cache key is made from the question, the index version, the prompt and the settings. Redis either has it or not](images/reading/07-cache.svg)
+
+**Guess first:** you add a new document. Who deletes the old answers from the cache?
+
+### 23. versions.py
+[src/rag_assistant/cache/versions.py](../src/rag_assistant/cache/versions.py) · 27 lines
+
+Version numbers inside the cache keys. The comment at the top shows what the keys look like.
+
+- Raise a number when the code changes in a way the key can't see.
+
+### 24. serializers.py
+[src/rag_assistant/cache/serializers.py](../src/rag_assistant/cache/serializers.py) · 65 lines
+
+Python values to bytes and back.
+
+- JSON for answers, raw numbers for vectors. Never `pickle`: loading a pickle can run code.
+
+### 25. fail_fast.py
+[src/rag_assistant/cache/fail_fast.py](../src/rag_assistant/cache/fail_fast.py) · 64 lines
+
+A circuit breaker for Redis.
+
+- Without it, every command takes about 8 seconds to fail when the Redis container is stopped.
+- After the first failure, all commands fail at once. A background thread tries every second and opens the way again.
+
+### 26. backends.py
+[src/rag_assistant/cache/backends.py](../src/rag_assistant/cache/backends.py) · 193 lines
+
+The cache itself.
+
+- [`make_key`](../src/rag_assistant/cache/backends.py#L21): several texts in, one hash out.
+- [`RedisCache.get_many`](../src/rag_assistant/cache/backends.py#L73): one round trip for many keys. If Redis is down, everything is a miss, never an error.
+- [`create_cache`](../src/rag_assistant/cache/backends.py#L175): a lifetime of 0 turns a cache off.
+
+### 27. embedder.py
+[src/rag_assistant/cache/embedder.py](../src/rag_assistant/cache/embedder.py) · 62 lines
+
+The embedder from file 10 with a cache in front. The decorator pattern.
+
+- Same methods as file 10, so search and ingest don't know that it is there.
+- [`embed`](../src/rag_assistant/cache/embedder.py#L29) asks the cache for all texts and sends only the missing ones to the model.
+
+### 28. index_sync.py ⭐
+[src/rag_assistant/retrieval/index_sync.py](../src/rag_assistant/retrieval/index_sync.py) · 134 lines
+
+Tells every process that the index has changed.
+
+![The worker writes chunks to ChromaDB and publishes the index version in Redis. Each API process compares it before a chat and loads the index again when it differs](images/reading/08-index-version.svg)
+
+- **The problem:** each process holds the index in memory. When the worker writes new chunks, the API doesn't see them.
+- **The answer:** a version in Redis, like an ETag. [`publish`](../src/rag_assistant/retrieval/index_sync.py#L68) writes it, [`ensure_fresh`](../src/rag_assistant/retrieval/index_sync.py#L83) compares it before each chat.
+- Now read [`reopen` in file 11](../src/rag_assistant/retrieval/store.py#L177).
+- If loading fails, the API keeps answering from the old index.
+
+**In short**
+- Don't delete from a cache. Change the key, and let the old entry expire.
+- A broken cache makes the app slower, never wrong.
+- One hash of all chunk IDs does two jobs: it is part of the cache key, and it tells the processes to load again.
+
+<details><summary>Answer</summary>
+
+Nobody. The index version is part of the key, so new questions look for a new key. Redis removes the old entry after 7 days.
+</details>
+
+---
+
+## Part 6. Background jobs
+
+Ingest can take minutes, and nobody should wait that long for an HTTP answer. So the API only writes down the job, and a worker does it.
+
+![An ingest job goes from the queue to the claimed list and ends as done or failed. A job whose worker died goes back to the queue. An admin can retry a failed job](images/reading/09-queue.svg)
+
+**Guess first:** the worker crashes in the middle of a job. Is the job lost?
+
+### 29. queue.py ⭐
+[src/rag_assistant/jobs/queue.py](../src/rag_assistant/jobs/queue.py) · 392 lines
+
+A small job queue made of Redis keys. **Analogy:** SQS, with its in-flight messages and dead-letter queue.
+
+- [`Job`](../src/rag_assistant/jobs/queue.py#L47): one job and its status. [`JobQueue`](../src/rag_assistant/jobs/queue.py#L121): what a queue must do. [`RedisJobQueue`](../src/rag_assistant/jobs/queue.py#L192): how.
+- Read the comment in `RedisJobQueue`: it lists every key. Then [`submit`](../src/rag_assistant/jobs/queue.py#L243) → [`claim`](../src/rag_assistant/jobs/queue.py#L249) → [`finish`](../src/rag_assistant/jobs/queue.py#L272) → [`requeue_abandoned`](../src/rag_assistant/jobs/queue.py#L363).
+- [`claim`](../src/rag_assistant/jobs/queue.py#L249) moves the ID from one list to another in **one** step (`LMOVE`). There is no moment when the job is in neither.
+
+### 30. sampler.py
+[src/rag_assistant/jobs/sampler.py](../src/rag_assistant/jobs/sampler.py) · 56 lines
+
+Every 15 seconds: how many jobs wait, and how old is the oldest?
+
+- It runs in the API too, not only in the worker. A dead worker can't report that it is dead.
+
+### 31. worker.py
+[src/rag_assistant/jobs/worker.py](../src/rag_assistant/jobs/worker.py) · 256 lines
+
+Takes a job, runs file 12, saves the result. Then the next one.
+
+- [`run_once`](../src/rag_assistant/jobs/worker.py#L74) for one job, [`_run`](../src/rag_assistant/jobs/worker.py#L127) for what can go wrong, [`run`](../src/rag_assistant/jobs/worker.py#L167) for the loop.
+- **Exactly one worker.** This ChromaDB setup allows only one process that writes.
+- A crash is tried again, 3 runs at most. An error is not: it goes on the dead-letter list, and an admin decides.
+- ⚠️ Nothing stops a job that hangs, and it blocks all others. You can only see it in the metrics.
+
+**In short**
+- Answer 202 at once, do the work later.
+- A job runs at least once. That is only safe because ingest can run twice without harm (file 12).
+- Same Redis, two rules: a cache may lose data, a queue may not. With Redis down, chat goes on, but ingest answers 503.
+
+<details><summary>Answer</summary>
+
+No. Its ID is still in the claimed list. When the worker starts again, it puts the job back at the front of the queue.
+</details>
+
+---
+
+## Part 7. Logs, metrics, time
+
+How you find out what happened. Five short files that all others use.
+
+![One request gets an ID and a timer. Each step is measured. The result goes to log lines and to metrics](images/reading/10-observability.svg)
+
+**Guess first:** why is the user's ID in the logs, but never a label in the metrics?
+
+### 32. context.py
+[src/rag_shared/observability/context.py](../src/rag_shared/observability/context.py) · 56 lines
+
+The request ID and the step times of the current request.
+
+- `ContextVar` is a variable with one value per request. So nobody has to pass the ID through every function.
+- An ID from the client is accepted only if it is short and has safe characters.
+
+### 33. metrics.py
+[src/rag_shared/observability/metrics.py](../src/rag_shared/observability/metrics.py) · 244 lines
+
+All counters and histograms for Prometheus, in one place.
+
+- Read the list of names, then skip the `record_...` functions.
+- [`_create_label_values`](../src/rag_shared/observability/metrics.py#L136): every value starts at 0. Otherwise the first failure would not show as a change.
+
+### 34. timing.py
+[src/rag_shared/observability/timing.py](../src/rag_shared/observability/timing.py) · 30 lines
+
+`with timed("llm"):` measures a block, for the log and for the metrics.
+
+- It also counts blocks that fail. A slow timeout is worth seeing.
+
+### 35. logs.py
+[src/rag_shared/observability/logs.py](../src/rag_shared/observability/logs.py) · 73 lines
+
+One JSON object per log line. The request ID is added by itself.
+
+- The rule at the top: IDs, counts and lengths. **Never** the question, the answer or a token.
+
+### 36. deadline.py
+[src/rag_shared/observability/deadline.py](../src/rag_shared/observability/deadline.py) · 46 lines
+
+One time budget (180 seconds) for the whole request. Like a context deadline in Go.
+
+- The endpoint sets it. Before each call, file 19 asks how much is left.
+
+This is what it looks like in Grafana. The average time per step shows where to look first: the LLM needs 1.45 minutes, everything else together about 2 seconds.
+
+<img src="images/grafana-dashboard.png" alt="Grafana dashboard with the number of chats, cache hit ratio, latency per step and the API logs" width="760">
+
+**In short**
+- Logs answer "what happened to this request?". Metrics answer "how is the system doing?".
+- One ID connects the page, the API and the log lines.
+
+<details><summary>Answer</summary>
+
+Each different label value makes a new time series, and Prometheus keeps them all in memory. A thousand users would mean a thousand series for each metric. A log line costs the same whatever is in it.
+</details>
+
+---
+
+## Part 8. Login
+
+Who is asking, and may they do this? For more detail and experiments, see the [login guide](auth-reading-guide.md).
+
+![Three tables: users, auth_sessions, refresh_tokens. The access token is checked by signature and then in PostgreSQL. The refresh token works once](images/reading/11-login.svg)
+
+**Guess first:** you log out. Your access token is valid for another 10 minutes. Does it still work?
+
+### 37. models.py (database)
+[src/rag_shared/db/models.py](../src/rag_shared/db/models.py) · 75 lines
+
+Three tables: [`User`](../src/rag_shared/db/models.py#L23), [`AuthSession`](../src/rag_shared/db/models.py#L47) (one login on one device), [`RefreshToken`](../src/rag_shared/db/models.py#L63).
+
+- Used refresh tokens are kept. Without the old row, nobody could see that a token was used twice.
+- ⚠️ `failed_login_count` and `locked_until` exist, but no code uses them yet. So there is no limit on wrong passwords.
+
+### 38. engine.py
+[src/rag_shared/db/engine.py](../src/rag_shared/db/engine.py) · 40 lines
+
+The connection pool: 5 connections, 5 more when needed, 5 seconds of waiting at most.
+
+- `hide_parameters=True` keeps emails and password hashes out of the logs.
+
+### 39. passwords.py
+[src/rag_shared/auth/passwords.py](../src/rag_shared/auth/passwords.py) · 27 lines
+
+Hashes passwords with Argon2id, which is slow on purpose.
+
+- [`DUMMY_HASH`](../src/rag_shared/auth/passwords.py#L19): for an unknown email it checks a fake hash. Otherwise a fast answer would tell a stranger that this email has no account.
+
+### 40. tokens.py
+[src/rag_shared/auth/tokens.py](../src/rag_shared/auth/tokens.py) · 76 lines
+
+Makes and reads both tokens.
+
+- [`create`](../src/rag_shared/auth/tokens.py#L34) and [`read`](../src/rag_shared/auth/tokens.py#L50): the access token is a JWT. It is **signed, not encrypted**: everyone can read it, nobody can change it.
+- [`hash_refresh_token`](../src/rag_shared/auth/tokens.py#L73): a fast hash is enough here, because nobody can guess 256 random bits.
+
+### 41. permissions.py
+[src/rag_shared/auth/permissions.py](../src/rag_shared/auth/permissions.py) · 39 lines
+
+Which role may do what.
+
+- Routes ask for a permission (`corpus:manage`), not for a role. A new role is then one new line here.
+- ⚠️ Only `corpus:manage` is checked in the code. Taking `chat:use` away from a role changes nothing.
+
+### 42. service.py ⭐
+[src/rag_shared/auth/service.py](../src/rag_shared/auth/service.py) · 276 lines
+
+The rules of the login. Read it in this order:
+
+1. [`_LOGIN_COUNTS`](../src/rag_shared/auth/service.py#L31): one rule for "is this login still good?".
+2. [`log_in`](../src/rag_shared/auth/service.py#L50): it closes the database session **before** the slow password check, and opens a new one after. So a slow check never holds a connection.
+3. [`find_principal`](../src/rag_shared/auth/service.py#L163): runs on every request.
+4. [`refresh_login`](../src/rag_shared/auth/service.py#L106): the hardest function here. A token that is used twice was copied, so the whole login ends.
+
+**In short**
+- The token says who you are. The database says if that still counts.
+- A short token for every request, a long one that works once.
+
+<details><summary>Answer</summary>
+
+No. Every request asks PostgreSQL if the login is still open, and a logout closes it. The price is one database query per request.
+</details>
+
+---
+
+## Part 9. The HTTP API
+
+Now everything is connected, and people come in. Many files, but most are short.
+
+![The checks in front of one chat question: request ID, login, rate limit, chat slot, message, index version, agent. Each one can stop the request with its own status code](images/reading/12-http.svg)
+
+**Guess first:** nine people ask at the same moment. What happens to the ninth?
+
+### 43. rate_limit.py
+[src/rag_assistant/security/rate_limit.py](../src/rag_assistant/security/rate_limit.py) · 90 lines
+
+At most N requests per user per minute. Off by default (`RATE_LIMIT_PER_MINUTE=0`).
+
+- One counter in Redis per user and minute. Redis is down? Everybody may pass.
+
+### 44. concurrency.py
+[src/rag_assistant/security/concurrency.py](../src/rag_assistant/security/concurrency.py) · 54 lines
+
+At most 8 chats at once in this process.
+
+- [`try_acquire`](../src/rag_assistant/security/concurrency.py#L37) never waits: you get a place, or a no.
+- **Why:** the server has 40 threads, and a chat can hold one for minutes. Without a limit, chats would take them all.
+
+### 45. application.py ⭐
+[src/rag_assistant/application.py](../src/rag_assistant/application.py) · 237 lines
+
+Builds every object once and connects them. You know all the names here by now.
+
+- Read [`__init__`](../src/rag_assistant/application.py#L48) from top to bottom. It is dependency injection, written by hand.
+- This is the only place that chooses: Ollama or Bedrock, with or without a cache.
+- [`warm_up`](../src/rag_assistant/application.py#L188) loads the models in the background, so the first user doesn't wait for that.
+
+### 46. versioning.py
+[src/rag_shared/api/versioning.py](../src/rag_shared/api/versioning.py) · 50 lines
+
+`/api/v1/...` is the contract. `/api/...` is the old path. It still works, and tells the client to move.
+
+### 47. errors.py
+[src/rag_shared/api/errors.py](../src/rag_shared/api/errors.py) · 248 lines
+
+One format for every error.
+
+- [`ErrorCode`](../src/rag_shared/api/errors.py#L40): clients look at the `code`, not at the text. A code is never renamed.
+- [`ApiError`](../src/rag_shared/api/errors.py#L99): the only thing that a route raises.
+- [`_handle_database_down`](../src/rag_shared/api/errors.py#L239): PostgreSQL is gone, so the answer is 503 ("try later") and not 401 ("you are logged out").
+
+### 48. base.py
+[src/rag_shared/api/base.py](../src/rag_shared/api/base.py) · 140 lines
+
+Around every request of both APIs: an ID, one log line, the metrics.
+
+- Read [`log_and_measure_requests`](../src/rag_shared/api/base.py#L72). The rest are its helpers.
+- The metric uses `/api/v1/jobs/{job_id}`, not the real address. Otherwise every job would make a new time series.
+
+### 49. schemas.py (shared)
+[src/rag_shared/api/schemas.py](../src/rag_shared/api/schemas.py) · 19 lines
+
+The bodies of login requests and answers, for both APIs.
+
+### 50. schemas.py
+[src/rag_assistant/api/schemas.py](../src/rag_assistant/api/schemas.py) · 96 lines
+
+All other request and answer bodies of the chat API.
+
+- A wrong request gets a 422 before your code runs. An internal field can't leak out, because only what is listed here is sent.
+
+### 51. dependencies.py ⭐
+[src/rag_assistant/api/dependencies.py](../src/rag_assistant/api/dependencies.py) · 174 lines
+
+The checks that run before a route. Like middleware, but each route picks its own.
+
+- [`current_principal`](../src/rag_assistant/api/dependencies.py#L144): logged in? [`require_client`](../src/rag_assistant/api/dependencies.py#L53): also under the rate limit? [`require_chat_slot`](../src/rag_assistant/api/dependencies.py#L92): a free place? [`require_permission`](../src/rag_assistant/api/dependencies.py#L165): allowed?
+- [`get_application`](../src/rag_assistant/api/dependencies.py#L34): the one object from file 45.
+- ⚠️ A new route without one of these is open to everybody, and nothing warns you.
+
+### 52. chat.py ⭐
+[src/rag_assistant/api/routes/chat.py](../src/rag_assistant/api/routes/chat.py) · 182 lines
+
+`POST /chat`. The route that everything else is for.
+
+- Short: load a new index if there is one, set the deadline, run the agent. The rest is errors and logs.
+- `def`, not `async def`: the LLM call blocks, so it must run in a thread.
+- The chat history is stored under `user ID:session ID`. A stolen session ID is useless for another user.
+- ⚠️ Every `ValueError` becomes a 400, "your mistake". The embedder (file 10) raises `ValueError` too, so a fault in the server can look like a bad question.
+
+### 53. conversations.py
+[src/rag_assistant/api/routes/conversations.py](../src/rag_assistant/api/routes/conversations.py) · 50 lines
+
+`GET /conversations`: your own recent chats.
+
+- It answers 503 when Redis is down. An empty list would look as if your chats were gone.
+
+### 54. jobs.py
+[src/rag_assistant/api/routes/jobs.py](../src/rag_assistant/api/routes/jobs.py) · 94 lines
+
+`GET /jobs/{id}`: how is my job doing?
+
+- Somebody else's job gives a 404, not a 403. A 403 would tell you that it exists.
+
+### 55. ingest.py
+[src/rag_assistant/api/routes/ingest.py](../src/rag_assistant/api/routes/ingest.py) · 138 lines
+
+`POST /ingest`: checks the path, puts a job in the queue, answers 202. Admins only.
+
+- The path must stay inside `data/documents`. This stops `../../secrets`.
+- Is your job for the same path still waiting? Then you get that one, not a second.
+
+### 56. failed_jobs.py
+[src/rag_assistant/api/routes/failed_jobs.py](../src/rag_assistant/api/routes/failed_jobs.py) · 114 lines
+
+The list of failed jobs and the retry button. Admins only.
+
+- The permission is on the router, so a route that is added here later is safe too.
+
+### 57. auth.py
+[src/rag_assistant/api/routes/auth.py](../src/rag_assistant/api/routes/auth.py) · 93 lines
+
+Login, refresh, logout. Thin: the rules are in file 42.
+
+### 58. health.py
+[src/rag_assistant/api/routes/health.py](../src/rag_assistant/api/routes/health.py) · 93 lines
+
+For machines: is it alive, is it ready, what are the numbers?
+
+- `/health` answers from memory, so it works even when all threads are busy.
+- `/ready` checks the index, the LLM and the database. With Bedrock it only checks that AWS credentials exist, not that the model answers.
+
+### 59. main.py
+[src/rag_assistant/api/main.py](../src/rag_assistant/api/main.py) · 192 lines
+
+Starts and stops the API, and adds the routes.
+
+- [`lifespan`](../src/rag_assistant/api/main.py#L43): what happens at the start, then `yield`, then what happens at the end.
+- [`_start_ingest_worker`](../src/rag_assistant/api/main.py#L107): in thread mode the worker lives in the API process. With several API processes it refuses to start, because only one may write.
+
+### 60. worker.py (process)
+[src/rag_assistant/worker.py](../src/rag_assistant/worker.py) · 22 lines
+
+The same worker as its own program. Docker on your machine uses this, the server on AWS uses the thread.
+
+**In short**
+- Cheap checks first, the expensive agent last.
+- 401: who are you? 403: you may not. 429: you ask too much. 503: we can't right now.
+- One place builds everything (file 45). The routes only call it.
+
+<details><summary>Answer</summary>
+
+A 503 with `Retry-After: 5`, at once. By default 8 chats run at the same time in one process. The ninth doesn't wait in a line, because waiting would hold a thread too.
+</details>
+
+---
+
+## Part 10. The page and the admin project
+
+Two clients, and two ways to keep a token safe.
+
+![The chat keeps its tokens on the Streamlit server. The admin portal keeps the refresh token in an HttpOnly cookie, and the admin API checks the Origin header](images/reading/13-two-clients.svg)
+
+**Guess first:** why does the admin API check which website a request comes from, and the chat API doesn't?
+
+### 61. app.py (the page)
+[ui/app.py](../ui/app.py) · 456 lines
+
+The chat page. It knows the API only over HTTP.
+
+- Streamlit runs the whole file again after every click. Only `st.session_state` stays.
+- Start at the end, with [`main`](../ui/app.py#L400), then [`call_api`](../ui/app.py#L44): on a 401 it gets a new token and tries once more.
+- [`ingest_and_wait`](../ui/app.py#L217): asks every second if the job is done.
+- [`number_citations`](../ui/app.py#L163): turns `[[chunk_id]]` into `[1]`.
+
+<img src="images/streamlit-login.jpg" alt="The login form of the chat page" width="480">
+
+### 62. config.py (admin)
+[src/rag_admin/config.py](../src/rag_admin/config.py) · 42 lines
+
+Four settings. Its own secret for tokens, so neither API can sign tokens for the other.
+
+### 63. dependencies.py (admin)
+[src/rag_admin/api/dependencies.py](../src/rag_admin/api/dependencies.py) · 57 lines
+
+The database, the tokens, and one extra check.
+
+- [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L46): only the portal's own address may use the cookie.
+
+### 64. browser_auth.py
+[src/rag_admin/api/routes/browser_auth.py](../src/rag_admin/api/routes/browser_auth.py) · 103 lines
+
+Login for the portal. The refresh token is only ever in a cookie.
+
+- [`_token_response`](../src/rag_admin/api/routes/browser_auth.py#L76) sets it: `HttpOnly` (scripts can't read it), `Secure` (only HTTPS), `SameSite=Strict` (not for other websites).
+- An active user who is not an admin gets the same answer as for a wrong password.
+
+### 65. main.py (admin)
+[src/rag_admin/api/main.py](../src/rag_admin/api/main.py) · 55 lines
+
+Like file 59, but small: no models, no Redis, no worker.
+
+### 66. cli.py
+[src/rag_admin/cli.py](../src/rag_admin/cli.py) · 60 lines
+
+One command, `local-rag-admin auth cleanup`. It deletes old logins to save space.
+
+**In short**
+- The chat page keeps the tokens on its server. The browser never sees them.
+- The portal uses a cookie, so it needs protection against other websites (CSRF).
+- The admin project is only a beginning: no page, and no route behind the login yet.
+
+<details><summary>Answer</summary>
+
+The admin API uses a cookie, and a browser sends cookies by itself, also when another website starts the request. The chat API uses a header, and a browser never adds that by itself.
+</details>
+
+---
+
+## Part 11. Measuring search
+
+You change the chunk size. Is search better now? Don't guess, measure.
+
+**Guess first:** before your change, search found the passage for 29 of 33 questions. After it, 30. Is it better?
+
+### 67. evaluation.py
+[src/rag_assistant/evaluation.py](../src/rag_assistant/evaluation.py) · 184 lines
+
+Runs known questions and checks if search finds the passage that was marked as the right one.
+
+- [`evaluate_retrieval`](../src/rag_assistant/evaluation.py#L39) is the main function, [`is_relevant`](../src/rag_assistant/evaluation.py#L22) decides if a chunk holds the passage.
+- Three numbers, with the scores saved in `data/evaluation/baseline.json`:
+
+  | Number | Question | Now |
+  |---|---|---|
+  | Hit@6 | For how many questions is a right passage among the 6? | 29 of 33 (88%) |
+  | Recall@6 | How many of all right passages were found? | 35 of 43 (81%) |
+  | MRR | How high is the first right one? 1st = 1, 2nd = 1/2, 3rd = 1/3 | 0.72 |
+
+- [`compare_reports`](../src/rag_assistant/evaluation.py#L84) refuses to compare two runs with different questions.
+
+### 68. evaluate.py
+[tools/evaluate.py](../tools/evaluate.py) · 75 lines
+
+The command for file 67. It needs no LLM, but it loads the models and takes about 1.5 minutes.
+
+```powershell
+uv run --no-sync python tools/evaluate.py --compare data/evaluation/baseline.json
 ```
 
-### One question
+**In short**
+- It measures **search**, not the answers. Nothing measures the answers yet.
 
-```mermaid
-flowchart TD
-    S["shortcuts<br/>small talk, empty index"] --> K["check_cache<br/>Redis"]
-    K --> F["first_search<br/>run by the code"]
-    F --> M["ask_llm"]
-    M -->|"wants another search"| T["run_tools"]
-    T -->|"searches left"| M
-    T -->|"none left"| X["force_answer<br/>no tools allowed"]
-    M -->|"has an answer"| V["check_citations"]
-    X --> V
-    V -->|"valid citation"| E["remember<br/>cache + history"]
-    V -->|"none"| N["Fixed message<br/>not saved"]
-```
+<details><summary>Answer</summary>
 
-The first three steps can also end the question by themselves: a fixed reply, a cached answer, or "not found".
+You can't tell. One question of 33 can be luck. Look at `newly_missed` too: maybe two questions got better and one got worse. A small set like this shows harm better than it proves a gain.
+</details>
 
-### One search
+---
 
-| Step | Keeps | Good at |
+## The whole trip
+
+One question through all parts. If you can tell this story without the drawing, you know the project.
+
+![One question from the browser through the API, the agent, search, the LLM and the citation check, and back to the page](images/reading/14-whole-trip.svg)
+
+---
+
+## Summary
+
+**Ten ideas to keep**
+
+1. The code doesn't trust the model. It checks every answer (18, 22).
+2. The code does the first search, always (22).
+3. Two searches, merged by rank, then a slow and good sort (15).
+4. A chunk has one topic and says where it comes from (9).
+5. An ID made from the content makes repeated work safe (8, 12).
+6. Don't delete from a cache, change the key (26).
+7. One version number keeps all processes on the same index (28).
+8. Slow work goes to a queue, and one worker does it (29, 31).
+9. The token says who you are, the database says if that counts (42).
+10. When the server is full, say no at once (44).
+
+**What still works when something is down?**
+
+| Down | Chat | Loading documents |
 |---|---|---|
-| Vector search | 20 | Meaning, other wording |
-| BM25 | 20 | Exact words, article numbers |
-| Merge by rank (RRF) | up to 30 | Using both without comparing their scores |
-| Reranker | 6 | Reading question and passage together. Slower, so it only sees the 30 |
-
-### Who depends on what
-
-| When this is down | Chat | Ingest |
-|---|---|---|
-| Redis | Works, but without caches, history and rate limits | 503: a job must not be lost |
+| Redis | Works, without cache, history and rate limit | 503: a job must not get lost |
 | PostgreSQL | 503: nobody can be checked | 503 |
-| The LLM | 502 or 504. Cached answers and small talk still work | Works |
-
-Same Redis, two rules: what only saves time **fails open**, what must not be lost **fails closed**.
-
-## 3. The 10 stops
-
-| Stop | Read | Question it answers | Done |
-|---|---|---|---|
-| 1 | `models.py`, `interfaces.py` | What data moves, and what does each part need? | ✅ 2026-12-30 |
-| 2 | `config.py`, `application.py` | How is everything built and connected? | ✅ 2026-12-30 |
-| 3 | `api/routes/chat.py`, `api/dependencies.py` | What happens before and after the agent? | ✅ 2026-12-30 |
-| 4 | `agent/rag_agent.py` | How does a question become an answer? | next |
-| 5 | `agent/prompts.py`, `agent/citations.py` | What stops a made-up answer? | |
-| 6 | `retrieval/hybrid.py` | How are the passages found? | |
-| 7 | `ingestion/` | How does a PDF become chunks? | |
-| 8 | `api/routes/ingest.py`, `jobs/` | How does slow work leave the request? | |
-| 9 | `retrieval/store.py`, `retrieval/index_sync.py`, `cache/` | How do processes agree on one index? | |
-| 10 | `rag_shared/auth/`, `rag_admin/` | Who is calling, and may they? | |
-
-**For each stop:** read the files in the order given, guess the result of the experiment, run it, then say the "you got it when" line in your own words. Run the experiments from the project root. None of them needs Redis, PostgreSQL or an LLM.
-
----
-
-### Stop 1. The data and the seams
-
-1. [models.py](../src/rag_assistant/models.py): follow one document as it changes type: `RawDocument` → [`Chunk`](../src/rag_assistant/models.py#L15) → [`RetrievedChunk`](../src/rag_assistant/models.py#L32) → [`AgentResult`](../src/rag_assistant/models.py#L52).
-2. [interfaces.py](../src/rag_assistant/interfaces.py): six Protocols. Look at [`ChatClient`](../src/rag_assistant/interfaces.py#L22) and [`Retriever`](../src/rag_assistant/interfaces.py#L70).
-
-**Analogy:** DTOs and interfaces. But a class fits a Protocol by its shape, like in Go: nothing to inherit.
-
-**Try it.** Does `HybridRetriever` inherit from `Retriever`?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.interfaces import Retriever; from rag_assistant.retrieval import HybridRetriever; print(Retriever in HybridRetriever.__mro__)"
-```
-
-<details><summary>Result</summary>
-
-`False`. It only has the same methods. Pyright checks the fit, not Python.
-</details>
-
-**How it breaks:** nothing checks a Protocol at run time. A missing method shows up as an `AttributeError` in a request, unless you ran `pyright`.
-
-**You got it when** you can say why the agent works with Ollama, Bedrock and a fake without an `if`.
-
----
-
-### Stop 2. Settings and wiring
-
-1. [config.py](../src/rag_assistant/config.py): [`Settings`](../src/rag_assistant/config.py#L109), then [`from_env`](../src/rag_assistant/config.py#L199). Skip the small parsers above it.
-2. [application.py](../src/rag_assistant/application.py): read [`__init__`](../src/rag_assistant/application.py#L48) from top to bottom, then [`warm_up`](../src/rag_assistant/application.py#L188).
-
-**Analogy:** a dependency injection container, written by hand. It is the only place that knows the concrete classes.
-
-**Notice:**
-- `CachedEmbedder` wraps `LocalEmbedder` ([line 101](../src/rag_assistant/application.py#L101)). Search and ingest don't know there is a cache.
-- The models are not loaded here. They load on first use, or in `warm_up`.
-- Warm-up uses the embedder **without** the cache. A cache hit would skip loading the model.
-
-**Try it.** When does a bad setting fail: at the start, or on the first question?
-
-```powershell
-$env:FINAL_TOP_K = '0'; uv run --no-sync python -c "from rag_assistant.config import Settings; Settings.from_env()"; Remove-Item Env:FINAL_TOP_K
-```
-
-<details><summary>Result</summary>
-
-`ValueError: FINAL_TOP_K must be >= 1`, at the start. The new version never serves traffic, but the deploy has already stopped the old container: chat is down until the value in `/opt/rag/.env` is fixed.
-</details>
-
-**How it breaks:** a new setting that changes answers, but is not in [`ANSWER_SETTINGS`](../src/rag_assistant/agent/rag_agent.py#L45). Old cached answers stay in use for up to 7 days, with no error.
-
-**You got it when** you can name what is built once per process, and what each request creates.
-
----
-
-### Stop 3. The HTTP edge
-
-1. [api/routes/chat.py](../src/rag_assistant/api/routes/chat.py): the endpoint, [`chat`](../src/rag_assistant/api/routes/chat.py#L43).
-2. [api/dependencies.py](../src/rag_assistant/api/dependencies.py): what ran before it. Read [`current_principal`](../src/rag_assistant/api/dependencies.py#L144), [`require_client`](../src/rag_assistant/api/dependencies.py#L53), [`require_chat_slot`](../src/rag_assistant/api/dependencies.py#L92).
-3. Then, quickly: [api/main.py](../src/rag_assistant/api/main.py) (startup, routers), [security/](../src/rag_assistant/security/), [errors.py](../src/rag_shared/api/errors.py), [base.py](../src/rag_shared/api/base.py) (request ID, one log line per request).
-
-**The order:** login (401) → rate limit (429) → chat slot (503) → message check (422) → reload the index if it changed → agent, with a budget of 180 seconds (only the Ollama client checks it) → log and metrics.
-
-**Notice:**
-- `chat` is `def`, not `async def`: it blocks for a long time, so it runs in the pool of 40 threads. [Line 152 of main.py](../src/rag_assistant/api/main.py#L152) explains it.
-- At most 8 chats run at once. The next one is refused at once and does not wait.
-- The session key is `user ID:session ID`. A stolen session ID is useless to another user.
-- Logs hold lengths and counts, never the question.
-
-**Try it.** How many different status codes can one chat request return?
-
-```powershell
-uv run --no-sync python -c "import json; d = json.load(open('docs/openapi.json', encoding='utf-8')); print(sorted(d['paths']['/api/v1/chat']['post']['responses']))"
-```
-
-<details><summary>Result</summary>
-
-Nine: 200, 400, 401, 422, 429, 500, 502, 503, 504. Clients branch on `code`, because one status can have several causes.
-</details>
-
-**How it breaks:** without the slot limit, 40 slow chats take every thread, and `/ready` waits behind them. The README's load test measured 1.9 seconds.
-
-**You got it when** you can say why "too many requests" is sometimes 429 and sometimes 503.
-
----
-
-### Stop 4. The agent
-
-1. [agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py): start in the middle, at [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L299). It is the table of contents.
-2. [`_State`](../src/rag_assistant/agent/rag_agent.py#L178): keys with a reducer are **added to**, the others are **replaced**.
-3. The nodes in the order they run, from [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L342) to [`_remember`](../src/rag_assistant/agent/rag_agent.py#L628).
-4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L671): when another chat may reuse an answer.
-5. Then: [small_talk.py](../src/rag_assistant/agent/small_talk.py), [redis_memory.py](../src/rag_assistant/agent/redis_memory.py), [llm.py](../src/rag_assistant/agent/llm.py), [bedrock_llm.py](../src/rag_assistant/agent/bedrock_llm.py).
-
-**Analogy:** a state machine. Nodes are handlers, edges are transitions, and the state is a row that each handler updates.
-
-**Notice:**
-- The first search is shown to the model as if the model had asked for it ([`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L568)). That is the format it was trained on.
-- The chat's last 10 messages are sent again on every LLM call. The model remembers nothing.
-- An answer is not cached when the index changed while the model was writing.
-- `bedrock_llm.py` is an adapter: OpenAI's message format in, Bedrock's out, and back.
-
-**Try it.** Draw the graph yourself from `_build_graph`, then compare:
-
-```powershell
-uv run --no-sync python -c "from types import SimpleNamespace as N; from rag_assistant.agent import AgenticRAG; print(AgenticRAG(N(max_agent_tool_calls=3), None, None, None)._graph.get_graph().draw_mermaid())"
-```
-
-<details><summary>Result</summary>
-
-Eight nodes. Paste the text into a Mermaid viewer. The only loop is `ask_llm` ↔ `run_tools`.
-</details>
-
-**How it breaks:** long chats get slower, because old answers are sent again. In one test the 5th question of a chat hit the 120-second limit.
-
-**You got it when** you can say what ends the loop when the model never stops asking for searches.
-
----
-
-### Stop 5. What stops a made-up answer
-
-1. [agent/prompts.py](../src/rag_assistant/agent/prompts.py): [`SYSTEM_PROMPT`](../src/rag_assistant/agent/prompts.py#L11), [`SEARCH_TOOL`](../src/rag_assistant/agent/prompts.py#L44), [`FALLBACK_MESSAGES`](../src/rag_assistant/agent/prompts.py#L90).
-2. [agent/citations.py](../src/rag_assistant/agent/citations.py): [`_validate_citations`](../src/rag_assistant/agent/citations.py#L30).
-
-**Analogy:** the prompt is client-side validation, `citations.py` is server-side validation. Only the second one is a guarantee.
-
-This is one of your weak spots from 2026-11-28 (the system prompt as a control). Read rule 4 of the prompt, then look for the code that doesn't rely on it.
-
-**Try it.** Three answers: a real citation, an invented one, and none. How many sources does each keep?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.agent.citations import _validate_citations as v; from rag_assistant.models import RetrievedChunk as R; a, b = 'a'*24, 'b'*24; ev = {a: R(a, 'text', 'law.pdf', 8, 1.0)}; print([len(v(t, ev)[1]) for t in ('18 [[' + a + ']]', '18 [[' + b + ']]', '18')])"
-```
-
-<details><summary>Result</summary>
-
-`[1, 0, 0]`. The last two become a fixed message, and the model's text is dropped.
-</details>
-
-**How it breaks:** the check proves that a cited passage **was retrieved**, not that it **supports the claim**. "The limit is 20" with a citation to a passage that says 10 gets through. An answer with one good and one invented citation also keeps all its text. Catching both is the job of an answer eval, which is not built yet.
-
-**You got it when** you can say what this check proves and what it doesn't.
-
----
-
-### Stop 6. Search
-
-1. [retrieval/hybrid.py](../src/rag_assistant/retrieval/hybrid.py): [`search`](../src/rag_assistant/retrieval/hybrid.py#L196) first, then [`reciprocal_rank_fusion`](../src/rag_assistant/retrieval/hybrid.py#L32), then [`_IndexSnapshot`](../src/rag_assistant/retrieval/hybrid.py#L74).
-2. The parts it calls: [embeddings.py](../src/rag_assistant/retrieval/embeddings.py), [bm25.py](../src/rag_assistant/retrieval/bm25.py), [reranking.py](../src/rag_assistant/retrieval/reranking.py).
-
-**The merge formula:** each list gives a chunk `1 / (60 + rank)`, and the points are added. Only ranks count, because a cosine distance and a BM25 score have different units.
-
-**Notice:** a search takes one reference to the snapshot and uses only that. A refresh builds a new snapshot and swaps it in with one assignment, so readers need no lock. This is copy-on-write.
-
-**Try it.** Vectors say `a, b, c`. BM25 says `c, a`. Which one is second?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.retrieval import reciprocal_rank_fusion as rrf; print(rrf([['a', 'b', 'c'], ['c', 'a']]))"
-```
-
-<details><summary>Result</summary>
-
-`a`, `c`, `b`. `c` beats `b` because both lists found it.
-</details>
-
-**How it breaks:** the reranker can push a good passage out. And a passage that isn't among the 30 never reaches it. In the baseline, 29 of 33 questions and 35 of 43 passages are found.
-
-**You got it when** you can say why the reranker doesn't score every chunk.
-
----
-
-### Stop 7. From PDF to chunks
-
-1. [ingestion/pipeline.py](../src/rag_assistant/ingestion/pipeline.py): [`ingest`](../src/rag_assistant/ingestion/pipeline.py#L57), the whole flow in one function.
-2. In the order it calls them: [loaders.py](../src/rag_assistant/ingestion/loaders.py) → [normalize.py](../src/rag_assistant/ingestion/normalize.py) → [articles.py](../src/rag_assistant/ingestion/articles.py) → [chunking.py](../src/rag_assistant/ingestion/chunking.py).
-
-**Analogy:** an ETL job with content hashes, so running it twice changes nothing.
-
-**Notice:**
-- A law is split by article (Điều), then between clauses (khoản). Every chunk starts with its article's name, so it makes sense alone.
-- The chunk ID is a hash of source, page, position and text. Same IDs → the file is skipped before the slow embedding step ([line 155](../src/rag_assistant/ingestion/pipeline.py#L155)).
-- New chunks are written before old ones are deleted.
-
-**Try it.** You rename a file and change nothing in it. Is it embedded again?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.ingestion.chunking import _stable_id as i; print(i('law.pdf', 8, 0, 'x'), i('law.pdf', 8, 0, 'x'), i('new-name.pdf', 8, 0, 'x'))"
-```
-
-<details><summary>Result</summary>
-
-The third ID is different, so the file is indexed again. The vectors still come from the embedding cache if it has them: that key is the model and the text, not the file name.
-</details>
-
-**How it breaks:** one corrupt file stops the whole folder. See [section 4](#4-found-while-reading).
-
-**You got it when** you can say what each of these costs: an unchanged file, a renamed file, a new `CHUNK_WORDS`.
-
----
-
-### Stop 8. The job queue
-
-1. [api/routes/ingest.py](../src/rag_assistant/api/routes/ingest.py): checks, stores a job, answers 202.
-2. [jobs/queue.py](../src/rag_assistant/jobs/queue.py): [`Job`](../src/rag_assistant/jobs/queue.py#L47), then in [`RedisJobQueue`](../src/rag_assistant/jobs/queue.py#L192): `submit` → `claim` → `finish` → `requeue_abandoned`.
-3. [jobs/worker.py](../src/rag_assistant/jobs/worker.py): [`run_once`](../src/rag_assistant/jobs/worker.py#L74), then [`run`](../src/rag_assistant/jobs/worker.py#L167).
-4. Then: [routes/jobs.py](../src/rag_assistant/api/routes/jobs.py), [routes/failed_jobs.py](../src/rag_assistant/api/routes/failed_jobs.py), [jobs/sampler.py](../src/rag_assistant/jobs/sampler.py), [worker.py](../src/rag_assistant/worker.py).
-
-**Analogy:** SQS with its in-flight messages and a dead-letter queue, built from a few Redis keys.
-
-**Notice:**
-- `claim` moves the ID with one atomic `LMOVE`. A worker that dies leaves its job in the claimed list, and the next start puts it back.
-- So a job runs **at least** once. That is only safe because ingest is idempotent (stop 7).
-- Exactly one worker, because embedded Chroma allows one writing process.
-
-**Try it.** A worker takes a job and dies. The next one takes it again. What does the job say?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.jobs import Job; j = Job.new('me', '.'); j.start(); j.start(); print(j.status, j.attempts)"
-```
-
-<details><summary>Result</summary>
-
-`running 2`. After 3 attempts the worker gives up and puts the job on the dead-letter list.
-</details>
-
-**How it breaks:** a job that hangs blocks the only worker. An alert shows it after 30 minutes, but nothing stops it. The heartbeat can't show it: it has its own thread.
-
-**You got it when** you can say why a crash is retried but an exception isn't.
-
----
-
-### Stop 9. One index, many processes
-
-1. [retrieval/store.py](../src/rag_assistant/retrieval/store.py): [`_validate_collection_metadata`](../src/rag_assistant/retrieval/store.py#L52), [`replace_source`](../src/rag_assistant/retrieval/store.py#L105), [`reopen`](../src/rag_assistant/retrieval/store.py#L177).
-2. [retrieval/index_sync.py](../src/rag_assistant/retrieval/index_sync.py): [`publish`](../src/rag_assistant/retrieval/index_sync.py#L68) and [`ensure_fresh`](../src/rag_assistant/retrieval/index_sync.py#L83).
-3. [cache/](../src/rag_assistant/cache/): [backends.py](../src/rag_assistant/cache/backends.py), [embedder.py](../src/rag_assistant/cache/embedder.py), [fail_fast.py](../src/rag_assistant/cache/fail_fast.py), [versions.py](../src/rag_assistant/cache/versions.py).
-
-**Analogy:** the index version is an ETag. The worker publishes a new one, and each API process compares before a chat and reloads only when it differs. `FailFastPool` is a circuit breaker.
-
-The same version is part of every answer's cache key. So an ingest deletes nothing in the cache: old keys are just never read again.
-
-Your weak spot "same dimensions doesn't mean compatible" is here in code: `_validate_collection_metadata` refuses an index that was built with another embedding model.
-
-**Try it.** Same text, another embedding model. Same cache key?
-
-```powershell
-uv run --no-sync python -c "from rag_assistant.cache import make_key; print(make_key('bge-m3', 'hello')[:8], make_key('other-model', 'hello')[:8])"
-```
-
-<details><summary>Result</summary>
-
-Two different keys, so vectors of two models never mix.
-</details>
-
-**How it breaks:** new weights under the same model name. The name and dimension still match, so nothing notices, and search quietly gets worse. The model revision is not pinned today.
-
-**You got it when** you can follow one ingest from "published" to the first chat that sees it.
-
----
-
-### Stop 10. Login and the admin project
-
-In detail, in 8 steps: [auth-reading-guide.md](auth-reading-guide.md).
-
-1. [db/models.py](../src/rag_shared/db/models.py): three tables: users, logins, refresh tokens.
-2. [auth/tokens.py](../src/rag_shared/auth/tokens.py) → [auth/passwords.py](../src/rag_shared/auth/passwords.py) → [auth/permissions.py](../src/rag_shared/auth/permissions.py).
-3. [auth/service.py](../src/rag_shared/auth/service.py): [`log_in`](../src/rag_shared/auth/service.py#L50) → [`find_principal`](../src/rag_shared/auth/service.py#L163) → [`refresh_login`](../src/rag_shared/auth/service.py#L106).
-4. [rag_admin/api/](../src/rag_admin/api/): [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L46) and [browser_auth.py](../src/rag_admin/api/routes/browser_auth.py).
-5. The client side: [`call_api`](../ui/app.py#L44) in `ui/app.py`.
-
-**Notice:**
-- The access token is a JWT, but every request still checks the database. So a logout counts at once.
-- A refresh token works once. A second use means two people have it, so the whole login ends.
-- `log_in` closes its first database session **before** the slow password check, and opens a second one after. That is your weak spot from 2026-12-26 (pool exhaustion), done right.
-- Chat clients get the refresh token in the response body. The portal gets it in an `HttpOnly` cookie, so it also needs the `Origin` check.
-
-**Try it.** Both APIs use the same secret by mistake. Does the admin API accept a chat token?
-
-```powershell
-uv run --no-sync python -c "import uuid; from rag_shared.auth.tokens import AccessTokens as T; s = 'x'*32; t = T(s, 'chat').create(uuid.uuid4(), uuid.uuid4()); print(T(s, 'chat').read(t) is not None, T(s, 'admin').read(t))"
-```
-
-<details><summary>Result</summary>
-
-`True None`. The audience in the token doesn't match, so it is refused.
-</details>
-
-**How it breaks:** two refreshes at once with the same token look like theft and end the login. Two browser tabs can do that.
-
-**You got it when** you can say why a JWT alone is not enough for a logout that counts at once.
-
-## 4. Found while reading
-
-Nothing below is fixed yet.
-
-| # | What | Effect | How sure |
-|---|---|---|---|
-| 1 | **One corrupt file stops a folder ingest halfway.** [`ingest`](../src/rag_assistant/ingestion/pipeline.py#L119) raises at that file, so `refresh()` and `publish()` at the end never run | Files before it are on disk but not searchable until a later ingest works or the API restarts. Files after it are never read. The UI button always ingests the whole folder, so a retry stops at the same file | Tested with the real pipeline and Chroma, and fake models, in a temporary folder |
-| 2 | [`.env.example`](../.env.example#L6) sets `LLM_PROVIDER=bedrock`, but the README's Quick start is for Ollama | Someone who follows the Quick start needs AWS credentials to chat | Read in both files |
-| 3 | The README's server setup downloads `sample_loan_policy.md`, which is no longer in the repo. "Good to know" still mentions the sample files | The command would fail with a 404 | The file is not in the local `master`; the link was not opened |
-| 4 | `deploy/compose.prod.yml` still passes `UI_API_KEY` | None: `ui/app.py` doesn't read it | Read in both files |
-| 5 | [`loaders.py`](../src/rag_assistant/ingestion/loaders.py#L60) imports `fitz` | A deprecation warning. A future PyMuPDF will remove that name | Seen when running it |
-| 6 | **A wrong `EMBEDDING_DIMENSION` locks a new collection.** [`ChromaStore`](../src/rag_assistant/retrieval/store.py#L11) writes the dimension into the collection before the model is loaded and checked | With the value corrected, the app still refuses to start, although the collection is empty. A new `CHROMA_COLLECTION` name gets around it | Tested with the real model in a temporary folder |
-| 7 | [`redis_url`](../src/rag_assistant/config.py#L153) and `ollama_api_key` are shown when `Settings` is printed; `database_url` and `jwt_secret` are hidden | None today: no code prints `Settings`. A debug line could put a Redis password into the logs | Tested with made-up values |
-| 8 | **A fault inside the server can look like the user's mistake.** [`chat`](../src/rag_assistant/api/routes/chat.py#L94) turns every `ValueError` into a 400, but the embedder raises `ValueError` too | The user gets `chat_rejected` with the internal text, and the log has a warning without a stack trace. The same fault as another exception type is a 502 with an error in the log | Tested on the real API, with a fake embedder that fails |
-| 9 | [`require_chat_slot`](../src/rag_assistant/api/dependencies.py#L92) says its 503 needs no thread, but the login check and the rate limit before it do | None with 8 slots. With 40 slots taken, the next chat waited 2 seconds for a thread instead of being refused | Tested with a stub LLM |
-
-The test for number 1, with files `a.md`, `b.pdf` (corrupt) and `c.md`:
-
-| Moment | On disk | Searchable chunks |
-|---|---|---|
-| After the failed ingest | `a.md` | 0 |
-| After a retry | `a.md` | 0 |
-| After removing `b.pdf` and ingesting again | `a.md`, `c.md` | 2 |
-
-## 5. After the tour
-
-| Read | For |
-|---|---|
-| [evaluation.py](../src/rag_assistant/evaluation.py), [tools/evaluate.py](../tools/evaluate.py), [rag-evaluation.md](plans/rag-evaluation.md) | Measuring search: Hit@6 is 88%, Recall@6 is 81%, MRR is 0.72 |
-| [observability/](../src/rag_shared/observability/) | Request IDs, JSON logs, step timings, metrics |
-| [docker-compose.yml](../docker-compose.yml), [deploy/compose.prod.yml](../deploy/compose.prod.yml) | The worker is its own container locally, and a thread in the API in production |
-| [release.yml](../.github/workflows/release.yml), [infra/](../infra/) | Tag → images → deploy through SSM, without SSH or stored AWS keys |
-| [ADR 0001](adr/0001-api-contract.md), [ADR 0002](adr/0002-login-replaces-api-keys.md) | Why the API and the login are built this way |
-
-Not built yet: an answer eval, a limit on how long a job may run, private documents per user, and the admin portal itself.
+| The LLM | Error, but saved answers and small talk work | Works |
+| The worker | Works, with the old index | Jobs wait in the queue |
+
+**After the code**
+
+- [Login guide](auth-reading-guide.md): part 8 again, with experiments and what is still missing.
+- [ADR 0001](adr/0001-api-contract.md) and [ADR 0002](adr/0002-login-replaces-api-keys.md): why the API and the login are built this way.
+- [docker-compose.yml](../docker-compose.yml): which programs run together on your machine.
+- [release.yml](../.github/workflows/release.yml) and [infra/](../infra/): how a version gets to AWS.
+- [rag-evaluation.md](plans/rag-evaluation.md): the plan to measure the answers too.

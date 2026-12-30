@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 560" width="860" height="560" role="img"><title>The life of an ingest job</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="559" rx="14"/><rect class="in" x="60" y="20" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="43" text-anchor="middle">POST /ingest</text>
+<text class="s" x="220.0" y="61" text-anchor="middle">answers 202 + job ID at once</text>
+<path class="a" d="M220 74 L220 104" marker-end="url(#e)"/>
+<rect class="db" x="60" y="106" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="129" text-anchor="middle">rag:jobs:queue</text>
+<text class="s" x="220.0" y="147" text-anchor="middle">waiting</text>
+<path class="a" d="M220 160 L220 206" marker-end="url(#e)"/>
+<text class="l" x="230" y="188" text-anchor="start">claim(): one atomic move</text>
+<rect class="db" x="60" y="208" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="231" text-anchor="middle">rag:jobs:claimed</text>
+<text class="s" x="220.0" y="249" text-anchor="middle">running: the ID is never lost</text>
+<path class="a" d="M220 262 L220 292" marker-end="url(#e)"/>
+<rect class="do" x="60" y="294" width="320" height="54" rx="10"/>
+<text class="t" x="220.0" y="317" text-anchor="middle">pipeline.ingest()</text>
+<text class="s" x="220.0" y="335" text-anchor="middle">worker.py (31), one job at a time</text>
+<path class="a" d="M140 348 L140 404" marker-end="url(#e)"/>
+<path class="a" d="M300 348 L300 376 L470 376 L470 404" marker-end="url(#e)"/>
+<text class="l" x="130" y="382" text-anchor="end">worked</text>
+<text class="l" x="385" y="368" text-anchor="middle">raised an error</text>
+<rect class="no" x="60" y="406" width="200" height="54" rx="10"/>
+<text class="t" x="160.0" y="429" text-anchor="middle">done</text>
+<text class="s" x="160.0" y="447" text-anchor="middle">with counts</text>
+<rect class="no" x="370" y="406" width="230" height="54" rx="10"/>
+<text class="t" x="485.0" y="429" text-anchor="middle">failed</text>
+<text class="s" x="485.0" y="447" text-anchor="middle">+ dead-letter list</text>
+<path class="a" d="M600 433 L640 433" marker-end="url(#e)"/>
+<rect class="do" x="642" y="406" width="198" height="54" rx="10"/>
+<text class="t" x="741.0" y="429" text-anchor="middle">An admin retries</text>
+<text class="s" x="741.0" y="447" text-anchor="middle">as a new job</text>
+<path class="a" d="M741 406 L741 133 L382 133" marker-end="url(#e)"/>
+<path class="a" d="M380 235 L560 235 L560 148 L382 148" marker-end="url(#e)"/>
+<text class="l" x="400" y="256" text-anchor="start">worker died: put it back</text>
+<text class="l" x="400" y="274" text-anchor="start">at the next start (3 runs at most)</text>
+<text class="l" x="430" y="500" text-anchor="middle">The page asks GET /jobs/&lt;id&gt; every second until it is done or failed.</text>
+<text class="l" x="430" y="526" text-anchor="middle">A job can run twice, but never zero times. That is safe: unchanged files are skipped.</text></svg>

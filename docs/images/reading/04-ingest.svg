@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 640" width="860" height="640" role="img"><title>From a PDF to the index</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="639" rx="14"/><rect class="in" x="60" y="20" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="43" text-anchor="middle">Your file</text>
+<text class="s" x="225.0" y="61" text-anchor="middle">data/documents/*.pdf, .docx, .md, .txt</text>
+<rect class="frame" x="30" y="98" width="390" height="440" rx="14"/>
+<text class="h" x="46" y="120" text-anchor="start">pipeline.py (12)</text>
+<path class="a" d="M225 74 L225 132" marker-end="url(#e)"/>
+<rect class="do" x="60" y="134" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="157" text-anchor="middle">Read the text</text>
+<text class="s" x="225.0" y="175" text-anchor="middle">loaders.py (6)</text>
+<text class="t" x="450" y="157" text-anchor="start">181 pages from 2 PDFs</text>
+<text class="l" x="450" y="176" text-anchor="start">text and page number stay together</text>
+<path class="a" d="M225 188 L225 210" marker-end="url(#e)"/>
+<rect class="do" x="60" y="212" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="235" text-anchor="middle">Clean it</text>
+<text class="s" x="225.0" y="253" text-anchor="middle">normalize.py (7)</text>
+<text class="t" x="450" y="235" text-anchor="start">&quot;TT-&quot; + &quot;NHNN&quot;  →  &quot;TT-NHNN&quot;</text>
+<text class="l" x="450" y="254" text-anchor="start">page headers are gone</text>
+<path class="a" d="M225 266 L225 288" marker-end="url(#e)"/>
+<rect class="do" x="60" y="290" width="157" height="54" rx="10"/>
+<text class="t" x="138.5" y="313" text-anchor="middle">Split a law</text>
+<text class="s" x="138.5" y="331" text-anchor="middle">articles.py (9)</text>
+<rect class="do" x="233" y="290" width="157" height="54" rx="10"/>
+<text class="t" x="311.5" y="313" text-anchor="middle">Split other files</text>
+<text class="s" x="311.5" y="331" text-anchor="middle">chunking.py (8)</text>
+<text class="t" x="450" y="313" text-anchor="start">658 chunks, about 140 words each</text>
+<text class="l" x="450" y="332" text-anchor="start">every chunk starts with its article name</text>
+<path class="a" d="M225 344 L225 366" marker-end="url(#e)"/>
+<rect class="do" x="60" y="368" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="391" text-anchor="middle">Turn text into numbers</text>
+<text class="s" x="225.0" y="409" text-anchor="middle">embeddings.py (10)</text>
+<text class="t" x="450" y="391" text-anchor="start">1 chunk  →  1,024 numbers</text>
+<text class="l" x="450" y="410" text-anchor="start">similar meaning = close numbers</text>
+<path class="a" d="M225 422 L225 444" marker-end="url(#e)"/>
+<rect class="do" x="60" y="446" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="469" text-anchor="middle">Save chunk + vector</text>
+<text class="s" x="225.0" y="487" text-anchor="middle">store.py (11)</text>
+<text class="t" x="450" y="469" text-anchor="start">new chunks in, then old chunks out</text>
+<text class="l" x="450" y="488" text-anchor="start">a crash in between loses nothing</text>
+<path class="a" d="M225 500 L225 558" marker-end="url(#e)"/>
+<rect class="db" x="60" y="560" width="330" height="54" rx="10"/>
+<text class="t" x="225.0" y="583" text-anchor="middle">ChromaDB</text>
+<text class="s" x="225.0" y="601" text-anchor="middle">data/chroma on disk</text></svg>

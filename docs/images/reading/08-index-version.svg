@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 340" width="860" height="340" role="img"><title>How the API learns that the worker changed the index</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="339" rx="14"/><rect class="do" x="30" y="24" width="240" height="54" rx="10"/>
+<text class="t" x="150.0" y="47" text-anchor="middle">Ingest worker</text>
+<text class="s" x="150.0" y="65" text-anchor="middle">1. writes the new chunks</text>
+<rect class="db" x="30" y="246" width="240" height="54" rx="10"/>
+<text class="t" x="150.0" y="269" text-anchor="middle">ChromaDB</text>
+<text class="s" x="150.0" y="287" text-anchor="middle">files on disk</text>
+<rect class="db" x="310" y="24" width="240" height="54" rx="10"/>
+<text class="t" x="430.0" y="47" text-anchor="middle">Redis</text>
+<text class="s" x="430.0" y="65" text-anchor="middle">index version = &quot;a11f...&quot;</text>
+<rect class="do" x="590" y="24" width="240" height="54" rx="10"/>
+<text class="t" x="710.0" y="47" text-anchor="middle">API process</text>
+<text class="s" x="710.0" y="65" text-anchor="middle">3. compares before each chat</text>
+<rect class="do" x="590" y="134" width="240" height="54" rx="10"/>
+<text class="t" x="710.0" y="157" text-anchor="middle">Same version?</text>
+<text class="s" x="710.0" y="175" text-anchor="middle">yes: answer the question</text>
+<rect class="do" x="590" y="246" width="240" height="54" rx="10"/>
+<text class="t" x="710.0" y="269" text-anchor="middle">No: load the index again</text>
+<text class="s" x="710.0" y="287" text-anchor="middle">reopen() + refresh()</text>
+<path class="a" d="M150 78 L150 244" marker-end="url(#e)"/>
+<text class="l" x="160" y="165" text-anchor="start">replace_source()</text>
+<path class="a" d="M270 51 L308 51" marker-end="url(#e)"/>
+<text class="l" x="289" y="100" text-anchor="middle">2. publish()</text>
+<path class="a" d="M590 51 L552 51" marker-end="url(#e)" marker-start="url(#r)"/>
+<text class="l" x="571" y="100" text-anchor="middle">ensure_fresh()</text>
+<path class="a" d="M710 78 L710 132" marker-end="url(#e)"/>
+<path class="a" d="M710 188 L710 244" marker-end="url(#e)"/>
+<path class="a" d="M590 273 L272 273" marker-end="url(#e)"/>
+<text class="l" x="430" y="264" text-anchor="middle">reads the new files</text></svg>

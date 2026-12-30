@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 716" width="860" height="716" role="img"><title>The checks in front of one chat question, in order</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="715" rx="14"/><rect class="in" x="60" y="20" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="43" text-anchor="middle">POST /api/v1/chat</text>
+<text class="s" x="230.0" y="61" text-anchor="middle">question + access token</text>
+<path class="a" d="M230 74 L230 102" marker-end="url(#e)"/>
+<rect class="do" x="60" y="104" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="127" text-anchor="middle">Request ID, timer</text>
+<text class="s" x="230.0" y="145" text-anchor="middle">base.py (48)</text>
+<path class="a" d="M230 158 L230 180" marker-end="url(#e)"/>
+<rect class="do" x="60" y="182" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="205" text-anchor="middle">Logged in?</text>
+<text class="s" x="230.0" y="223" text-anchor="middle">dependencies.py (51) + service.py (42)</text>
+<path class="a" d="M400 209 L478 209" marker-end="url(#e)"/>
+<rect class="no" x="480" y="182" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="205" text-anchor="middle">401</text>
+<text class="s" x="640.0" y="223" text-anchor="middle">or 503: database down</text>
+<text class="l" x="439" y="202" text-anchor="middle">no</text>
+<path class="a" d="M230 236 L230 258" marker-end="url(#e)"/>
+<rect class="do" x="60" y="260" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="283" text-anchor="middle">Not too many this minute?</text>
+<text class="s" x="230.0" y="301" text-anchor="middle">rate_limit.py (43)</text>
+<path class="a" d="M400 287 L478 287" marker-end="url(#e)"/>
+<rect class="no" x="480" y="260" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="283" text-anchor="middle">429</text>
+<text class="s" x="640.0" y="301" text-anchor="middle">you ask too much</text>
+<text class="l" x="439" y="280" text-anchor="middle">no</text>
+<path class="a" d="M230 314 L230 336" marker-end="url(#e)"/>
+<rect class="do" x="60" y="338" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="361" text-anchor="middle">A free chat slot?</text>
+<text class="s" x="230.0" y="379" text-anchor="middle">concurrency.py (44)</text>
+<path class="a" d="M400 365 L478 365" marker-end="url(#e)"/>
+<rect class="no" x="480" y="338" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="361" text-anchor="middle">503</text>
+<text class="s" x="640.0" y="379" text-anchor="middle">the server is busy</text>
+<text class="l" x="439" y="358" text-anchor="middle">no</text>
+<path class="a" d="M230 392 L230 414" marker-end="url(#e)"/>
+<rect class="do" x="60" y="416" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="439" text-anchor="middle">Message valid?</text>
+<text class="s" x="230.0" y="457" text-anchor="middle">schemas.py (50)</text>
+<path class="a" d="M400 443 L478 443" marker-end="url(#e)"/>
+<rect class="no" x="480" y="416" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="439" text-anchor="middle">422</text>
+<text class="s" x="640.0" y="457" text-anchor="middle">1 to 4,000 characters</text>
+<text class="l" x="439" y="436" text-anchor="middle">no</text>
+<path class="a" d="M230 470 L230 492" marker-end="url(#e)"/>
+<rect class="do" x="60" y="494" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="517" text-anchor="middle">Index up to date?</text>
+<text class="s" x="230.0" y="535" text-anchor="middle">index_sync.py (28)</text>
+<path class="a" d="M230 548 L230 570" marker-end="url(#e)"/>
+<rect class="do" x="60" y="572" width="340" height="54" rx="10"/>
+<text class="t" x="230.0" y="595" text-anchor="middle">Run the agent</text>
+<text class="s" x="230.0" y="613" text-anchor="middle">chat.py (52) + rag_agent.py (22)</text>
+<path class="a" d="M400 599 L478 599" marker-end="url(#e)"/>
+<rect class="no" x="480" y="572" width="320" height="54" rx="10"/>
+<text class="t" x="640.0" y="595" text-anchor="middle">400, 502, 504</text>
+<text class="s" x="640.0" y="613" text-anchor="middle">rejected, failed, too slow</text>
+<text class="l" x="439" y="592" text-anchor="middle">error</text>
+<path class="a" d="M230 626 L230 648" marker-end="url(#e)"/>
+<rect class="in" x="60" y="650" width="340" height="48" rx="10"/>
+<text class="t" x="230.0" y="670" text-anchor="middle">200</text>
+<text class="s" x="230.0" y="688" text-anchor="middle">answer, sources, activities</text></svg>

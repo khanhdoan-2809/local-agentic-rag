@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 690" width="880" height="690" role="img"><title>The agent graph: how one question becomes an answer</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="879" height="689" rx="14"/><rect class="in" x="320" y="20" width="230" height="40" rx="10"/>
+<text class="t" x="435.0" y="45" text-anchor="middle">Question</text>
+<path class="a" d="M435 60 L435 84" marker-end="url(#e)"/>
+<rect class="do" x="320" y="86" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="109" text-anchor="middle">shortcuts</text>
+<text class="s" x="435.0" y="127" text-anchor="middle">&quot;hi&quot;? nothing indexed yet?</text>
+<path class="a" d="M435 140 L435 170" marker-end="url(#e)"/>
+<rect class="do" x="320" y="172" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="195" text-anchor="middle">check_cache</text>
+<text class="s" x="435.0" y="213" text-anchor="middle">answered before?</text>
+<path class="a" d="M435 226 L435 256" marker-end="url(#e)"/>
+<rect class="do" x="320" y="258" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="281" text-anchor="middle">first_search</text>
+<text class="s" x="435.0" y="299" text-anchor="middle">the code searches, always</text>
+<path class="a" d="M435 312 L435 352" marker-end="url(#e)"/>
+<rect class="do" x="320" y="354" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="377" text-anchor="middle">ask_llm</text>
+<text class="s" x="435.0" y="395" text-anchor="middle">the only step the model decides</text>
+<path class="a" d="M435 408 L435 500" marker-end="url(#e)"/>
+<text class="l" x="445" y="460" text-anchor="start">it wrote an answer</text>
+<rect class="do" x="320" y="502" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="525" text-anchor="middle">check_citations</text>
+<text class="s" x="435.0" y="543" text-anchor="middle">does it name a real passage?</text>
+<path class="a" d="M435 556 L435 604" marker-end="url(#e)"/>
+<text class="l" x="445" y="585" text-anchor="start">yes</text>
+<rect class="db" x="320" y="606" width="230" height="54" rx="10"/>
+<text class="t" x="435.0" y="629" text-anchor="middle">remember</text>
+<text class="s" x="435.0" y="647" text-anchor="middle">cache + chat history</text>
+<rect class="no" x="650" y="86" width="210" height="54" rx="10"/>
+<text class="t" x="755.0" y="109" text-anchor="middle">Fixed reply</text>
+<text class="s" x="755.0" y="127" text-anchor="middle">no search, no LLM</text>
+<path class="a" d="M550 113 L648 113" marker-end="url(#e)"/>
+<rect class="no" x="650" y="172" width="210" height="54" rx="10"/>
+<text class="t" x="755.0" y="195" text-anchor="middle">Saved answer</text>
+<text class="s" x="755.0" y="213" text-anchor="middle">no search, no LLM</text>
+<path class="a" d="M550 199 L648 199" marker-end="url(#e)"/>
+<rect class="no" x="650" y="258" width="210" height="54" rx="10"/>
+<text class="t" x="755.0" y="281" text-anchor="middle">Fixed &quot;not found&quot;</text>
+<text class="s" x="755.0" y="299" text-anchor="middle">nothing to answer from</text>
+<path class="a" d="M550 285 L648 285" marker-end="url(#e)"/>
+<rect class="no" x="650" y="502" width="210" height="54" rx="10"/>
+<text class="t" x="755.0" y="525" text-anchor="middle">Fixed message</text>
+<text class="s" x="755.0" y="543" text-anchor="middle">the model&#x27;s text is dropped</text>
+<path class="a" d="M550 529 L648 529" marker-end="url(#e)"/>
+<text class="l" x="600" y="105" text-anchor="middle">yes</text>
+<text class="l" x="600" y="191" text-anchor="middle">yes</text>
+<text class="l" x="600" y="277" text-anchor="middle">empty</text>
+<text class="l" x="600" y="521" text-anchor="middle">no</text>
+<rect class="do" x="20" y="354" width="190" height="54" rx="10"/>
+<text class="t" x="115.0" y="377" text-anchor="middle">run_tools</text>
+<text class="s" x="115.0" y="395" text-anchor="middle">runs the search</text>
+<rect class="do" x="20" y="446" width="190" height="54" rx="10"/>
+<text class="t" x="115.0" y="469" text-anchor="middle">force_answer</text>
+<text class="s" x="115.0" y="487" text-anchor="middle">last call, no tools</text>
+<path class="a" d="M320 370 L212 370" marker-end="url(#e)"/>
+<text class="l" x="265" y="362" text-anchor="middle">search again</text>
+<path class="a" d="M210 394 L318 394" marker-end="url(#e)"/>
+<text class="l" x="265" y="412" text-anchor="middle">passages</text>
+<path class="a" d="M115 408 L115 444" marker-end="url(#e)"/>
+<text class="l" x="125" y="431" text-anchor="start">3 searches used</text>
+<path class="a" d="M115 500 L115 529 L318 529" marker-end="url(#e)"/></svg>

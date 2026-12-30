@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 430" width="860" height="430" role="img"><title>How a cached answer is found</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="429" rx="14"/><text class="h" x="430" y="32" text-anchor="middle">Everything that can change the answer goes into the key</text>
+<rect class="in" x="30" y="48" width="188" height="54" rx="10"/>
+<text class="t" x="124.0" y="71" text-anchor="middle">Question</text>
+<text class="s" x="124.0" y="89" text-anchor="middle">lower case</text>
+<path class="a" d="M124 102 L124 122"/>
+<rect class="in" x="234" y="48" width="188" height="54" rx="10"/>
+<text class="t" x="328.0" y="71" text-anchor="middle">Index version</text>
+<text class="s" x="328.0" y="89" text-anchor="middle">the documents</text>
+<path class="a" d="M328 102 L328 122"/>
+<rect class="in" x="438" y="48" width="188" height="54" rx="10"/>
+<text class="t" x="532.0" y="71" text-anchor="middle">Prompt</text>
+<text class="s" x="532.0" y="89" text-anchor="middle">and the tool</text>
+<path class="a" d="M532 102 L532 122"/>
+<rect class="in" x="642" y="48" width="188" height="54" rx="10"/>
+<text class="t" x="736.0" y="71" text-anchor="middle">Settings</text>
+<text class="s" x="736.0" y="89" text-anchor="middle">models, limits</text>
+<path class="a" d="M736 102 L736 122"/>
+<path class="a" d="M124 122 L736 122"/>
+<path class="a" d="M430 122 L430 142" marker-end="url(#e)"/>
+<rect class="do" x="270" y="144" width="320" height="54" rx="10"/>
+<text class="t" x="430.0" y="167" text-anchor="middle">One key</text>
+<text class="s" x="430.0" y="185" text-anchor="middle">make_key: a SHA-256 hash</text>
+<path class="a" d="M430 198 L430 230" marker-end="url(#e)"/>
+<rect class="db" x="270" y="232" width="320" height="54" rx="10"/>
+<text class="t" x="430.0" y="255" text-anchor="middle">Redis</text>
+<text class="s" x="430.0" y="273" text-anchor="middle">rag:answer:v1:&lt;version&gt;:&lt;hash&gt;</text>
+<path class="a" d="M350 286 L350 306 L215 306 L215 326" marker-end="url(#e)"/>
+<path class="a" d="M510 286 L510 306 L645 306 L645 326" marker-end="url(#e)"/>
+<rect class="no" x="60" y="328" width="310" height="54" rx="10"/>
+<text class="t" x="215.0" y="351" text-anchor="middle">Found</text>
+<text class="s" x="215.0" y="369" text-anchor="middle">answer in milliseconds</text>
+<rect class="no" x="490" y="328" width="310" height="54" rx="10"/>
+<text class="t" x="645.0" y="351" text-anchor="middle">Not found, or Redis is down</text>
+<text class="s" x="645.0" y="369" text-anchor="middle">search + LLM, then save</text>
+<text class="l" x="430" y="412" text-anchor="middle">A new document gives a new key. Nobody has to delete the old answer.</text></svg>

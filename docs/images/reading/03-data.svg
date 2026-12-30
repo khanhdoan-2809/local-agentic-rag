@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 400" width="860" height="400" role="img"><title>How one document changes type on its way to an answer</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="399" rx="14"/><rect class="in" x="30" y="24" width="270" height="58" rx="10"/>
+<text class="t" x="165.0" y="49" text-anchor="middle">RawDocument</text>
+<text class="s" x="165.0" y="67" text-anchor="middle">source, text, page, title</text>
+<text class="t" x="330" y="49" text-anchor="start">One page of a PDF.</text>
+<text class="l" x="330" y="69" text-anchor="start">Made by loaders.py (6)</text>
+<path class="a" d="M165 82 L165 114" marker-end="url(#e)"/>
+<rect class="db" x="30" y="116" width="270" height="58" rx="10"/>
+<text class="t" x="165.0" y="141" text-anchor="middle">Chunk</text>
+<text class="s" x="165.0" y="159" text-anchor="middle">+ chunk_id, chunk_index</text>
+<text class="t" x="330" y="141" text-anchor="start">About 140 words with an ID. This is what is stored.</text>
+<text class="l" x="330" y="161" text-anchor="start">Made by chunking.py (8) and articles.py (9)</text>
+<path class="a" d="M165 174 L165 206" marker-end="url(#e)"/>
+<rect class="do" x="30" y="208" width="270" height="58" rx="10"/>
+<text class="t" x="165.0" y="233" text-anchor="middle">RetrievedChunk</text>
+<text class="s" x="165.0" y="251" text-anchor="middle">+ score</text>
+<text class="t" x="330" y="233" text-anchor="start">A chunk that search found, and how well it fits.</text>
+<text class="l" x="330" y="253" text-anchor="start">Made by hybrid.py (15)</text>
+<path class="a" d="M165 266 L165 298" marker-end="url(#e)"/>
+<rect class="in" x="30" y="300" width="270" height="58" rx="10"/>
+<text class="t" x="165.0" y="325" text-anchor="middle">AgentResult</text>
+<text class="s" x="165.0" y="343" text-anchor="middle">answer, sources, activities</text>
+<text class="t" x="330" y="325" text-anchor="start">The answer, the chunks it cites, and what the agent did.</text>
+<text class="l" x="330" y="345" text-anchor="start">Made by rag_agent.py (22)</text></svg>

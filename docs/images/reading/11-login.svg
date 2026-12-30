@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 480" width="860" height="480" role="img"><title>The login tables and the two tokens</title><style>
+.bg{fill:#ffffff;stroke:#dfe1e6}
+.t{font:600 15px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#1c1e22}
+.s{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.l{font:400 12.5px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.h{font:600 13px 'Segoe UI',system-ui,-apple-system,sans-serif;fill:#5b5f6a}
+.in{fill:#e6f0fb;stroke:#3b82c4}.do{fill:#f2f2f5;stroke:#9a9da8}.db{fill:#e4f4ea;stroke:#3c9a5f}
+.no{fill:none;stroke:#9a9da8;stroke-dasharray:5 4}
+.frame{fill:none;stroke:#c9ccd3}
+.a{fill:none;stroke:#7b7f8a;stroke-width:1.5}.ah{fill:#7b7f8a}
+@media (prefers-color-scheme: dark){
+.bg{fill:#17181c;stroke:#2e3037}
+.t{fill:#eceef2}.s,.l,.h{fill:#a9aeb9}
+.in{fill:#15293d;stroke:#5a9bd6}.do{fill:#25272d;stroke:#7d818c}.db{fill:#15301f;stroke:#56b57a}
+.no{stroke:#7d818c}.frame{stroke:#3a3d45}
+.a{stroke:#8d919c}.ah{fill:#8d919c}}
+</style><defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="r" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M10 0L0 5L10 10z"/></marker></defs><rect class="bg" x="0.5" y="0.5" width="859" height="479" rx="14"/><text class="h" x="430" y="32" text-anchor="middle">THREE TABLES IN POSTGRESQL</text>
+<rect class="db" x="30" y="46" width="220" height="54" rx="10"/>
+<text class="t" x="140.0" y="69" text-anchor="middle">users</text>
+<text class="s" x="140.0" y="87" text-anchor="middle">email, password hash, role</text>
+<rect class="db" x="320" y="46" width="220" height="54" rx="10"/>
+<text class="t" x="430.0" y="69" text-anchor="middle">auth_sessions</text>
+<text class="s" x="430.0" y="87" text-anchor="middle">one login on one device</text>
+<rect class="db" x="610" y="46" width="220" height="54" rx="10"/>
+<text class="t" x="720.0" y="69" text-anchor="middle">refresh_tokens</text>
+<text class="s" x="720.0" y="87" text-anchor="middle">hash only, used_at</text>
+<path class="a" d="M250 73 L318 73" marker-end="url(#e)"/>
+<path class="a" d="M540 73 L608 73" marker-end="url(#e)"/>
+<text class="l" x="284" y="65" text-anchor="middle">1 to n</text>
+<text class="l" x="574" y="65" text-anchor="middle">1 to n</text>
+<text class="h" x="430" y="146" text-anchor="middle">TWO TOKENS FOR THE CLIENT</text>
+<rect class="in" x="110" y="160" width="300" height="54" rx="10"/>
+<text class="t" x="260.0" y="183" text-anchor="middle">Access token</text>
+<text class="s" x="260.0" y="201" text-anchor="middle">signed (JWT), 15 minutes, every request</text>
+<rect class="in" x="450" y="160" width="300" height="54" rx="10"/>
+<text class="t" x="600.0" y="183" text-anchor="middle">Refresh token</text>
+<text class="s" x="600.0" y="201" text-anchor="middle">random, 7 days, works once</text>
+<path class="a" d="M260 214 L260 262" marker-end="url(#e)"/>
+<path class="a" d="M600 214 L600 262" marker-end="url(#e)"/>
+<rect class="do" x="110" y="264" width="300" height="54" rx="10"/>
+<text class="t" x="260.0" y="287" text-anchor="middle">Signature and expiry right?</text>
+<text class="s" x="260.0" y="305" text-anchor="middle">tokens.py (40): no database</text>
+<rect class="do" x="450" y="264" width="300" height="54" rx="10"/>
+<text class="t" x="600.0" y="287" text-anchor="middle">Used before?</text>
+<text class="s" x="600.0" y="305" text-anchor="middle">service.py (42): locks the row</text>
+<path class="a" d="M260 318 L260 366" marker-end="url(#e)"/>
+<path class="a" d="M600 318 L600 366" marker-end="url(#e)"/>
+<text class="l" x="270" y="346" text-anchor="start">yes</text>
+<text class="l" x="610" y="346" text-anchor="start">no</text>
+<rect class="do" x="110" y="368" width="300" height="54" rx="10"/>
+<text class="t" x="260.0" y="391" text-anchor="middle">Login still open, user active?</text>
+<text class="s" x="260.0" y="409" text-anchor="middle">service.py (42): asks PostgreSQL</text>
+<rect class="do" x="450" y="368" width="300" height="54" rx="10"/>
+<text class="t" x="600.0" y="391" text-anchor="middle">A new pair</text>
+<text class="s" x="600.0" y="409" text-anchor="middle">the old token is marked as used</text>
+<text class="l" x="260" y="452" text-anchor="middle">So a logout counts at once.</text>
+<text class="l" x="600" y="452" text-anchor="middle">Used twice = stolen: the whole login ends.</text></svg>

@@ -1,7 +1,7 @@
 # Login and access control: reading guide
 
 How to read the authentication and authorization code, one file after another. Tests are left out.
-Written 2026-12-30 from the code at `d97eb6d`; line numbers move when the code changes. This is stop 10 of the [reading guide](reading-guide.md) in detail.
+Written 2026-12-30 from the code at `d97eb6d`; line numbers move when the code changes. This is part 8 of the [reading guide](reading-guide.md) in detail, with the routes, the page and the admin project.
 
 ## 1. Summary
 
