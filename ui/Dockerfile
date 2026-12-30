@@ -7,7 +7,8 @@ WORKDIR /app
 
 # Small image: Streamlit + requests only (no torch, no models).
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt \
+ && pip uninstall -y setuptools wheel
 
 COPY app.py .
 

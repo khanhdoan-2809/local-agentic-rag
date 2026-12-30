@@ -123,7 +123,7 @@ python tools/evaluate.py --compare data/evaluation/baseline.json   # what change
 
 `tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
 
-CI does not run `pytest`, so run it before you merge or tag a release.
+CI runs all the tests on every pull request, with nothing skipped, but not `tools/evaluate.py`: see [CI](#ci).
 
 ## Run the API
 
@@ -799,33 +799,43 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 ```mermaid
 flowchart TD
     A["Push or pull request"] --> L["Lint and type-check<br/>ruff, pyright"]
+    A --> T["Tests<br/>pytest with PostgreSQL and Redis"]
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
     A --> TF["Terraform<br/>fmt, validate, test"]
 ```
 
-All four jobs run at the same time.
+All five jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint and type-check** | Installs the versions in `uv.lock`, then runs `ruff check .` and `pyright` |
+| **Lint and type-check** | Installs the versions in `uv.lock`, checks that `ui/requirements.txt` has the same ones, then runs `ruff check .` and `pyright` |
+| **Tests** | Starts an empty PostgreSQL and Redis, creates the database users with `deploy/create-db-users.sql`, then runs `pytest`. If a database can't be reached, the tests fail instead of being skipped. Models are stand-ins: search and answer quality are not tested |
 | **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
 | **Terraform** | In `infra/`: `terraform fmt -check`, `validate` and `test`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
-- **No Python tests:** CI does not run `pytest`. Run it on your machine, with Redis and PostgreSQL started (see [Quick start](#quick-start)).
 - **CPU-only torch:** the default Linux build of torch pulls several GB of CUDA libraries that CI doesn't need.
-- **Locked:** CI installs the versions in `uv.lock`, like the Docker image. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit `uv.lock`.
+- **Locked:** CI installs the versions in `uv.lock`, like the API image. The UI image installs from `ui/requirements.txt`, which has the same versions plus hashes. To upgrade a dependency, run all three commands and commit both files:
+
+  ```powershell
+  uv lock --upgrade-package <name>
+  uv export --locked --extra dev --extra ui --no-emit-project --no-hashes -q -o $env:TEMP\locked.txt
+  uv pip compile ui/requirements.in -c $env:TEMP\locked.txt --python-version 3.11 --python-platform x86_64-manylinux_2_28 --generate-hashes --no-header --no-annotate -q -o ui/requirements.txt
+  ```
+
+  After an upgrade of `transformers`, `sentence-transformers` or `torch`, also compare search before and after with `tools/evaluate.py`, and set `EMBEDDING_CACHE_TTL_SECONDS=0` for both runs. Otherwise the second run reads the old vectors from Redis.
+- **Pinned actions:** every GitHub Action is pinned to a commit, because a tag like `v7` can be moved to other code. Dependabot proposes newer versions once a week.
 - **Complexity ratchet:** ruff fails on any function more complex than `max-complexity` in `pyproject.toml`. Lower it as functions get split; never raise it.
 
-The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
+The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and **fails** on a CRITICAL or HIGH one that has a fix; the job log shows which. It doesn't block pull requests or releases. To accept a finding, add its ID to a `.trivyignore` file with the reason.
 
 ## Releases
 
-Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if CI passes. CI does not run `pytest`, so run it yourself before you tag.
+Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if CI passes, including the tests.
 
 ```mermaid
 flowchart TD
-    A["Push tag v0.2.0"] --> C["CI<br/>lint, Docker build, Terraform"]
+    A["Push tag v0.2.0"] --> C["CI<br/>lint, tests, Docker build, Terraform"]
     A --> V["Version check<br/>tag on master, matches pyproject.toml"]
     C --> P["Publish images<br/>api and ui to GHCR"]
     V --> P
@@ -834,7 +844,7 @@ flowchart TD
 
 | Job | What it does |
 |---|---|
-| **CI** | Reuses `ci.yml` (lint, type-check, Docker build, Terraform), so a release passes the same checks as a pull request |
+| **CI** | Reuses `ci.yml` (lint, type-check, tests, Docker build, Terraform), so a release passes the same checks as a pull request |
 | **Version check** | Fails if the tagged commit is not on `master`, or if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`). Publish, release and deploy all wait for it, so a tag on an unmerged branch ships nothing |
 | **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
@@ -1167,6 +1177,6 @@ docs/images/        # Screenshots for this README
 - `tools/evaluate.py` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
 - `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
-- CI (GitHub Actions) runs lint, type-check, Docker builds and Terraform checks, but not `pytest`: see [CI](#ci).
+- CI (GitHub Actions) runs lint, type-check, `pytest`, Docker builds and Terraform checks: see [CI](#ci).
 - A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).
 - The same tag deploys to one EC2 server created with Terraform: see [Deploy to AWS](#deploy-to-aws).
