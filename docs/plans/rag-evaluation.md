@@ -1,6 +1,6 @@
 # Plan: RAG evaluation
 
-Status: **Phase 1 built 2026-12-24** on `feat/chunk-size-eval` (results in section 10); Phases 2-4 not built. Written 2026-12-23. Tools decided 2026-12-24
+Status: **Phase 1 built 2026-12-24** on `feat/chunk-size-eval` (results in section 10). Phase 2 started 2026-12-30: scoring one answer, the key facts and the run over all questions (`answer_evaluation.py`, `tools/evaluate_answers.py`) are built, with a first run in section 11. Comparing two runs and an answer baseline are not. Phases 3-4 not built. Written 2026-12-23. Tools decided 2026-12-24
 (section 9).
 Builds on: `master` at `80693e4` (queue observability merged).
 Branch: `feat/rag-evaluation`.
@@ -86,7 +86,7 @@ working. The page and quote below are real (checked in the PDF on 2026-12-23):
 | `id` | both | Stable key for per-question diffs |
 | `type` | both | `single_fact`, `multi_part`, `cross_doc`, `unanswerable` |
 | `evidence` | both | One item per passage the answer needs. Empty for `unanswerable` |
-| `must_include` | answer | Key facts, matched after normalization (section 4) |
+| `must_include` | answer | Key facts, matched after normalization (section 4). An item that is a list holds the accepted spellings of one fact. Missing when no phrase separates a right answer from a wrong one |
 | `reference_answer` | answer (Phase 3) | Only needed for the correctness judge |
 | `origin` | both | `human` (default) or `synthetic` |
 
@@ -360,5 +360,34 @@ sending more text. The last two columns are the app's real setting, 6 chunks.
 - At least 3 of the 4 `cross_doc` questions miss a passage with every article setting: one
   search rarely finds passages in both laws. The agent's second search may; not measured.
 
-**Not built from Phase 1:** `must_include` labels (Phase 2) and a held-out set. `--save`
+**Not built from Phase 1:** a held-out set. `--save`
 takes a file name; there are no automatic dated names.
+
+## 11. First answer run (Phase 2, 2026-12-30)
+
+`qwen2.5:7b` on the CPU, 39 questions, **one repeat**, index `a11fa49ce44d4788`: 28 minutes, 42.5 s per question
+(p50), 84.3 s (p95). One repeat says nothing about how much the answers change from run to run.
+
+| Type | Passed |
+|---|---|
+| `single_fact` | 18 of 23 |
+| `multi_part` | 5 of 6 |
+| `cross_doc` | 3 of 4 |
+| `unanswerable` | 6 of 6 |
+| All | 32 of 39 (82%) |
+
+Key facts found 82%, citation precision 49%, citation recall 77%. No error, and no answer without a valid citation.
+
+The 7 failures, read by hand:
+
+| Cause | Questions |
+|---|---|
+| Search did not return the passage | `law-car`, `law-shareholder-org` (both wrong or refused), `tt39-refusal`, `both-collateral` (right, but the cited passage does not say it) |
+| The passage was there, the model failed | `law-real-estate`, `law-sandbox` (refused), `law-limit-2026` (12% instead of 13%: it took the line for 2027) |
+
+- **No second search ran in any question.** The 4 where the first search missed were asked again with every step
+  printed: the model did not even try one. All 4 failed again, 3 of them in other words.
+- **32 is too high.** `both-related-person` passed with a wrong answer: it lists the fields of the loan application, not who
+  a related person is. It has no key fact. Three more passes hold a wrong or misleading sentence: `law-nonbank-limit`,
+  `tt39-overdraft-revolving`, `tt39-language`. Key facts only check that the right thing is there, not that nothing wrong is.
+  Phase 3 (the judge) is for that.

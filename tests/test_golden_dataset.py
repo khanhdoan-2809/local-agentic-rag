@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from rag_assistant.answer_evaluation import has_fact
 from rag_assistant.evaluation import normalize_for_match
 from rag_assistant.ingestion import DocumentLoader, normalize_documents
 
@@ -50,6 +51,20 @@ def test_every_quote_is_on_its_page_and_nowhere_else(pages):
             ]
             if found != [evidence["page"]]:
                 wrong.append((item["id"], evidence["quote"], evidence["page"], found))
+
+    assert wrong == []
+
+
+def test_every_key_fact_is_on_a_labelled_page_and_not_in_the_question(pages):
+    # A fact the question already gives away proves nothing about the answer.
+    wrong = []
+
+    for item in QUESTIONS:
+        text = " ".join(pages[passage["source"]][passage["page"]] for passage in item["evidence"])
+
+        for fact in item.get("must_include", []):
+            if not has_fact(text, fact) or has_fact(item["question"], fact):
+                wrong.append((item["id"], fact))
 
     assert wrong == []
 

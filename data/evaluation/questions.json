@@ -13,6 +13,9 @@
         "page": 8,
         "quote": "từ đủ 18 tuổi trở lên"
       }
+    ],
+    "must_include": [
+      "18 tuổi"
     ]
   },
   {
@@ -29,6 +32,13 @@
         "page": 9,
         "quote": "Để mua vàng miếng"
       }
+    ],
+    "must_include": [
+      [
+        "không được",
+        "không cho vay",
+        "bị cấm"
+      ]
     ]
   },
   {
@@ -92,6 +102,14 @@
         "page": 12,
         "quote": "không được cung cấp thông tin khách hàng"
       }
+    ],
+    "must_include": [
+      "không được",
+      [
+        "cơ quan nhà nước",
+        "chấp thuận",
+        "đồng ý"
+      ]
     ]
   },
   {
@@ -113,6 +131,20 @@
         "page": 16,
         "quote": "cộng lợi nhuận lũy kế chưa phân phối"
       }
+    ],
+    "must_include": [
+      [
+        "tối thiểu bằng",
+        "ít nhất bằng",
+        "không thấp hơn",
+        "không được thấp hơn",
+        "lớn hơn hoặc bằng",
+        "bằng hoặc lớn hơn"
+      ],
+      [
+        "lợi nhuận lũy kế",
+        "lợi nhuận luỹ kế"
+      ]
     ]
   },
   {
@@ -129,6 +161,9 @@
         "page": 96,
         "quote": "13% vốn tự có đối với một khách hàng"
       }
+    ],
+    "must_include": [
+      "13%"
     ]
   },
   {
@@ -145,6 +180,11 @@
         "page": 138,
         "quote": "Chi phí bảo quản tài sản bảo đảm"
       }
+    ],
+    "must_include": [
+      "chi phí bảo quản",
+      "án phí",
+      "thuế"
     ]
   },
   {
@@ -161,6 +201,9 @@
         "page": 14,
         "quote": "không vượt quá 10%/năm tính trên số dư lãi"
       }
+    ],
+    "must_include": [
+      "10%"
     ]
   },
   {
@@ -177,6 +220,14 @@
         "page": 14,
         "quote": "không vượt quá 150% lãi suất cho vay"
       }
+    ],
+    "must_include": [
+      [
+        "150%",
+        "1,5 lần",
+        "1.5 lần",
+        "gấp rưỡi"
+      ]
     ]
   },
   {
@@ -193,6 +244,15 @@
         "page": 12,
         "quote": "Cho vay trung hạn là các khoản vay"
       }
+    ],
+    "must_include": [
+      [
+        "vay trung hạn",
+        "loại trung hạn",
+        "là trung hạn",
+        "vào trung hạn",
+        "thuộc trung hạn"
+      ]
     ]
   },
   {
@@ -209,6 +269,9 @@
         "page": 16,
         "quote": "10 (mười) ngày kể từ ngày đến kỳ hạn"
       }
+    ],
+    "must_include": [
+      "10 ngày"
     ]
   },
   {
@@ -225,6 +288,9 @@
         "page": 8,
         "quote": "Thỏa thuận cho vay được lập bằng tiếng Việt"
       }
+    ],
+    "must_include": [
+      "tiếng Việt"
     ]
   },
   {
@@ -241,6 +307,13 @@
         "page": 26,
         "quote": "không vượt quá 12 tháng kể từ ngày giải ngân"
       }
+    ],
+    "must_include": [
+      [
+        "12 tháng",
+        "1 năm",
+        "một năm"
+      ]
     ]
   },
   {
@@ -257,6 +330,12 @@
         "page": 15,
         "quote": "Trường hợp quyết định không cho vay"
       }
+    ],
+    "must_include": [
+      [
+        "lý do",
+        "lí do"
+      ]
     ]
   },
   {
@@ -273,6 +352,16 @@
         "page": 16,
         "quote": "thứ tự nợ gốc thu trước"
       }
+    ],
+    "must_include": [
+      [
+        "gốc thu trước",
+        "gốc trước",
+        "gốc được thu trước",
+        "gốc được trừ trước",
+        "lãi thu sau",
+        "lãi tiền vay thu sau"
+      ]
     ]
   },
   {
@@ -289,6 +378,9 @@
         "page": 47,
         "quote": "Một cổ đông là cá nhân không được sở hữu"
       }
+    ],
+    "must_include": [
+      "5%"
     ]
   },
   {
@@ -305,6 +397,9 @@
         "page": 19,
         "quote": "Trong thời hạn 180 ngày kể từ ngày nhận đủ"
       }
+    ],
+    "must_include": [
+      "180 ngày"
     ]
   },
   {
@@ -321,6 +416,12 @@
         "page": 37,
         "quote": "kiểm soát của ngân hàng thương mại có tối thiểu 05"
       }
+    ],
+    "must_include": [
+      [
+        "5 thành viên",
+        "5 người"
+      ]
     ]
   },
   {
@@ -337,6 +438,9 @@
         "page": 98,
         "quote": "Tỷ lệ an toàn vốn tối thiểu 08%"
       }
+    ],
+    "must_include": [
+      "8%"
     ]
   },
   {
@@ -353,6 +457,9 @@
         "page": 99,
         "quote": "là bất động sản, tổ chức tín dụng phải bán"
       }
+    ],
+    "must_include": [
+      "5 năm"
     ]
   },
   {
@@ -369,6 +476,9 @@
         "page": 107,
         "quote": "phải công khai các báo cáo tài chính theo quy định"
       }
+    ],
+    "must_include": [
+      "120 ngày"
     ]
   },
   {
@@ -401,6 +511,9 @@
         "page": 136,
         "quote": "khoản vay có lãi suất là 0%/năm"
       }
+    ],
+    "must_include": [
+      "Thủ tướng"
     ]
   },
   {
@@ -417,6 +530,9 @@
         "page": 96,
         "quote": "15% vốn tự có của tổ chức tín dụng phi ngân hàng"
       }
+    ],
+    "must_include": [
+      "15%"
     ]
   },
   {
@@ -433,6 +549,13 @@
         "page": 142,
         "quote": "có hiệu lực thi hành từ ngày 01 tháng 7 năm 2024"
       }
+    ],
+    "must_include": [
+      [
+        "1 tháng 7 năm 2024",
+        "1/7/2024",
+        "1-7-2024"
+      ]
     ]
   },
   {
@@ -449,6 +572,9 @@
         "page": 81,
         "quote": "là môi trường thử nghiệm việc ứng dụng công nghệ"
       }
+    ],
+    "must_include": [
+      "thử nghiệm"
     ]
   },
   {
@@ -470,6 +596,17 @@
         "page": 26,
         "quote": "vượt quá 03 (ba) tháng"
       }
+    ],
+    "must_include": [
+      [
+        "1 năm",
+        "một năm",
+        "12 tháng"
+      ],
+      [
+        "3 tháng",
+        "ba tháng"
+      ]
     ]
   },
   {
@@ -491,6 +628,10 @@
         "page": 47,
         "quote": "vượt quá 15% vốn điều lệ của một tổ chức tín dụng"
       }
+    ],
+    "must_include": [
+      "10%",
+      "15%"
     ]
   },
   {
@@ -557,6 +698,14 @@
         "page": 14,
         "quote": "quyết định và chịu trách nhiệm về việc cho vay không"
       }
+    ],
+    "must_include": [
+      [
+        "không bắt buộc",
+        "không áp dụng biện pháp bảo đảm",
+        "do các bên thỏa thuận",
+        "do các bên thoả thuận"
+      ]
     ]
   },
   {
@@ -579,6 +728,13 @@
         "page": 15,
         "quote": "giữa khâu thẩm định và quyết định cho vay"
       }
+    ],
+    "must_include": [
+      [
+        "phân định",
+        "tách biệt",
+        "độc lập"
+      ]
     ]
   },
   {

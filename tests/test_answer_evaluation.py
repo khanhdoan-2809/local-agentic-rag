@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from fakes import (
     FakeMemory,
@@ -17,7 +19,14 @@ from rag_assistant.agent.prompts import (
     NO_VALID_CITATION_MESSAGE,
     NOT_FOUND_MESSAGE,
 )
-from rag_assistant.answer_evaluation import OUTCOMES, has_fact, score_answer
+from rag_assistant.answer_evaluation import (
+    OUTCOMES,
+    NoHistory,
+    evaluate_answers,
+    has_fact,
+    score_answer,
+    summarize,
+)
 from rag_assistant.models import AgentResult, RetrievedChunk
 
 
@@ -55,6 +64,7 @@ def _result(text: str, *sources: RetrievedChunk) -> AgentResult:
         ("không vượt quá 5 % vốn điều lệ", "5%"),
         ("không vượt quá 5 phần trăm vốn điều lệ", "5%"),
         ("không vượt quá **5%**.", "5%"),
+        ("chậm nhất **10** ngày", "10 ngày"),
         ("gồm 5%,10%", "10%"),
         ("lãi suất 0%/năm", "0%"),
         ("trong 10 (mười) ngày", "10 ngày"),
@@ -176,3 +186,120 @@ def test_a_made_up_citation_is_its_own_outcome(tmp_path):
     row = score_answer(_item("là cá nhân", facts=("5%",)), result)
 
     assert (row["outcome"], row["passed"]) == ("no_valid_citation", False)
+
+
+def test_without_history_a_question_does_not_see_the_one_before(tmp_path):
+    llm = ScriptedLLM([cite_first_evidence("5% [[{chunk_id}]].")] * 2)
+    agent = AgenticRAG(
+        settings=make_settings(tmp_path),
+        retriever=FakeRetriever([PERSON]),
+        llm=llm,
+        memory=NoHistory(),
+    )
+
+    agent.run("Câu hỏi một?", session_id="same")
+    agent.run("Câu hỏi hai?", session_id="same")
+
+    assert len(llm.calls[0]["messages"]) == len(llm.calls[1]["messages"])
+    assert "Câu hỏi một?" not in json.dumps(llm.calls[1]["messages"], ensure_ascii=False)
+
+
+# ---------- All questions ----------
+
+
+def _dataset(tmp_path):
+    items = [
+        {**_item("là cá nhân", facts=("5%",)), "id": "person"},
+        {
+            **_item("là cá nhân", "người có liên quan", facts=("5%", "15%"), kind="multi_part"),
+            "id": "both",
+        },
+        {**_item("là cá nhân"), "id": "no-fact"},
+        {**_item(kind="unanswerable"), "id": "none-a"},
+        {**_item(kind="unanswerable"), "id": "none-b"},
+    ]
+    path = tmp_path / "questions.json"
+    path.write_text(
+        json.dumps([{**item, "question": item["id"]} for item in items]), encoding="utf-8"
+    )
+    return path
+
+
+ANSWERS = {
+    "person": _result("Tối đa 5%.", PERSON, OTHER),
+    "both": _result("Cá nhân: tối đa 5%.", PERSON),
+    "no-fact": _result("Không rõ.", PERSON),
+    "none-a": _result(NOT_FOUND_MESSAGE),
+    "none-b": _result("Phí là 1.100 đồng.", OTHER),
+}
+
+
+def test_the_totals(tmp_path):
+    report = evaluate_answers(ANSWERS.__getitem__, _dataset(tmp_path))
+
+    assert (report["answers"], report["passed"], report["pass_rate"]) == (5, 3, 0.6)
+    assert report["by_type"] == {
+        "single_fact": {"answers": 2, "passed": 2},
+        "multi_part": {"answers": 1, "passed": 0},
+        "unanswerable": {"answers": 2, "passed": 1},
+    }
+    assert report["outcomes"] == {"answered": 4, "not_found": 1}
+    assert report["answer_rate"] == 1.0
+    assert report["correct_abstention"] == 0.5
+    assert report["facts_found"] == 0.6667  # 2 of 3
+    # The citation of the wrong answer to "none-b" is not counted here.
+    assert report["citation_precision"] == 0.75  # 3 of 4
+    assert report["citation_recall"] == 0.75  # 3 of 4
+    assert report["passed_on_citation_only"] == ["no-fact"]
+    assert report["flaky"] == []
+
+
+def test_repeats_show_the_questions_that_sometimes_fail(tmp_path):
+    texts = iter(["Tối đa 5%.", "Tối đa 15%."])
+
+    report = evaluate_answers(
+        lambda question: _result(next(texts), PERSON),
+        _dataset(tmp_path),
+        repeats=2,
+        ids=["person"],
+    )
+
+    assert (report["answers"], report["passed"]) == (2, 1)
+    assert report["flaky"] == ["person"]
+
+
+def test_a_failed_call_is_a_failed_row_and_the_run_goes_on(tmp_path):
+    def ask(question: str) -> AgentResult:
+        if question in ("person", "none-a"):
+            raise TimeoutError("LLM call took longer than 120 s")
+        return ANSWERS[question]
+
+    seen = []
+    report = evaluate_answers(ask, _dataset(tmp_path), on_row=seen.append)
+
+    assert report["outcomes"] == {"error": 2, "answered": 3}
+    assert report["passed"] == 1
+    assert report["answer_rate"] == 0.6667
+    assert report["correct_abstention"] == 0.0
+    assert report["results"][0]["error"] == "TimeoutError: LLM call took longer than 120 s"
+    assert seen == report["results"]
+
+
+def test_an_unknown_question_id_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="nope"):
+        evaluate_answers(ANSWERS.__getitem__, _dataset(tmp_path), ids=["person", "nope"])
+
+
+def test_a_rate_with_nothing_to_count_is_none_not_zero(tmp_path):
+    report = evaluate_answers(ANSWERS.__getitem__, _dataset(tmp_path), ids=["none-a"])
+
+    assert report["correct_abstention"] == 1.0
+    assert (report["answer_rate"], report["facts_found"]) == (None, None)
+
+
+def test_the_percentiles_are_measured_times():
+    row = score_answer(_item("là cá nhân"), _result("Tối đa 5%.", PERSON))
+
+    report = summarize([{**row, "seconds": float(n)} for n in range(20, 0, -1)])
+
+    assert (report["seconds_p50"], report["seconds_p95"]) == (10.0, 19.0)
