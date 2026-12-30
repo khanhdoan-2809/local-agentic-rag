@@ -43,7 +43,7 @@ def add_timing(step: str, elapsed_ms: float) -> None:
     timings = _timings.get()
 
     if timings is None:
-        # Not inside an API request (CLI, eval, tests): nothing to record.
+        # Not inside an API request (eval, tests): nothing to record.
         return
 
     timings[step] = timings.get(step, 0.0) + elapsed_ms

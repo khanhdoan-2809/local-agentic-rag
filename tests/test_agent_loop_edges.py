@@ -26,12 +26,9 @@ from fakes import (
 )
 
 from rag_assistant.agent import AgenticRAG
-from rag_assistant.agent.rag_agent import (
-    NO_RESPONSE_MESSAGE,
-    NOT_FOUND_MESSAGE,
-    _message_dict,
-    _validate_citations,
-)
+from rag_assistant.agent.citations import _validate_citations
+from rag_assistant.agent.prompts import NO_RESPONSE_MESSAGE, NOT_FOUND_MESSAGE
+from rag_assistant.agent.rag_agent import _message_dict
 from rag_assistant.models import RetrievedChunk
 
 CHUNK = RetrievedChunk(

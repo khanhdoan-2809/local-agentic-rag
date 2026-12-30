@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
-import sys
 
 from fakes import ScriptedLLM, cite_first_evidence
 from fastapi.testclient import TestClient
 
-from rag_assistant import api, cli
+from rag_assistant import api
 from rag_shared.observability.metrics import STEPS
 
 LTV = "What is the max LTV?"
@@ -35,7 +34,7 @@ def test_chat_log_has_time_per_step_in_order(monkeypatch, caplog, indexed_app):
     ]
     assert list(timings) == RETRIEVAL_AND_CONTEXT
     assert all(ms >= 0 for ms in timings.values())
-    # Timings are for logs, metrics and the CLI; chat users don't see them.
+    # Timings are for logs and metrics; chat users don't see them.
     assert "timings_ms" not in body
 
 
@@ -59,16 +58,3 @@ def test_context_step_is_a_metric(monkeypatch, indexed_app):
 
     # Counted as its own step, not under "other".
     assert after == before + 1
-
-
-def test_cli_ask_prints_time_per_step(monkeypatch, capsys, indexed_app):
-    indexed_app.agent.llm = ScriptedLLM([cite_first_evidence("80% [[{chunk_id}]]")])
-    monkeypatch.setattr(cli, "Application", lambda: indexed_app)
-    monkeypatch.setattr(sys, "argv", ["local-rag", "ask", LTV])
-
-    cli.main()
-
-    out = capsys.readouterr().out
-    timings = out.split("Timings:")[1]
-    for step in [*RETRIEVAL_AND_CONTEXT, "total"]:
-        assert f"- {step}: " in timings

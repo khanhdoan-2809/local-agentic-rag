@@ -77,8 +77,9 @@ def test_every_route_needs_a_login(client, real_login):
                 assert response.headers["WWW-Authenticate"] == "Bearer"
                 closed += 1
 
-    # chat, conversations, ingest, jobs on both prefixes, logout and logout-all
-    assert closed == 10
+    # chat, conversations, ingest, jobs on both prefixes; logout, logout-all and
+    # the two failed-jobs routes on v1 only
+    assert closed == 12
 
 
 def test_missing_or_forged_token(client, real_login):
@@ -95,6 +96,16 @@ def test_only_admins_ingest(client, indexed_app):
     assert_problem(response, 403, "permission_denied")
     assert client.post("/api/ingest", json={}, headers=headers).status_code == 403
     assert indexed_app.job_queue.queued_count() == 0
+
+
+def test_only_admins_see_and_retry_failed_jobs(client):
+    headers = {"Authorization": "Bearer reader"}
+
+    for response in (
+        client.get("/api/v1/failed-jobs", headers=headers),
+        client.post(f"/api/v1/failed-jobs/{'0' * 32}/retry", headers=headers),
+    ):
+        assert_problem(response, 403, "permission_denied")
 
 
 def test_without_a_database_nobody_gets_in(client):
@@ -142,10 +153,14 @@ def test_queue_unavailable(client, monkeypatch, indexed_app):
 
     monkeypatch.setattr(indexed_app.job_queue, "find_queued", down)
     monkeypatch.setattr(indexed_app.job_queue, "get", down)
+    monkeypatch.setattr(indexed_app.job_queue, "dead_letters", down)
+    monkeypatch.setattr(indexed_app.job_queue, "retry_dead_letter", down)
 
     for response in (
         client.post("/api/v1/ingest", json={}),
         client.get(f"/api/v1/jobs/{'0' * 32}"),
+        client.get("/api/v1/failed-jobs"),
+        client.post(f"/api/v1/failed-jobs/{'0' * 32}/retry"),
     ):
         body = assert_problem(response, 503, "queue_unavailable")
         assert "secret-host" not in json.dumps(body)
@@ -306,6 +321,8 @@ def test_openapi_describes_v1_only():
         "/api/v1/auth/refresh",
         "/api/v1/chat",
         "/api/v1/conversations",
+        "/api/v1/failed-jobs",
+        "/api/v1/failed-jobs/{job_id}/retry",
         "/api/v1/ingest",
         "/api/v1/jobs/{job_id}",
     }

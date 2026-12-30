@@ -134,7 +134,7 @@ class Application:
         )
 
         # Each process keeps the index in memory; this reloads it when another
-        # process (the CLI, another worker) ingested. Keyed by collection, so
+        # process (the ingest worker) changed it. Keyed by collection, so
         # two indexes sharing one Redis don't reload each other.
         self.index_sync = IndexVersionSync(
             self.redis,

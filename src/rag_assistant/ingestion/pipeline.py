@@ -51,7 +51,7 @@ class IngestionPipeline:
         self.store = store
         self.retriever = retriever
 
-        # Tells other processes (API workers, the CLI) that the index changed.
+        # Tells other processes (the API) that the index changed.
         self.index_sync = index_sync
 
     def ingest(

@@ -43,7 +43,6 @@ ui = [
 ]
 
 [project.scripts]
-local-rag = "rag_assistant.cli:main"
 local-rag-admin = "rag_admin.cli:main"
 
 [tool.setuptools.packages.find]

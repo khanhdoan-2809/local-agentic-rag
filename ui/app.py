@@ -214,16 +214,17 @@ def show_answer(message: dict) -> None:
             st.markdown(f"- {label}{query}{count}")
 
 
-def ingest_and_wait() -> dict:
+def ingest_and_wait(path: str, json: dict | None = None) -> dict:
     """
     Start an ingest job, then ask about it until it finishes.
 
-    The API answers POST /api/v1/ingest at once (202 + a job ID); the indexing
-    itself runs in the API's ingest worker.
+    `path` is what starts it: POST /api/v1/ingest, or the retry of a failed job.
+    The API answers at once (202 + a job ID); the indexing itself runs in the
+    API's ingest worker.
     """
 
     started = time.perf_counter()
-    submitted = call_api("POST", "/api/v1/ingest", json={})
+    submitted = call_api("POST", path, json=json)
 
     if not submitted["ok"]:
         return submitted
@@ -243,6 +244,75 @@ def ingest_and_wait() -> dict:
         started,
         f"Việc nạp tài liệu vẫn chưa xong sau {TIMEOUT_SECONDS} giây (mã việc {job_id}).",
     )
+
+
+def show_ingest_result(result: dict) -> None:
+    if result["ok"] and result["data"]["status"] == "done":
+        data = result["data"]["result"]
+        st.success(
+            f"{data['files']} tệp, {data['chunks']} đoạn "
+            f"(tổng cộng {data['indexed_chunks_total']})"
+        )
+    elif result["ok"]:
+        st.error(f"Nạp tài liệu thất bại: {result['data']['error']}")
+    else:
+        st.error(result["error"])
+
+    st.caption(f"Mã yêu cầu: `{result['request_id']}`")
+
+
+def time_ago(timestamp: float) -> str:
+    """Not a clock time: this server's time zone is not the reader's."""
+
+    minutes = int((time.time() - timestamp) / 60)
+
+    if minutes < 1:
+        return "vừa xong"
+    if minutes < 60:
+        return f"{minutes} phút trước"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} giờ trước"
+    return f"{minutes // (24 * 60)} ngày trước"
+
+
+def failed_jobs() -> None:
+    """The ingest jobs that failed, each with a retry button. For admins only."""
+
+    if not st.session_state.may_see_failed_jobs:
+        return
+
+    listed = call_api("GET", "/api/v1/failed-jobs")
+
+    if listed["status"] == 403:  # not an admin: don't ask again on every click
+        st.session_state.may_see_failed_jobs = False
+        return
+
+    retried = st.session_state.pop("retried", None)
+
+    if retried:
+        show_ingest_result(retried)
+
+    if not listed["ok"]:
+        st.caption(f"Không xem được các lần nạp bị lỗi: {listed['error']}")
+        return
+
+    jobs = listed["data"]["jobs"]
+
+    if not jobs:
+        return
+
+    with st.expander(f"Lần nạp bị lỗi ({len(jobs)})"):
+        for job in jobs:
+            whole_folder = job["relative_path"] == "."
+            st.text("Cả thư mục data/documents" if whole_folder else job["relative_path"])
+            st.caption(f"{time_ago(job['finished_at'])} · {job['error']}")
+
+            if st.button("Thử lại", key=f"retry-{job['id']}", width="stretch"):
+                with st.spinner("Đang nạp lại..."):
+                    st.session_state.retried = ingest_and_wait(
+                        f"/api/v1/failed-jobs/{job['id']}/retry"
+                    )
+                st.rerun()  # the list has changed
 
 
 def clear_chat() -> None:
@@ -285,6 +355,7 @@ def login_form() -> None:
     st.session_state.email = email
     st.session_state.tokens = result["data"]
     st.session_state.login_ended = False
+    st.session_state.may_see_failed_jobs = True  # until the API says no
     st.rerun()
 
 
@@ -305,20 +376,12 @@ def sidebar() -> None:
 
         if st.button("Nạp tài liệu", width="stretch"):
             with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
-                result = ingest_and_wait()
+                result = ingest_and_wait("/api/v1/ingest", json={})
 
-            if result["ok"] and result["data"]["status"] == "done":
-                data = result["data"]["result"]
-                st.success(
-                    f"{data['files']} tệp, {data['chunks']} đoạn "
-                    f"(tổng cộng {data['indexed_chunks_total']})"
-                )
-            elif result["ok"]:
-                st.error(f"Nạp tài liệu thất bại: {result['data']['error']}")
-            else:
-                st.error(result["error"])
+            show_ingest_result(result)
 
-            st.caption(f"Mã yêu cầu: `{result['request_id']}`")
+        if health["ok"]:
+            failed_jobs()
 
         if st.button("Cuộc trò chuyện mới", width="stretch"):
             clear_chat()
@@ -342,6 +405,7 @@ def main() -> None:
     st.session_state.setdefault("tokens", None)
     st.session_state.setdefault("email", "")
     st.session_state.setdefault("login_ended", False)
+    st.session_state.setdefault("may_see_failed_jobs", True)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("session_id", None)
 
@@ -349,16 +413,17 @@ def main() -> None:
         login_form()
         return
 
+    question = st.chat_input("Đặt câu hỏi về tài liệu, ví dụ: Điều kiện vay vốn là gì?")
+    messages = st.session_state.messages
+
+    # Before the sidebar: its API calls can end the login, and then this script.
+    if question:
+        messages.append({"role": "user", "text": question})
+
     sidebar()
 
     st.title("Hỏi đáp về khoản vay")
     st.caption("Câu trả lời dựa trên tài liệu đã nạp, kèm trích dẫn nguồn.")
-
-    question = st.chat_input("Đặt câu hỏi về tài liệu, ví dụ: Điều kiện vay vốn là gì?")
-    messages = st.session_state.messages
-
-    if question:
-        messages.append({"role": "user", "text": question})
 
     for message in messages:
         with st.chat_message(message["role"]):

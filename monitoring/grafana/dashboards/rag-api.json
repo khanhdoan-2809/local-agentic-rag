@@ -369,7 +369,7 @@
           "refId": "A"
         }
       ],
-      "description": "Failed jobs (error or gave_up) from the last 7 days a human should look at: local-rag jobs failed.",
+      "description": "Failed jobs (error or gave_up) from the last 7 days a human should look at.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",

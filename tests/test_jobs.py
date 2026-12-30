@@ -22,6 +22,7 @@ from prometheus_client import REGISTRY
 from redis import Redis
 
 from rag_assistant import api
+from rag_assistant import worker as worker_process
 from rag_assistant.jobs import (
     DONE,
     FAILED,
@@ -303,6 +304,49 @@ def test_an_external_worker_serves_its_own_metrics(monkeypatch, app):
     assert served == [9101]
 
 
+def test_the_worker_process_runs_the_apps_worker(monkeypatch, app):
+    # docker-compose.yml starts it: python -m rag_assistant.worker
+    started = []
+    monkeypatch.setattr(worker_process.Settings, "from_env", lambda: app.settings)
+    monkeypatch.setattr(worker_process, "Application", lambda settings: app)
+    monkeypatch.setattr(worker_process, "setup_logging", lambda level: None)
+    monkeypatch.setattr(worker_process, "run_worker_process", lambda *args: started.append(args))
+
+    worker_process.main()
+
+    assert started == [(app.ingest_worker, app.settings.worker_metrics_port)]
+
+
+def test_the_worker_heartbeat_lasts_through_a_long_job(monkeypatch, app, documents):
+    # The heartbeat comes from its own thread: a job that takes minutes must
+    # not make the worker look dead, or IngestWorkerDown would fire.
+    worker = IngestWorker(
+        app.job_queue, app.ingestion, app.index_sync, poll_seconds=0.02, heartbeat_seconds=0.05
+    )
+    job_started = threading.Event()
+    real_ingest = app.ingestion.ingest
+
+    def slow_ingest(target=None):
+        job_started.set()
+        time.sleep(0.6)
+        return real_ingest(target)
+
+    monkeypatch.setattr(app.ingestion, "ingest", slow_ingest)
+    app.job_queue.submit(Job.new("test", "."))
+
+    stop = threading.Event()
+    thread = threading.Thread(target=worker.run, args=(stop,))
+    thread.start()
+    assert job_started.wait(5)
+
+    time.sleep(0.4)  # longer than the heartbeat's lifetime (3 x 0.05 s)
+    assert app.job_queue.worker_alive()
+
+    stop.set()
+    thread.join(timeout=5)
+    assert not app.job_queue.worker_alive()  # cleared at once on a clean stop
+
+
 def test_the_worker_survives_redis_going_down(app, monkeypatch):
     monkeypatch.setattr(worker_module, "ERROR_WAIT_SECONDS", 0.05)
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.1)
@@ -498,25 +542,89 @@ def test_a_job_whose_file_vanished_stays_off_the_dead_letter_list(client, app, d
     assert metric("rag_jobs_finished_total", outcome="not_found") == not_found + 1
 
 
-def test_retrying_a_dead_letter_queues_a_new_job_and_keeps_the_old_one(
-    monkeypatch, client, app
-):
-    real_ingest = app.ingestion.ingest
-    monkeypatch.setattr(app.ingestion, "ingest", lambda target=None: 1 / 0)
-    old_id = submit(client, "loan_policy.md")
-    app.ingest_worker.run_once()
-    monkeypatch.setattr(app.ingestion, "ingest", real_ingest)  # the file is fixed
+def fail_one(monkeypatch, client, app, path: str = "loan_policy.md", user: str = "alice") -> str:
+    """Submit a job that raises. Ingest works again afterwards: the file is fixed."""
+    with monkeypatch.context() as broken:
+        broken.setattr(app.ingestion, "ingest", lambda target=None: 1 / 0)
+        job_id = submit(client, path, user)
+        app.ingest_worker.run_once()
+    return job_id
 
-    new = app.job_queue.retry_dead_letter(old_id)
 
-    assert new is not None and new.id != old_id
-    assert new.relative_path == "loan_policy.md" and new.status == QUEUED
-    assert app.job_queue.dead_letters() == []
+def retry(client: TestClient, job_id: str, user: str = "alice"):
+    headers = {"Authorization": f"Bearer {user}"}
+    return client.post(f"/api/v1/failed-jobs/{job_id}/retry", headers=headers)
+
+
+def failed_ids(client: TestClient) -> list[str]:
+    return [job["id"] for job in client.get("/api/v1/failed-jobs").json()["jobs"]]
+
+
+def test_admins_see_every_failed_job_newest_first(monkeypatch, client, app):
+    assert failed_ids(client) == []
+    first = fail_one(monkeypatch, client, app, "loan_policy.md", user="alice")
+    second = fail_one(monkeypatch, client, app, "api_standard.md", user="bob")
+
+    jobs = client.get("/api/v1/failed-jobs").json()["jobs"]
+
+    assert [job["id"] for job in jobs] == [second, first]
+    assert jobs[1]["relative_path"] == "loan_policy.md"
+    assert jobs[1]["status"] == FAILED
+    assert first in jobs[1]["error"]  # to find the details in the worker log
+    assert "client" not in jobs[1]
+
+
+def test_retrying_a_failed_job_queues_a_new_one_and_keeps_the_old_one(monkeypatch, client, app):
+    old_id = fail_one(monkeypatch, client, app)
+
+    response = retry(client, old_id)
+
+    new = response.json()
+    assert response.status_code == 202
+    assert response.headers["Location"] == f"/api/v1/jobs/{new['id']}"
+    assert new["id"] != old_id
+    assert new["relative_path"] == "loan_policy.md" and new["status"] == QUEUED
+    assert failed_ids(client) == []
     assert status(client, old_id)["status"] == FAILED  # kept as history
-    assert app.job_queue.retry_dead_letter(old_id) is None  # retried once only
 
     app.ingest_worker.run_once()
-    assert status(client, new.id)["status"] == DONE
+    assert status(client, new["id"])["status"] == DONE
+
+
+def test_a_retried_job_belongs_to_the_admin_who_retried_it(monkeypatch, client, app):
+    old_id = fail_one(monkeypatch, client, app, user="alice")
+
+    new_id = retry(client, old_id, user="bob").json()["id"]
+
+    # Alice's job would answer 404 to Bob: he could not follow his own retry.
+    assert status(client, new_id, user="bob")["status"] == QUEUED
+
+
+def test_only_a_job_on_the_list_can_be_retried(monkeypatch, client, app):
+    retried = fail_one(monkeypatch, client, app)
+    retry(client, retried)
+    waiting = app.job_queue.queued_count()
+    never_failed = submit(client, "api_standard.md")
+
+    for job_id in (retried, never_failed, "0" * 32, "not-a-job-id"):
+        response = retry(client, job_id)
+        assert response.status_code == 404
+        assert response.json()["code"] == "job_not_found"
+
+    assert app.job_queue.queued_count() == waiting + 1  # only never_failed joined
+
+
+def test_a_retry_refused_by_a_full_queue_stays_on_the_list(monkeypatch, client, app):
+    job_id = fail_one(monkeypatch, client, app)
+    app.settings = replace(app.settings, max_queued_jobs=1)
+    submit(client, "api_standard.md")
+
+    response = retry(client, job_id)
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "queue_full"
+    assert response.headers["Retry-After"] == "30"
+    assert failed_ids(client) == [job_id]
 
 
 class FlakyQueue(FakeJobQueue):

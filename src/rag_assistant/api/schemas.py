@@ -70,6 +70,10 @@ class JobResponse(BaseModel):
     error: str | None = Field(description="Set when status is failed")
 
 
+class FailedJobListResponse(BaseModel):
+    jobs: list[JobResponse]
+
+
 class ConversationResponse(BaseModel):
     session_id: str = Field(description="Send it to POST /chat to continue the conversation")
     last_question: str = Field(description="The first 100 characters")

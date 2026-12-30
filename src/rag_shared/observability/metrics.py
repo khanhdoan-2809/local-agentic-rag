@@ -109,7 +109,7 @@ JOBS_RUNNING = Gauge("rag_jobs_running", "Ingest jobs a worker is running (0 or 
 
 JOBS_DEAD_LETTER = Gauge(
     "rag_jobs_dead_letter",
-    "Failed jobs a human should look at (local-rag jobs failed), kept 7 days.",
+    "Failed jobs a human should look at, kept 7 days.",
 )
 
 JOBS_OLDEST_WAIT = Gauge(

@@ -17,13 +17,9 @@ from ...jobs import Job
 from .. import dependencies
 from ..dependencies import Client
 from ..schemas import IngestRequest, JobResponse
-from .jobs import QUEUE_RETRY_AFTER_SECONDS
+from .jobs import queue_unavailable, refuse_if_queue_full
 
 logger = logging.getLogger("rag_assistant.api")
-
-# Sent with a 503 when MAX_QUEUED_JOBS jobs are already waiting. Jobs take
-# seconds to minutes, so ask the client to come back a little later.
-QUEUE_FULL_RETRY_AFTER_SECONDS = 30
 
 router = APIRouter()
 
@@ -102,12 +98,7 @@ def ingest(
             extra=log_fields(client=client, error_type=type(exc).__name__),
         )
 
-        raise ApiError(
-            status_code=503,
-            code=ErrorCode.QUEUE_UNAVAILABLE,
-            detail="Job queue unavailable. Retry shortly.",
-            headers={"Retry-After": str(QUEUE_RETRY_AFTER_SECONDS)},
-        ) from exc
+        raise queue_unavailable() from exc
 
     # Same API version as the request: a client never switches by accident.
     prefix = version_prefix(http_request.url.path)
@@ -134,22 +125,7 @@ def _queue_ingest_job(application: Application, client: str, relative_path: str)
         )
         return waiting
 
-    # Backpressure: a bounded queue. 503 (the system is full), not 429 (that
-    # is the per-client rate limit). The check and the submit are two steps,
-    # so a burst of requests can pass the limit by a few: a soft limit.
-    limit = application.settings.max_queued_jobs
-
-    if limit and queue.queued_count() >= limit:
-        logger.warning(
-            "Ingest job refused: queue full",
-            extra=log_fields(client=client, limit=limit),
-        )
-        raise ApiError(
-            status_code=503,
-            code=ErrorCode.QUEUE_FULL,
-            detail="Too many ingest jobs waiting. Retry later.",
-            headers={"Retry-After": str(QUEUE_FULL_RETRY_AFTER_SECONDS)},
-        )
+    refuse_if_queue_full(application, client)
 
     job = Job.new(client, relative_path)
     queue.submit(job)

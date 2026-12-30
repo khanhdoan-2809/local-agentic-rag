@@ -17,6 +17,7 @@ services:
     volumes:
       - ./data/documents:/app/data/documents:ro
       - ./data/evaluation:/app/data/evaluation:ro
+      - ./tools/evaluate.py:/app/tools/evaluate.py:ro
       - chroma-data:/app/data/chroma
       - hf-cache:/models/hf
     extra_hosts:
@@ -34,7 +35,7 @@ services:
   worker:
     build: .
     image: local-agentic-rag:dev
-    command: [ "python", "-m", "rag_assistant.cli", "worker" ]
+    command: [ "python", "-m", "rag_assistant.worker" ]
     env_file: .env
     environment:
       CHROMA_PATH: /app/data/chroma

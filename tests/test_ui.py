@@ -1,4 +1,4 @@
-"""Logging in on the Streamlit page, against a scripted API.
+"""The Streamlit page, against a scripted API.
 
 Needs the `ui` extra. Without it they are skipped, or FAIL if `CI` is set.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import json as jsonlib
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,11 @@ class ScriptedAPI:
         self.down = False
         self.during_refresh: Callable[[], None] = lambda: None
         self.refresh_status = 200
+        self.failed: list[dict] | None = None  # None: the caller is not an admin
+        self.failed_status = 200
+        self.retry_status = 202
+        self.retried_job: dict = {}
+        self.paths: list[str] = []
 
     def end_login(self) -> None:
         self.tokens.clear()
@@ -59,11 +65,25 @@ class ScriptedAPI:
         self.during_refresh()
         return self.new_pair("refreshed")
 
+    def failed_jobs(self, method: str, path: str) -> Any:
+        if self.failed is None:
+            return reply(403, {"detail": "You don't have permission to do this"})
+
+        if method == "GET":
+            return reply(self.failed_status, {"jobs": self.failed})
+
+        if self.retry_status == 202:
+            job_id = path.split("/")[-2]
+            self.failed = [job for job in self.failed if job["id"] != job_id]
+
+        return reply(self.retry_status, {"id": "new-job"})
+
     def request(self, method: str, url: str, json: Any = None, headers=None, timeout=None) -> Any:
         if self.down:
             raise requests.ConnectionError
 
         path = url.removeprefix("http://localhost:8000")
+        self.paths.append(path)
         token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
 
         if path == "/health":
@@ -87,6 +107,12 @@ class ScriptedAPI:
 
         if path == "/api/v1/ingest":
             return reply(403, {"detail": "You don't have permission to do this"})
+
+        if path.startswith("/api/v1/failed-jobs"):
+            return self.failed_jobs(method, path)
+
+        if path == "/api/v1/jobs/new-job":
+            return reply(200, self.retried_job)
 
         assert path == "/api/v1/chat"
         self.questions.append((json["message"], json["session_id"]))
@@ -172,7 +198,10 @@ def test_chat_continues_in_the_same_conversation(page, server):
     assert server.questions == [("one", None), ("two", "chat-1")]
 
 
-def test_a_question_cut_off_by_the_end_of_the_login_is_answered_after_it(page, server):
+# For an admin, the sidebar's request is the one that finds out, before the chat's.
+@pytest.mark.parametrize("failed", [None, []], ids=["user", "admin"])
+def test_a_question_cut_off_by_the_end_of_the_login_is_answered_after_it(page, server, failed):
+    server.failed = failed
     log_in(page)
     ask(page, "one")
     server.end_login()
@@ -199,7 +228,8 @@ def test_after_15_minutes_the_page_refreshes_the_login_by_itself(page, server):
     assert server.given_out == 3
 
 
-def test_a_click_during_a_refresh_does_not_lose_the_new_token(page, server):
+@pytest.mark.parametrize("failed", [None, []], ids=["user", "admin"])
+def test_a_click_during_a_refresh_does_not_lose_the_new_token(page, server, failed):
     # Streamlit then stops the script at its next access to st.session_state.
     scriptrunner = importlib.import_module("streamlit.runtime.scriptrunner")
 
@@ -207,6 +237,7 @@ def test_a_click_during_a_refresh_does_not_lose_the_new_token(page, server):
         requests_of_the_page = scriptrunner.get_script_run_ctx().script_requests
         requests_of_the_page.request_rerun(scriptrunner.RerunData())
 
+    server.failed = failed
     log_in(page)
     server.tokens.clear()
     server.during_refresh = click_something
@@ -264,3 +295,109 @@ def test_only_admins_can_ingest(page):
     click(page, "Nạp tài liệu")
 
     assert [item.value for item in page.error] == ["Chỉ quản trị viên mới được làm việc này."]
+
+
+def failed_job(job_id: str, path: str = ".", seconds_ago: float = 0) -> dict:
+    return {
+        "id": job_id,
+        "relative_path": path,
+        "error": f"Ingest failed (job_id={job_id})",
+        "finished_at": time.time() - seconds_ago,
+    }
+
+
+def sidebar_texts(page: Any) -> list[str]:
+    return [item.value for item in (*page.sidebar.text, *page.sidebar.caption)]
+
+
+def test_admins_see_the_failed_jobs(page, server):
+    server.failed = [
+        failed_job("a"),
+        failed_job("b", "loan_*policy*.pdf", 5 * 60),
+        failed_job("c", seconds_ago=3 * 3600),
+        failed_job("d", seconds_ago=50 * 3600),
+    ]
+    log_in(page)
+
+    texts = sidebar_texts(page)
+    assert [item.label for item in page.sidebar.expander] == ["Lần nạp bị lỗi (4)"]
+    assert texts.count("Cả thư mục data/documents") == 3
+    assert "loan_*policy*.pdf" in texts
+    for age, job_id in [
+        ("vừa xong", "a"), ("5 phút trước", "b"), ("3 giờ trước", "c"), ("2 ngày trước", "d")
+    ]:
+        assert f"{age} · Ingest failed (job_id={job_id})" in texts
+
+
+def test_no_failed_jobs_no_list(page, server):
+    server.failed = []
+    log_in(page)
+
+    assert not page.sidebar.expander
+
+
+def test_other_users_see_no_failed_jobs_and_the_page_asks_only_once(page, server):
+    log_in(page)
+    ask(page, "one")
+    ask(page, "two")
+
+    assert not page.sidebar.expander
+    assert not page.error
+    assert server.paths.count("/api/v1/failed-jobs") == 1
+
+
+def test_the_next_person_to_log_in_may_be_an_admin(page, server):
+    log_in(page)
+    click(page, "Đăng xuất")
+    server.failed = [failed_job("a")]
+    log_in(page, "admin@example.com")
+
+    assert page.sidebar.expander
+
+
+def test_retrying_a_failed_job_waits_for_it_and_updates_the_list(page, server):
+    server.failed = [failed_job("a"), failed_job("b", "loan.pdf")]
+    result = {"files": 1, "chunks": 7, "indexed_chunks_total": 42}
+    server.retried_job = {"id": "new-job", "status": "done", "result": result}
+    log_in(page)
+
+    page.button(key="retry-b").click().run()
+
+    assert not page.exception
+    assert "/api/v1/failed-jobs/b/retry" in server.paths
+    assert "1 tệp, 7 đoạn (tổng cộng 42)" in [item.value for item in page.sidebar.success]
+    assert [item.label for item in page.sidebar.expander] == ["Lần nạp bị lỗi (1)"]
+    assert "loan.pdf" not in sidebar_texts(page)
+
+    ask(page, "one")  # the outcome is shown once
+
+    assert "1 tệp, 7 đoạn (tổng cộng 42)" not in [item.value for item in page.sidebar.success]
+
+
+def test_a_retry_that_fails_again_says_why(page, server):
+    server.failed = [failed_job("a", "gone.pdf")]
+    error = "Document path was not found"
+    server.retried_job = {"id": "new-job", "status": "failed", "error": error}
+    log_in(page)
+    click(page, "Thử lại")
+
+    assert [item.value for item in page.error] == [f"Nạp tài liệu thất bại: {error}"]
+
+
+def test_a_retry_refused_by_a_full_queue_keeps_the_job_on_the_list(page, server):
+    server.failed = [failed_job("a")]
+    server.retry_status = 503
+    log_in(page)
+    click(page, "Thử lại")
+
+    assert "Máy chủ đang bận" in page.error[0].value
+    assert page.sidebar.expander
+
+
+def test_chat_works_when_the_failed_jobs_cannot_be_read(page, server):
+    server.failed, server.failed_status = [failed_job("a")], 503
+    log_in(page)
+    ask(page, "one")
+
+    assert any("Không xem được các lần nạp bị lỗi" in text for text in sidebar_texts(page))
+    assert shown(page) == ["one", "Answer to: one"]

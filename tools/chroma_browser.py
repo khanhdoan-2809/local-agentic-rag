@@ -73,8 +73,8 @@ if st.sidebar.button("Reload from disk", help="Read again after an ingest"):
 # Opening a missing path would create an empty index, so check first.
 if not (Path(path) / "chroma.sqlite3").exists():
     st.info(
-        f"No Chroma index at `{path}` yet. Run `uv run local-rag ingest`, "
-        "then press **Reload from disk**."
+        f"No Chroma index at `{path}` yet. Ingest documents in the chat UI "
+        "(**Nạp tài liệu**), then press **Reload from disk**."
     )
     st.stop()
 

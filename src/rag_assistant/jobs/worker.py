@@ -2,16 +2,16 @@
 
 It is the ONLY code that writes to the index, so there must be exactly one:
 - INGEST_WORKER=thread (default): a thread inside the API process.
-- INGEST_WORKER=external: its own process (`local-rag worker`, the `worker`
-  service in Docker). Then the API only reads the index, and several API
+- INGEST_WORKER=external: its own process (rag_assistant/worker.py, the
+  `worker` service in Docker). Then the API only reads the index, and several API
   processes are safe.
 
 Why exactly one: embedded Chroma supports one writing process, and
 requeue_abandoned() at startup assumes no other worker is in the middle of
 a job. Jobs run in order, so two ingests never race each other either.
 
-While it runs, the worker keeps a heartbeat in the queue. `local-rag ingest`
-checks it: with a worker running it queues a job instead of writing itself.
+While it runs, the worker keeps a heartbeat in the queue, for the metrics and
+the IngestWorkerDown alert.
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ class IngestWorker:
         root = self.ingestion.settings.documents_path.resolve()
 
         try:
-            # Start from the newest index: the CLI may have ingested meanwhile.
+            # Start from the newest index, in case another process changed it.
             self.index_sync.ensure_fresh()
 
             summary = self.ingestion.ingest((root / job.relative_path).resolve())
@@ -157,8 +157,7 @@ class IngestWorker:
         try:
             self.queue.worker_heartbeat(3 * self.heartbeat_seconds)
         except Exception:
-            # Redis down: run() logs that already. The mark lapses meanwhile,
-            # and the CLI refuses to write while it cannot reach Redis.
+            # Redis down: run() logs that already. The mark lapses meanwhile.
             logger.debug("Could not renew the worker heartbeat", exc_info=True)
 
     def _beat_until(self, done: threading.Event) -> None:
@@ -218,7 +217,7 @@ class IngestWorker:
 
 
 def run_worker_process(worker: IngestWorker, metrics_port: int = 0) -> None:
-    """`local-rag worker`: run until Ctrl+C or SIGTERM (`docker stop`).
+    """`python -m rag_assistant.worker`: run until Ctrl+C or SIGTERM (`docker stop`).
 
     On the signal the current job finishes first. If the process is killed
     anyway (Docker sends SIGKILL after stop_grace_period), the job stays

@@ -14,8 +14,9 @@ variable "instance_type" {
 }
 
 variable "github_repo" {
-  type    = string
-  default = "khanhdoan-2809/local-agentic-rag"
+  type        = string
+  default     = "khanhdoan-2809@160370780/local-agentic-rag@1479638414"
+  description = "The repo that may deploy, as GitHub names it in the OIDC login: owner@id/repo@id"
 }
 
 variable "bedrock_model_id" {

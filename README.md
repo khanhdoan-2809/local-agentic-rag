@@ -91,13 +91,13 @@ uv sync --extra dev          # .venv with the exact versions in uv.lock
 Copy-Item .env.example .env
 ```
 
-The API and the `local-rag` commands need Redis: they stop at once without `REDIS_URL`. `.env.example` sets it, so just start Redis:
+The API needs Redis: it stops at once without `REDIS_URL`. `.env.example` sets it, so just start Redis:
 
 ```powershell
 docker compose up -d redis
 ```
 
-The API also needs a login, so it needs two more settings in `.env`. The `local-rag` commands below work without them.
+The API also needs a login, so it needs two more settings in `.env`:
 
 - **`JWT_SECRET`** signs the login tokens (at least 32 bytes):
 
@@ -109,16 +109,16 @@ The API also needs a login, so it needs two more settings in `.env`. The `local-
 
 You add the tables and the first user by hand: see [User accounts database](#user-accounts-database).
 
-Put your files in `data/documents/`, then:
+Put your files in `data/documents/`. Then start the [API](#run-the-api) and the [chat UI](#chat-ui), log in as an admin and click **Nạp tài liệu** to index them. Indexing and asking questions work only through the web.
+
+For development:
 
 ```powershell
-local-rag ingest                                   # index documents
-local-rag ask "What documents are required for a loan application?"
-local-rag eval                                     # check retrieval quality
-local-rag eval --compare data/evaluation/baseline.json   # what changed since the baseline
 ruff check .                                       # lint
 pyright                                            # type-check
 pytest                                             # run tests
+python tools/evaluate.py                           # check retrieval quality (ingest first)
+python tools/evaluate.py --compare data/evaluation/baseline.json   # what changed since the baseline
 ```
 
 `tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
@@ -140,6 +140,8 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
 | `POST /api/v1/ingest` | Admin | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
+| `GET /api/v1/failed-jobs` | Admin | Every admin's failed ingest jobs, newest first (at most 50). Not rate-limited. See [Failed jobs](#failed-jobs-dead-letter-list) |
+| `POST /api/v1/failed-jobs/{job_id}/retry` | Admin | Queue a new job for the same path. Answers **202** with the new job, like ingest. **404** when the job is not on the list, **503** when the queue is full |
 | `POST /api/v1/chat` | Yes | Ask a question |
 | `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [List conversations](#list-conversations) |
 | `POST /api/v1/auth/login` | No | Email and password for a 15-minute access token and a refresh token. Needs the [accounts database](#user-accounts-database) |
@@ -266,14 +268,14 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/jobs/$($job.id)" -Headers $
 
 The `worker` service runs the job. It loads the embedding model on its first job (about 2 GB more RAM). Follow it with `docker compose logs -f worker`. It also serves its own `/metrics` on port 9101 inside the Docker network (not published to your machine); with `--profile monitoring`, Prometheus scrapes it and Loki keeps its logs.
 
-To look at the queue, or at jobs that failed: `docker compose exec worker python -m rag_assistant.cli jobs stats` (see [Failed jobs](#failed-jobs-dead-letter-list)).
+To look at the queue, see [Redis keys](#redis-keys). For jobs that failed, see [Failed jobs](#failed-jobs-dead-letter-list).
 
 On the first start, the API downloads about 3 GB of models into the `hf-cache` volume while it warms up. This can take a long time (about 25 minutes in one test); later starts take about 35–40 s. Follow it with `docker compose logs -f api` and wait for `Warm-up finished`.
 
-The `local-rag` command is not installed in the API image. To run the CLI inside the container, use `python -m rag_assistant.cli`:
+To check the retrieval quality of the index in Docker:
 
 ```powershell
-docker compose exec api python -m rag_assistant.cli eval
+docker compose exec api python tools/evaluate.py
 ```
 
 ## Response time
@@ -323,7 +325,6 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU), each question in a new chat, ans
 Where to see the times (for developers; the chat UI and the `/api/v1/chat` response don't show them):
 
 - **Logs:** the `Chat completed` line has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
-- **CLI:** `local-rag ask "..."` prints a `Timings:` list and the total. The first question after the CLI starts also includes loading the models.
 - **Grafana:** **Average time per step** lists the steps slowest first, over the selected time range. **p95 step latency** shows them over time (see [Monitoring](#monitoring)). Startup warm-up adds one `llm` call, and a question asked while the models are still loading makes `embed` and `rerank` look slow.
 
 ### Long chats
@@ -428,11 +429,12 @@ Each answer shows:
 - a status line: **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache), time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
 - **Các bước xử lý** (activities): what the agent did (searches and their queries, or a direct reply to small talk).
 
-The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. Its buttons:
+The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. Its controls:
 
-| Button | User | Admin |
+| Control | User | Admin |
 |---|---|---|
 | **Nạp tài liệu** (ingest documents) | Refused with a message | Indexes `data/documents`. The page waits up to 200 seconds; a longer job goes on in the worker |
+| **Lần nạp bị lỗi** (failed ingests), each with **Thử lại** (retry) | Not shown | Shown only when a job has [failed](#failed-jobs-dead-letter-list). A retry waits for its result like an ingest does |
 | **Cuộc trò chuyện mới** (new conversation) | Yes | Yes |
 | **Đăng xuất** (log out) | Yes | Yes |
 
@@ -466,7 +468,7 @@ A read-only page to inspect the local Chroma index (`CHROMA_PATH`): chunks per f
 uv run --extra ui streamlit run tools/chroma_browser.py --server.port 8502
 ```
 
-It opens the files directly (Chroma runs embedded, there is no server), so it shows the index the CLI writes, not the Docker `chroma-data` volume. Press **Reload from disk** after an ingest.
+It opens the files directly (Chroma runs embedded, there is no server), so it shows the index of an API that runs on your machine, not the Docker `chroma-data` volume. Press **Reload from disk** after an ingest.
 
 ## Rate limiting
 
@@ -561,7 +563,7 @@ The API runs as **one process** by default (`WEB_CONCURRENCY=1` in the Dockerfil
 | Models (embedder, reranker) | Each process loads its own copy (GBs of RAM) |
 | BM25 index, Chroma vector index | Each process keeps an in-memory copy of the files |
 
-When another process changes the index (the `worker` service, or `local-rag ingest` when no worker is running), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
+When another process changes the index (the `worker` service), it publishes the new index version. Before each chat the API compares versions (one Redis GET) and reloads its copies only when they differ. Without that, the API kept searching the old index until restart: embedded Chroma loads its vector index into each process, and a second process's new vectors are not in that copy.
 
 More API processes are possible with `INGEST_WORKER=external` (as in `docker-compose.yml`): then only the separate worker writes to Chroma, and the API only reads. Set `WEB_CONCURRENCY` on the `api` service. Each extra process loads the models again (GBs of RAM), and `MAX_CONCURRENT_CHATS` counts per process. With `INGEST_WORKER=thread` the API refuses to start when `WEB_CONCURRENCY` > 1, because every process would get its own writer.
 
@@ -582,12 +584,12 @@ flowchart LR
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`local-rag worker`, the `worker` service in Docker) |
+| `INGEST_WORKER` | `thread` | `thread`: the API runs the worker in a background thread (simple, one process). `external`: a separate process runs it (`python -m rag_assistant.worker`, the `worker` service in Docker) |
 | `WEB_CONCURRENCY` | `1` | API processes (read by uvicorn). More than 1 needs `INGEST_WORKER=external` |
 | `MAX_QUEUED_JOBS` | `20` | Jobs that may wait in the queue. One more gets **503** + `Retry-After: 30`. 0 = no limit |
-| `WORKER_METRICS_PORT` | `9101` | Port of `local-rag worker`'s own `/metrics` (job counters and durations). 0 = off. Unused in `thread` mode: the API's `/metrics` has them |
+| `WORKER_METRICS_PORT` | `9101` | Port of the separate worker's own `/metrics` (job counters and durations). 0 = off. Unused in `thread` mode: the API's `/metrics` has them |
 
-**Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time. `local-rag ingest` keeps to that rule too: see [the CLI and the worker](#the-cli-and-the-worker).
+**Exactly one worker.** It is the only code that writes to the index, and embedded Chroma supports one writing process. Two ingests never run at the same time.
 
 ### Queue features at a glance
 
@@ -604,10 +606,10 @@ The queue is five Redis keys and one worker. This is everything it does; the sec
 | | Crash recovery | Jobs left in the claimed list go back to the front of the queue when a worker starts (at-least-once delivery) |
 | | Poison jobs | A job that kills the worker 3 times is marked `failed` instead of looping forever |
 | | Errors | A job that raises an error is `failed` at once (not retried). Its `error` gives the job ID to find in the worker log, not internal details |
-| | Dead-letter list | Jobs that raised or were given up go on a list of failures a human must look at: `local-rag jobs failed`, then `local-rag jobs retry <id>` |
-| One writer | Exactly one worker | Only the worker writes the index. It runs in the API (`INGEST_WORKER=thread`) or as `local-rag worker` (`external`) |
+| | Dead-letter list | Jobs that raised or were given up go on a list of [failures a human must look at](#failed-jobs-dead-letter-list) |
+| One writer | Exactly one worker | Only the worker writes the index. It runs in the API (`INGEST_WORKER=thread`) or as its own process (`external`) |
 | | Startup guards | The API refuses to start in a setup with two writers (`thread` with `WEB_CONCURRENCY` > 1) |
-| | Worker heartbeat | `rag:jobs:worker` tells `local-rag ingest` that a worker is alive, so the CLI queues a job instead of writing the index itself |
+| | Worker heartbeat | `rag:jobs:worker` shows that a worker is alive. The metrics and the `IngestWorkerDown` alert use it |
 | | Safe to run twice | Stable chunk IDs, upsert then delete stale chunks, and an index version from a content hash: running a job again gives the same index |
 | | Other processes see the change | After each job the index version is published in Redis; API processes notice it and reload before their next chat |
 | Load protection | Queue limit | At most `MAX_QUEUED_JOBS` (20) waiting jobs. The next request gets **503** + `Retry-After: 30` |
@@ -646,22 +648,27 @@ docker compose exec redis redis-cli ZRANGE rag:jobs:failed 0 -1 WITHSCORES
 
 A job that **raised an error** or was **given up** (it stopped the worker 3 times) goes on the dead-letter list: failures a human must look at. A job whose file was deleted before it ran (`Document path was not found`) does not: the client already got the error, and retrying cannot bring the file back. The job record and its list entry are saved in one atomic step, so they never disagree.
 
-```bash
-local-rag jobs stats            # waiting, running, oldest wait, worker heartbeat, failed (JSON)
-local-rag jobs failed           # ID, failed at, attempts, path, error, newest first (JSON)
-local-rag jobs retry <job_id>   # queue a NEW job for the same path
+Admins see them in the sidebar of the [chat page](#chat-ui), under **Lần nạp bị lỗi**, and can retry each one there. The dashboard only counts them. The same through the API (`$h` comes from [Log in](#log-in)):
+
+```powershell
+$failed = (Invoke-RestMethod -Uri http://localhost:8000/api/v1/failed-jobs -Headers $h).jobs
+$failed | Format-Table id, relative_path, attempts, error
+Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/v1/failed-jobs/$($failed[0].id)/retry" -Headers $h
 ```
 
-In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
+Find out why it failed before you retry: search its `job_id` in the [job_id box](#ingest-jobs) of the dashboard.
 
-`retry` takes the job off the list and queues a new job for the same client and path. The old job stays `failed` as history. Find out why it failed first: search its `job_id` in the [job_id box](#ingest-jobs) of the dashboard.
+- **A retry is a new job.** It belongs to the admin who asked for it, so they can follow it. The old job leaves the list and stays `failed` as history.
+- **Two retries at once queue one job.** The second one gets a 404.
+- **When the queue is full,** the retry is refused (503) and the job stays on the list.
+- **When the file is gone,** the new job fails with `Document path was not found` and does not come back on the list.
 
 ### Not built yet
 
 - **Job timeout.** A job that hangs blocks the only worker. It now shows on the dashboard and fires `IngestJobHung`, but nothing stops it (see the last row of the table below).
 - **Retries for errors.** Only crashes are retried; a job that raises an error fails at once and goes on the [dead-letter list](#failed-jobs-dead-letter-list).
 - **Alert notifications.** Alerts show in Prometheus only: no Alertmanager, Slack or email yet.
-- **Writer lease.** A worker that *starts* while `local-rag ingest` indexes in its own process becomes a second writer. A lock in Redis would close that gap.
+- **Writer lease.** Nothing stops you from starting a second worker, which would be a second writer. A lock in Redis would close that gap.
 - **One Redis.** No failover: while Redis is down, ingest is down. Chat keeps working, because the caches fail open.
 - **More than one worker.** It needs a shared vector store first. Another queue (SQS, RabbitMQ, Kafka) would not help: the one-writer limit comes from embedded Chroma, not from Redis.
 
@@ -678,7 +685,6 @@ In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
 | Worker killed mid-job (crash, out of memory) | The job stays *claimed*. The next worker start puts it back at the front of the queue and runs it again (`attempts` = 2). Running ingest twice is safe: unchanged files are skipped |
 | A job that kills the worker every time | After 3 attempts it is marked `failed` (outcome `gave_up`) and goes on the dead-letter list, instead of looping forever |
 | Redis crashes (killed, power loss) | Redis logs every write to its append-only file (AOF) and syncs it to disk every second, so at most about 1 s of jobs is lost. Snapshots alone could lose up to 60 s (dev) or an hour (prod) |
-| `local-rag ingest` while a worker runs | The CLI queues a job for the worker and waits, instead of writing to the index itself |
 | Worker hangs (stuck, not crashed) | Visible, not fixed: `rag_jobs_current_run_seconds` keeps climbing and `IngestJobHung` fires after 30 min. The job stays `running` until the worker restarts (no job timeout). The heartbeat cannot show it: it comes from its own thread and keeps going while a job hangs |
 
 **Redis eviction.** Redis runs with `--maxmemory-policy volatile-lru`: when it is full, it evicts only keys that have a TTL (caches, chat sessions, rate-limit counters). The queue has no TTL, so it is never evicted, and neither are the records of jobs that are waiting or running: they get their TTL only when they finish (kept 7 days). Otherwise a full Redis could evict a waiting job's record, and the worker would drop the job without a trace. With `allkeys-lru`, a full Redis could drop the queue itself. The queue's size limit also caps how much of Redis the jobs can use.
@@ -688,19 +694,6 @@ In Docker: `docker compose exec worker python -m rag_assistant.cli jobs failed`.
 ```bash
 sh deploy/redis-enable-aof.sh
 ```
-
-### The CLI and the worker
-
-`local-rag ingest` would be a second writer if it indexed while the worker is busy. So while a worker runs, it keeps a **heartbeat** in Redis: the key `rag:jobs:worker`, renewed every 2 s from its own thread, with a 6 s TTL. A worker that is killed cannot delete it, so it lapses by itself; a clean stop deletes it at once. The CLI checks it first:
-
-| Situation | What `local-rag ingest` does |
-|---|---|
-| A worker is running | Queues a job for it (client `cli`), waits, and prints the worker's result. Ctrl+C stops waiting; the job still runs |
-| No worker is running | Indexes in its own process, as before. Nothing else is writing |
-| Redis unreachable | Refuses. It cannot tell whether a worker is writing right now (fails closed, like the queue) |
-| The worker stops while the CLI waits | Exits with an error. The job stays queued and runs when a worker starts again |
-
-One limit: a worker that *starts* while the CLI is already indexing in its own process becomes a second writer; a writer lock (lease) in Redis would close that gap.
 
 ## Monitoring
 
@@ -779,8 +772,8 @@ With the worker stopped, two alerts fire: `IngestWorkerDown` (no heartbeat in Re
 | Depth ↑, worker up and busy ~100%, duration normal (`IngestQueueStuck`) | More work than one worker can do | Not more workers (one Chroma writer). Faster ingest (bigger `EMBEDDING_BATCH_SIZE`, a faster model), or ingest off-peak |
 | Current run ↑ for 30 min, no new worker logs (`IngestJobHung`) | Hung job | Restart the worker. The job goes back to the queue with `attempts + 1` |
 | Retries ↑ | Worker killed mid-job (out of memory, a deploy longer than `stop_grace_period`) | Check container restarts and memory; raise the grace period if deploys cause it |
-| `outcome="gave_up"` | Poison file (it crashes the parser every time) | `local-rag jobs failed`, inspect the file, fix or remove it |
-| `outcome="error"` ↑ (`IngestJobsFailing`) | Embedder, Chroma or disk problem | Worker logs for that `job_id`, then `local-rag jobs retry <id>` once fixed |
+| `outcome="gave_up"` | Poison file (it crashes the parser every time) | Find the file in the [failed jobs](#failed-jobs-dead-letter-list), fix or remove it |
+| `outcome="error"` ↑ (`IngestJobsFailing`) | Embedder, Chroma or disk problem | Worker logs for that `job_id`, then [retry the job](#failed-jobs-dead-letter-list) once fixed |
 | Dropped jobs > 0 | Job records evicted: Redis is full | Check Redis memory; raise `maxmemory` |
 | Queue readable = 0 (`IngestQueueUnreadable`) | Redis down | Ingest already answers 503; fix Redis |
 | `MetricsTargetDown` | API or worker container down, or Prometheus cannot reach it | `docker compose ps`; http://localhost:9090/targets shows the error |
@@ -794,7 +787,7 @@ Run `docker compose --profile monitoring up -d --build` first. Last run: 2026-12
 | `docker compose stop worker`, then queue 3 ingests | Queued 3, oldest wait climbs, worker down, `IngestWorkerDown` fires after 2 min | As expected, plus `MetricsTargetDown` for the worker's own target |
 | `docker compose start worker` | Queued drains to 0; throughput shows 3 `done` | Drained in about 10 s; each job had waited about 3 min |
 | Queue a big file, `docker compose kill worker` mid-job, start it | Retries +1, the job has `attempts: 2`, then `done` | As expected; the worker logs "Requeued jobs left unfinished" on start |
-| Ingest a corrupt PDF | `outcome="error"`, dead-letter list 1, `local-rag jobs failed` lists it | As expected. `jobs retry` queued a new job (it failed again: same file). With 2 of 6 jobs failed, `IngestJobsFailing` fired too |
+| Ingest a corrupt PDF | `outcome="error"`, dead-letter list 1 | As expected. A second try with the same file failed too. With 2 of 6 jobs failed, `IngestJobsFailing` fired too |
 | `docker compose stop redis` | `rag_jobs_queue_up` 0, `IngestQueueUnreadable` fires, `/health` still answers fast | `/health` in about 5 ms, `/metrics` in about 8 ms. After the restart the dead-letter entry was still there (AOF) |
 
 `IngestQueueStuck` (15 min) and `IngestJobHung` (30 min) take too long to fire in a quick run.
@@ -927,8 +920,8 @@ All files are in `infra/`, one file per kind of resource:
 | `iam.tf` | The server's role: call **one** Bedrock model (`bedrock:InvokeModel` on `bedrock_model_id` only) and accept SSM commands |
 | `network.tf` | Security group: ports 80 and 443 are open to everyone. SSH, the API (`8000`) and the UI (`8501`) are closed |
 | `rds.tf`, `admin.tf` | For the [admin portal](docs/plans/admin-portal-implementation-plan.md): the accounts database (PostgreSQL 17 on RDS), the admin server, and a fixed IP address for each server |
-| `tests/` | `terraform test`: checks the database settings and the open ports against a fake AWS |
-| `github_oidc.tf` | The `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to this one server. It uses the account's GitHub OIDC provider, which it reads but does not create: an account has only one, shared by all projects |
+| `tests/` | `terraform test`: checks the database settings, the open ports and the GitHub login rule against a fake AWS |
+| `github_oidc.tf` | The `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to the chat and admin servers. It uses the account's GitHub OIDC provider, which it reads but does not create: an account has only one, shared by all projects |
 | `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`, `bedrock_model_id`), outputs, the Terraform and provider versions (`~> 6.0`), and where the state lives (S3) |
 | `.terraform.lock.hcl` | The exact provider version and its checksums, like `uv.lock`. Committed. `terraform init -upgrade` moves it to a newer 6.x |
 
@@ -960,6 +953,12 @@ Create `infra/terraform.tfvars` (git-ignored) with your public IP:
 
 ```hcl
 my_ip = "1.2.3.4/32"
+```
+
+If you deploy from your own fork, set `github_repo` there too, and change the expected value in `infra/tests/main.tftest.hcl`. GitHub puts ID numbers in the login name (`owner@id/repo@id`). This command shows yours, after `repo:`:
+
+```powershell
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
 ```
 
 Then:
@@ -1052,7 +1051,7 @@ Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` f
 
 | Symptom | Cause |
 |---|---|
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The run is not from a `v*` tag, or the job lost `id-token: write` |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The run is not from a `v*` tag, the job lost `id-token: write`, `github_repo` in Terraform is not the name GitHub sends (see [step 1](#1-create-the-aws-resources)), or that change was not applied yet |
 | `terraform plan` fails on `data.aws_iam_openid_connect_provider.github` | The account has no GitHub OIDC provider yet: create it once (see [step 1](#1-create-the-aws-resources)) |
 | `start-session`: target not connected | The server is still booting (wait ~2 minutes) |
 | `denied` on `docker compose pull` | A GHCR package is still private |
@@ -1127,15 +1126,15 @@ src/rag_admin/      # ADMIN project
 └── config.py       # Its settings from .env
 src/rag_assistant/  # USER project
 ├── api/            # The chat API: routes, request and response bodies
-├── cli.py          # local-rag commands (ingest, ask, eval, worker, jobs)
 ├── application.py  # Builds and wires every component once
+├── worker.py       # Starts the ingest worker as its own process
 ├── config.py       # Its settings from .env
 ├── models.py       # Data types (chunks, sources, results)
 ├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
-├── agent/          # Agent loop (a LangGraph graph), tool calling, Ollama client, chat memory in Redis, small talk
+├── agent/          # Agent loop (a LangGraph graph), prompts, citation checks, tool calling, Ollama client, chat memory in Redis, small talk
 ├── cache/          # Caching in Redis
 ├── jobs/           # Ingest job queue in Redis, dead-letter list, the ingest worker, queue stats sampler
 └── security/       # Rate limiting, concurrent-chat limit
@@ -1147,12 +1146,12 @@ src/rag_shared/     # Used by both
 ├── config.py       # Reads .env; the settings both read the same way
 └── interfaces.py   # Protocol: Cache
 ui/                 # Streamlit chat page (own Dockerfile)
-tools/              # Dev tools: chroma_browser.py (index browser), load_test.py, stub_server.py, export_openapi.py
+tools/              # Dev tools: chroma_browser.py (index browser), evaluate.py (retrieval eval), load_test.py, stub_server.py, export_openapi.py
 docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
 docs/adr/           # Why we decided things
 data/
 ├── documents/      # Your files
-├── evaluation/     # Test questions for `local-rag eval`
+├── evaluation/     # Test questions for tools/evaluate.py
 └── chroma/         # Local vector database
 monitoring/         # Prometheus (+ alerts.yml), Loki, Alloy and Grafana configs + dashboard
 infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC, admin server, RDS
@@ -1162,10 +1161,10 @@ docs/images/        # Screenshots for this README
 
 ## Good to know
 
-- Models download once (when the API first starts, or on the first CLI command that needs them), then run locally.
+- Models download once (when the API or the worker first needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
 - Chat history is in Redis: kept across restarts, deleted after `SESSION_TTL_SECONDS` unused. The BM25 index is rebuilt from Chroma at startup and after every ingest.
-- `local-rag eval` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
+- `tools/evaluate.py` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
 - `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, type-check, Docker builds and Terraform checks, but not `pytest`: see [CI](#ci).

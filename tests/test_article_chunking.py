@@ -1,9 +1,20 @@
 from __future__ import annotations
 
+import pytest
 from fakes import build_app, make_settings
 
+from rag_assistant.config import _chunk_by_from_env
 from rag_assistant.ingestion import chunk_by_article, chunk_documents
 from rag_assistant.models import Chunk, RawDocument
+
+
+def test_chunk_by_is_validated(monkeypatch):
+    monkeypatch.setenv("CHUNK_BY", "Article")
+    assert _chunk_by_from_env() == "article"
+
+    monkeypatch.setenv("CHUNK_BY", "sentence")
+    with pytest.raises(ValueError, match="CHUNK_BY"):
+        _chunk_by_from_env()
 
 
 def _law(*pages: str) -> list[RawDocument]:
