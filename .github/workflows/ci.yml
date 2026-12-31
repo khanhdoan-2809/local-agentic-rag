@@ -77,6 +77,59 @@ jobs:
             "$POSTGRES_ID" psql -q -U postgres -d rag -f - < deploy/create-db-users.sql
       - run: pytest -rs
 
+  portal:
+    name: Admin portal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rag
+          POSTGRES_PASSWORD: ci-master
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d rag"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_TEST_URL: postgresql://postgres:ci-master@127.0.0.1:5432/postgres
+    defaults:
+      run:
+        working-directory: admin-ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: The types match docs/openapi-admin.json
+        run: |
+          npm run types
+          git diff --exit-code src/api/schema.d.ts
+      - run: npm run check
+      - run: npm test
+      # The rest runs the portal against the real admin API.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Install the versions in uv.lock, with CPU-only torch
+        working-directory: .
+        run: |
+          pip install uv==0.13.7
+          uv export --locked --extra dev --no-emit-project --no-hashes -o locked.txt
+          uv pip install --system --torch-backend cpu -c locked.txt -e ".[dev]"
+      - name: Create the database users
+        working-directory: .
+        env:
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+          RAG_OWNER_PASSWORD: ci-owner
+          RAG_ADMIN_PASSWORD: ci-admin
+          RAG_CHAT_PASSWORD: ci-chat
+        run: |
+          docker exec -i -e RAG_OWNER_PASSWORD -e RAG_ADMIN_PASSWORD -e RAG_CHAT_PASSWORD \
+            "$POSTGRES_ID" psql -q -U postgres -d rag -f - < deploy/create-db-users.sql
+      - run: npm run e2e
+
   docker:
     name: Docker build (${{ matrix.image }})
     runs-on: ubuntu-latest
@@ -86,9 +139,15 @@ jobs:
         include:
           - { image: api, context: . }
           - { image: ui, context: ui }
+          - { image: admin-ui, context: admin-ui }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build ${{ matrix.context }}
+      - run: docker build -t ${{ matrix.image }} ${{ matrix.context }}
+      - name: The settings of the admin server make a valid Caddy configuration
+        if: matrix.image == 'admin-ui'
+        run: |
+          docker run --rm -e SITE_ADDRESS=admin.example.com -e ROUTE53_ZONE_ID=Z0 \
+            -e CERTIFICATE_IMPORT=dns_certificate admin-ui caddy validate --config /etc/caddy/Caddyfile
 
   terraform:
     name: Terraform

@@ -1,0 +1,78 @@
+# The admin portal and the admin API at one address, so the login cookie is
+# first-party and no CORS is needed.
+#
+# Locally: http://localhost:8080. On the server SITE_ADDRESS is the host name,
+# and CERTIFICATE_IMPORT=dns_certificate, because that server is closed to the
+# internet and Let's Encrypt can only check it over DNS.
+{
+	admin off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+		}
+	}
+}
+
+(dns_certificate) {
+	tls {
+		dns route53 {
+			region {$AWS_REGION:ap-southeast-1}
+			hosted_zone_id {$ROUTE53_ZONE_ID}
+		}
+	}
+}
+
+(no_certificate) {
+}
+
+{$SITE_ADDRESS::8080} {
+	import {$CERTIFICATE_IMPORT:no_certificate}
+
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), geolocation=(), microphone=()"
+		Cross-Origin-Opener-Policy same-origin
+		-Server
+	}
+
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000"
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy {$ADMIN_API:admin-api:8001}
+	}
+
+	root * /srv
+	encode zstd gzip
+
+	# Their names change with their content.
+	handle /assets/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Every address of the portal, such as /users, is the same page.
+	handle {
+		header Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output stderr
+		format filter {
+			request>headers delete
+			resp_headers delete
+			request>uri query {
+				delete q
+			}
+		}
+	}
+}

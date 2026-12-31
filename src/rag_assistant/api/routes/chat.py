@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from functools import partial
 
 from fastapi import APIRouter
 
@@ -18,6 +19,8 @@ from rag_shared.observability import (
     record_chat_failure,
 )
 
+from ...agent import InvalidQuestion
+from ...usage import LLMUsage, count_into
 from .. import dependencies
 from ..dependencies import ChatSlot, Client
 from ..schemas import ChatRequest, ChatResponse
@@ -53,13 +56,17 @@ def chat(
     session_id = request.session_id or str(uuid.uuid4())
 
     timeout_seconds = application.settings.request_timeout_seconds
+    usage = LLMUsage()
+    record_usage = partial(
+        application.usage_log.record, uuid.UUID(client), application.settings.chat_model
+    )
 
     # Another process may have ingested since: reload before answering.
     application.index_sync.ensure_fresh()
 
     try:
 
-        with deadline(timeout_seconds):
+        with count_into(usage), deadline(timeout_seconds):
             result = application.agent.run(
                 request.message,
                 f"{client}:{session_id}"
@@ -73,6 +80,7 @@ def chat(
         )
 
         record_chat_failure(reason)
+        record_usage("timeout", usage)
 
         logger.warning(
             "Chat timed out",
@@ -91,9 +99,10 @@ def chat(
             detail=f"Request timed out: {reason} (request_id={get_request_id()})"
         ) from exc
 
-    except ValueError as exc:
+    except InvalidQuestion as exc:
 
         record_chat_failure("rejected")
+        record_usage("rejected", usage)
 
         logger.warning(
             "Chat rejected",
@@ -113,6 +122,7 @@ def chat(
     except Exception as exc:
 
         record_chat_failure("error")
+        record_usage("error", usage)
 
         logger.error(
             "Chat failed",
@@ -136,6 +146,7 @@ def chat(
     cache_hit = "answer_cache_hit" in actions
 
     record_chat(cache_hit)
+    record_usage("ok", usage, cache_hit)
 
     # Lengths and counts only: never the question or answer text.
     logger.info(

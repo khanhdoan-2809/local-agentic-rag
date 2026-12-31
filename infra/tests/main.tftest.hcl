@@ -51,6 +51,60 @@ run "defaults" {
   }
 }
 
+run "without_a_domain_the_admin_server_may_not_touch_dns" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_role_policy.admin_certificate) == 0
+    error_message = "No DNS rights before there is a domain."
+  }
+}
+
+run "the_admin_server_writes_one_dns_record" {
+  command = plan
+
+  variables {
+    admin_host      = "admin.example.com"
+    route53_zone_id = "Z123"
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.admin_certificate[0].policy).Statement :
+      statement if statement.Action == "route53:ChangeResourceRecordSets"
+      ] == [{
+        Effect   = "Allow"
+        Action   = "route53:ChangeResourceRecordSets"
+        Resource = "arn:aws:route53:::hostedzone/Z123"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.admin.example.com"]
+            "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
+          }
+        }
+    }]
+    error_message = "Only the record for the certificate, or the admin server could move the whole domain."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.admin_certificate[0].policy).Statement :
+      statement.Resource != "*" && !strcontains(statement.Action, "*")
+    ])
+    error_message = "Every DNS right names its action and its zone."
+  }
+}
+
+run "dns_rights_need_the_host_name" {
+  command = plan
+
+  variables {
+    route53_zone_id = "Z123"
+  }
+
+  expect_failures = [aws_iam_role_policy.admin_certificate]
+}
+
 run "admin_portal_cannot_be_public" {
   command = plan
 

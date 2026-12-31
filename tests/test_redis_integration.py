@@ -560,9 +560,12 @@ def test_retrying_a_dead_letter_on_redis(redis_client, prefix):
     queue = RedisJobQueue(redis_client, namespace=prefix)
     old = Job.new("alice", "a.md")
     fail_into_dead_letter(queue, old)
+    listed = queue.find_dead_letter(old.id)
+    assert listed is not None and listed.relative_path == "a.md"
 
     new = queue.retry_dead_letter(old.id, "bob")
 
+    assert queue.find_dead_letter(old.id) is None  # its record is still there
     assert new is not None and new.client == "bob" and new.relative_path == "a.md"
     assert queue.dead_letters() == []
     assert queue.retry_dead_letter(old.id, "bob") is None

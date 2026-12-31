@@ -15,6 +15,9 @@ class Permission(StrEnum):
     CONVERSATIONS_OWN = "conversations:own"
     JOBS_OWN = "jobs:own"
     CORPUS_MANAGE = "corpus:manage"
+    USERS_MANAGE = "users:manage"
+    AUDIT_READ = "audit:read"
+    USAGE_READ = "usage:read"
 
 
 _USER_PERMISSIONS = frozenset(
@@ -23,7 +26,13 @@ _USER_PERMISSIONS = frozenset(
 
 ROLE_PERMISSIONS = {
     Role.USER: _USER_PERMISSIONS,
-    Role.ADMIN: _USER_PERMISSIONS | {Permission.CORPUS_MANAGE},
+    Role.ADMIN: _USER_PERMISSIONS
+    | {
+        Permission.CORPUS_MANAGE,
+        Permission.USERS_MANAGE,
+        Permission.AUDIT_READ,
+        Permission.USAGE_READ,
+    },
 }
 
 

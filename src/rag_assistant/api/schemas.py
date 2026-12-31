@@ -94,3 +94,9 @@ class LoginResponse(AccessTokenResponse):
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=200)
+
+
+class StatusResponse(BaseModel):
+    indexed_chunks: int = Field(description="0 until the first ingest")
+    chat_model: str
+    embedding_model: str

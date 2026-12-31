@@ -26,6 +26,10 @@ COPY --from=lock /lock/requirements.txt /tmp/requirements.txt
 RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
     uv pip install --system --no-cache --no-deps -r /tmp/requirements.txt
 
+# Who may sign the certificate of an RDS database. DATABASE_URL names this file:
+# ?sslmode=verify-full&sslrootcert=/etc/ssl/rds.pem
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/ap-southeast-1/ap-southeast-1-bundle.pem /etc/ssl/rds.pem
+
 ENV PYTHONPATH=/app/src
 COPY --link src ./src
 

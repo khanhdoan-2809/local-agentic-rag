@@ -6,14 +6,16 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import ColumnElement, Engine, and_, delete, func, or_, select, update
+from sqlalchemy import Engine, and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from ..db import AuthSession, RefreshToken, User
+from ..db import AuthSession, PasswordResetToken, RefreshToken, User
 from ..interfaces import Cache
 from ..observability import log_fields, record_login_check
+from . import lockout
 from .passwords import verify_password
 from .permissions import Principal, Role
+from .sessions import UNKNOWN_CLIENT, ClientInfo, EndReason, end_sessions
 from .tokens import AccessTokens, hash_refresh_token, new_refresh_token
 
 logger = logging.getLogger(__name__)
@@ -47,34 +49,82 @@ def normalize_email(email: str) -> str:
     return unicodedata.normalize("NFKC", email.strip()).casefold()
 
 
-def log_in(engine: Engine, tokens: AccessTokens, email: str, password: str) -> TokenPair | None:
+def log_in(
+    engine: Engine,
+    tokens: AccessTokens,
+    email: str,
+    password: str,
+    client: ClientInfo = UNKNOWN_CLIENT,
+) -> TokenPair | None:
     """None when the login is refused, whatever the reason."""
+
+    app = tokens.audience
 
     with Session(engine) as db:
         user = db.scalar(select(User).where(User.email == normalize_email(email)))
 
+    # Always, also for a locked account: the answer must not come back faster.
     password_ok = verify_password(password, user.password_hash if user else None)
 
-    if user is None or not password_ok or not user.is_active:
-        return None
-
-    if tokens.audience != "chat" and user.role != Role.ADMIN:
+    if user is None:
+        logger.warning("Login refused", extra=log_fields(user_id=None, app=app))
         return None
 
     now = datetime.now(timezone.utc)
-    login = AuthSession(
-        id=uuid.uuid4(),
-        user_id=user.id,
-        app=tokens.audience,
-        expires_at=now + SESSION_LIFETIME,
-    )
 
     with Session(engine) as db, db.begin():
-        db.add(login)
-        db.flush()  # before the refresh token that points to it
-        db.execute(update(User).where(User.id == user.id).values(last_login_at=now))
+        if password_ok and _let_in(db, app, user, now):
+            login = AuthSession(
+                id=uuid.uuid4(),
+                user_id=user.id,
+                app=app,
+                expires_at=now + SESSION_LIFETIME,
+                ip=client.ip,
+                user_agent=client.user_agent,
+            )
+            db.add(login)
+            db.flush()  # before the refresh token that points to it
+            pair = _new_pair(db, tokens, user.id, login.id, login.expires_at, now)
+            locked = False
+        else:
+            pair = None
+            locked = lockout.count_failure(db, app, user.id)
 
-        return _new_pair(db, tokens, user.id, login.id, login.expires_at, now)
+    if pair is None:
+        logger.warning(
+            "Login refused", extra=log_fields(user_id=user.id, app=app, locked=locked)
+        )
+    else:
+        logger.info("Logged in", extra=log_fields(user_id=user.id, app=app))
+
+    return pair
+
+
+def _let_in(db: Session, app: str, user: User, now: datetime) -> bool:
+    """
+    The rest of the login check, on the row as it is now.
+
+    Checking a password takes a while, and an admin may have disabled the user
+    or replaced the password meanwhile.
+    """
+
+    may_use_app = [] if app == "chat" else [User.role == Role.ADMIN.value]
+
+    entered = db.scalar(
+        update(User)
+        .where(
+            User.id == user.id,
+            User.password_hash == user.password_hash,
+            User.is_active,
+            lockout.is_open(app),
+            *may_use_app,
+        )
+        .values({User.last_login_at: now, **lockout.cleared(app)})
+        .returning(User.id)
+        .execution_options(synchronize_session=False)
+    )
+
+    return entered is not None
 
 
 def _new_pair(
@@ -145,9 +195,15 @@ def refresh_login(
                 return None
 
             token.used_at = now
+            db.execute(
+                update(AuthSession)
+                .where(AuthSession.id == session_id)
+                .values(last_used_at=now)
+                .execution_options(synchronize_session=False)
+            )
             return _new_pair(db, tokens, user_id, session_id, session_expires_at, now)
 
-        ended = _end_sessions(db, AuthSession.id == session_id)
+        ended = end_sessions(db, AuthSession.id == session_id, EndReason.REFRESH_REUSE)
 
     forget_login(cache, tokens.audience, session_id)
 
@@ -158,6 +214,13 @@ def refresh_login(
         )
 
     return None
+
+
+def get_user(engine: Engine, user_id: uuid.UUID) -> User:
+    """The user of a request that is logged in, so it exists."""
+
+    with Session(engine) as db:
+        return db.get_one(User, user_id)
 
 
 def find_principal(engine: Engine, tokens: AccessTokens, token: str) -> Principal | None:
@@ -221,6 +284,11 @@ def find_principal_cached(
     return principal
 
 
+def forget_logins(cache: Cache | None, app: str, session_ids: list[uuid.UUID]) -> None:
+    for session_id in session_ids:
+        forget_login(cache, app, session_id)
+
+
 def forget_login(cache: Cache | None, app: str, session_id: uuid.UUID) -> None:
     """Call after the database commit, never before."""
 
@@ -228,30 +296,16 @@ def forget_login(cache: Cache | None, app: str, session_id: uuid.UUID) -> None:
         cache.delete(_cache_key(app, session_id))
 
 
-def _end_sessions(db: Session, which: ColumnElement[bool]) -> list[uuid.UUID]:
-    """The logins this ended. One that had ended before is not among them."""
-
-    return list(
-        db.scalars(
-            update(AuthSession)
-            .where(which, AuthSession.revoked_at.is_(None))
-            .values(revoked_at=func.now())
-            .returning(AuthSession.id)
-            .execution_options(synchronize_session=False)
-        )
-    )
-
-
 def log_out(engine: Engine, session_id: uuid.UUID) -> None:
     with Session(engine) as db, db.begin():
-        _end_sessions(db, AuthSession.id == session_id)
+        end_sessions(db, AuthSession.id == session_id, EndReason.LOGOUT)
 
 
 def log_out_everywhere(engine: Engine, user_id: uuid.UUID) -> list[uuid.UUID]:
     """End all of the user's logins, in chat and in the portal."""
 
     with Session(engine) as db, db.begin():
-        return _end_sessions(db, AuthSession.user_id == user_id)
+        return end_sessions(db, AuthSession.user_id == user_id, EndReason.LOGOUT_ALL)
 
 
 def log_out_with_refresh_token(engine: Engine, tokens: AccessTokens, refresh_token: str) -> None:
@@ -262,15 +316,26 @@ def log_out_with_refresh_token(engine: Engine, tokens: AccessTokens, refresh_tok
     )
 
     with Session(engine) as db, db.begin():
-        _end_sessions(db, and_(AuthSession.id.in_(login), AuthSession.app == tokens.audience))
+        end_sessions(
+            db,
+            and_(AuthSession.id.in_(login), AuthSession.app == tokens.audience),
+            EndReason.LOGOUT,
+        )
 
 
 def delete_ended_sessions(engine: Engine) -> int:
-    """Delete logins past their last day. PostgreSQL deletes their refresh tokens too."""
+    """
+    Delete logins past their last day, and password tokens nobody can use any more.
+
+    PostgreSQL deletes the refresh tokens of a login with it.
+    """
 
     last_day = datetime.now(timezone.utc) - KEEP_ENDED_SESSIONS
 
     with engine.begin() as connection:
+        connection.execute(
+            delete(PasswordResetToken).where(PasswordResetToken.expires_at < last_day)
+        )
         return connection.execute(
             delete(AuthSession).where(AuthSession.expires_at < last_day)
         ).rowcount

@@ -337,6 +337,8 @@ src/rag_assistant/
 
 Each phase is one PR-sized step. Write the failing test first. Run `ruff check .`, `pyright` and `pytest` (coverage ≥85%) green before the next phase.
 
+**Status 2026-12-31:** phases 1 to 5 are built, and phase 9 except what depends on phases 6 to 8. Phases 6 and 7 are not built. Of phase 8 only the list of chats exists.
+
 | # | Phase | What and why | Main files | Depends on | Key tests |
 |---|---|---|---|---|---|
 | 1 | **DB foundation** | Engine (WAL, FKs), `User` model, `local-rag init-db` (creates the tables). Needed for any identity | `db/*`, `cli.py`, `config.py`, `pyproject.toml` | — | `init-db` on an empty DB; email uniqueness ignores case; FKs are enforced |

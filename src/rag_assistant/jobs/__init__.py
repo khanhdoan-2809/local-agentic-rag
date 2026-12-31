@@ -3,8 +3,10 @@
 queue.py   - Job, and the queue in Redis, with its dead-letter list
 worker.py  - IngestWorker: runs jobs one at a time (the only index writer)
 sampler.py - QueueStatsSampler: reads the queue's state for the metrics
+audit.py   - IngestAudit: who asked for an ingest, for the audit log
 """
 
+from .audit import IngestAudit
 from .queue import (
     DONE,
     FAILED,
@@ -25,6 +27,7 @@ __all__ = [
     "JOB_TTL_SECONDS",
     "QUEUED",
     "RUNNING",
+    "IngestAudit",
     "IngestWorker",
     "Job",
     "JobQueue",

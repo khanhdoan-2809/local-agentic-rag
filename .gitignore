@@ -30,3 +30,7 @@ data/evaluation/runs/
 
 # Learning video: large, made on this machine (docs/videos/source builds it)
 docs/videos/
+
+# Admin portal
+admin-ui/node_modules/
+admin-ui/test-results/

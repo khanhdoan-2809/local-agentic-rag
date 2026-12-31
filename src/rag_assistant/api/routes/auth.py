@@ -1,14 +1,17 @@
-"""Login for the chat API: /auth/login, /auth/refresh, /auth/logout and /auth/logout-all."""
+"""Login for the chat API: /auth/login, /refresh, /password-reset, /logout and /logout-all."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Request, Response
 
+from rag_shared.api.clients import client_info
 from rag_shared.api.errors import ErrorCode, error_responses, not_logged_in
-from rag_shared.api.schemas import LoginRequest
+from rag_shared.api.schemas import LoginRequest, PasswordTokenRequest
+from rag_shared.auth.password_change import set_password_with_token
 from rag_shared.auth.service import (
     TokenPair,
     forget_login,
+    forget_logins,
     log_in,
     log_out,
     log_out_everywhere,
@@ -29,20 +32,30 @@ ERRORS = error_responses(
     }
 )
 
+LIMITED_LOGIN = [Depends(dependencies.limit_logins("login"))]
+
+
+def _limited_errors(unauthorized: ErrorCode) -> dict:
+    return error_responses(
+        {
+            401: [unauthorized],
+            429: [ErrorCode.RATE_LIMITED],
+            503: [ErrorCode.SERVER_BUSY, ErrorCode.DATABASE_UNAVAILABLE],
+        }
+    )
+
 
 @router.post(
     "/login",
     response_model=LoginResponse,
-    responses=error_responses(
-        {
-            401: [ErrorCode.INVALID_CREDENTIALS],
-            503: [ErrorCode.DATABASE_UNAVAILABLE],
-        }
-    ),
+    dependencies=LIMITED_LOGIN,
+    responses=_limited_errors(ErrorCode.INVALID_CREDENTIALS),
 )
-def login(body: LoginRequest, response: Response) -> dict:
+def login(body: LoginRequest, request: Request, response: Response) -> dict:
+    """The same 401 for an unknown email, a wrong password, and a locked or disabled account."""
+
     engine, tokens = dependencies.login_tools()
-    pair = log_in(engine, tokens, body.email, body.password)
+    pair = log_in(engine, tokens, body.email, body.password, client_info(request))
 
     if pair is None:
         raise not_logged_in(ErrorCode.INVALID_CREDENTIALS, "Invalid email or password")
@@ -50,7 +63,18 @@ def login(body: LoginRequest, response: Response) -> dict:
     return _token_response(pair, tokens, response)
 
 
-@router.post("/refresh", response_model=LoginResponse, responses=ERRORS)
+@router.post(
+    "/refresh",
+    response_model=LoginResponse,
+    dependencies=[Depends(dependencies.limit_logins("refresh"))],
+    responses=error_responses(
+        {
+            401: [ErrorCode.INVALID_TOKEN],
+            429: [ErrorCode.RATE_LIMITED],
+            503: [ErrorCode.DATABASE_UNAVAILABLE],
+        }
+    ),
+)
 def refresh(body: RefreshRequest, response: Response) -> dict:
     engine, tokens = dependencies.login_tools()
     pair = refresh_login(
@@ -74,6 +98,24 @@ def _token_response(pair: TokenPair, tokens: AccessTokens, response: Response) -
     }
 
 
+@router.post(
+    "/password-reset",
+    status_code=204,
+    dependencies=LIMITED_LOGIN,
+    responses=_limited_errors(ErrorCode.INVALID_TOKEN),
+)
+def password_reset(body: PasswordTokenRequest) -> None:
+    """Choose a password with the token an admin gave you. It ends all your logins."""
+
+    engine, tokens = dependencies.login_tools()
+    ended = set_password_with_token(engine, tokens.audience, body.token, body.new_password)
+
+    if ended is None:
+        raise not_logged_in(ErrorCode.INVALID_TOKEN, "Invalid, used or expired token")
+
+    forget_logins(dependencies.get_application().auth_cache, tokens.audience, ended)
+
+
 @router.post("/logout", status_code=204, responses=ERRORS)
 def logout(principal: CurrentPrincipal) -> None:
     engine, tokens = dependencies.login_tools()
@@ -89,5 +131,5 @@ def logout_all(principal: CurrentPrincipal) -> None:
 
     engine, tokens = dependencies.login_tools()
 
-    for session_id in log_out_everywhere(engine, principal.user_id):
-        forget_login(dependencies.get_application().auth_cache, tokens.audience, session_id)
+    ended = log_out_everywhere(engine, principal.user_id)
+    forget_logins(dependencies.get_application().auth_cache, tokens.audience, ended)

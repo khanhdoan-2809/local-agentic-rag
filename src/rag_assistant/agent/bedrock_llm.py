@@ -100,7 +100,13 @@ def from_converse(response: dict) -> SimpleNamespace:
         "tool_calls": tool_calls or None,
     })
 
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    # Named as in the OpenAI SDK.
+    tokens = response.get("usage")
+    usage = tokens and SimpleNamespace(
+        prompt_tokens=tokens["inputTokens"], completion_tokens=tokens["outputTokens"]
+    )
+
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
 
 
 class BedrockChatClient:

@@ -21,11 +21,18 @@ def client(monkeypatch, indexed_app):
     return TestClient(api.app)
 
 
-def test_health_reports_indexed_chunks(client, indexed_app):
+def test_health_says_nothing_about_the_server(client):
     response = client.get("/health")
 
-    assert response.status_code == 200
-    assert response.json()["indexed_chunks"] == indexed_app.store.count()
+    assert (response.status_code, response.json()) == (200, {"status": "ok"})
+
+
+def test_status_is_for_people_who_are_logged_in(client, indexed_app):
+    assert client.get("/api/v1/status").json() == {
+        "indexed_chunks": indexed_app.store.count(),
+        "chat_model": "test-model",
+        "embedding_model": "fake-hash-embedder",
+    }
 
 
 @pytest.mark.parametrize(
@@ -64,7 +71,8 @@ def test_ready_is_503_when_the_llm_is_unreachable(client):
     assert response.status_code == 503
     assert body["ready"] is False
     assert body["vector_store"] == "ok"
-    assert body["llm"].startswith("unreachable")
+    # Not the address, or why: anyone can call this.
+    assert body["llm"] == "unreachable"
 
 
 @pytest.mark.parametrize(

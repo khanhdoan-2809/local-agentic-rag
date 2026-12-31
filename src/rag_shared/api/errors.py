@@ -30,6 +30,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ..auth.passwords import PasswordNotAllowed, PasswordsBusy
+from ..rate_limit import RateLimitResult
 from .versioning import is_legacy
 
 logger = logging.getLogger("rag_shared.api")
@@ -66,6 +68,11 @@ class ErrorCode(StrEnum):
     PERMISSION_DENIED = "permission_denied"
     ORIGIN_NOT_ALLOWED = "origin_not_allowed"
     DATABASE_UNAVAILABLE = "database_unavailable"
+
+    USER_NOT_FOUND = "user_not_found"
+    SESSION_NOT_FOUND = "session_not_found"
+    EMAIL_TAKEN = "email_taken"
+    LAST_ADMIN = "last_admin"
 
 
 FRAMEWORK_CODES = {
@@ -116,11 +123,22 @@ def not_logged_in(code: ErrorCode, detail: str) -> ApiError:
     )
 
 
+def too_many_requests(limit: RateLimitResult) -> ApiError:
+    return ApiError(
+        status_code=429,
+        code=ErrorCode.RATE_LIMITED,
+        detail=f"Rate limit exceeded: {limit.limit} requests per minute",
+        headers={"Retry-After": str(limit.retry_after)},
+    )
+
+
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(OperationalError, _handle_database_down)
     app.add_exception_handler(PoolTimeout, _handle_database_down)
+    app.add_exception_handler(PasswordNotAllowed, _handle_password_not_allowed)
+    app.add_exception_handler(PasswordsBusy, _handle_passwords_busy)
     app.add_exception_handler(Exception, _handle_crash)
 
 
@@ -234,6 +252,30 @@ async def _handle_crash(request: Request, exc: Exception) -> Response:
         "Unexpected error.",
         headers={"X-Request-ID": request_id} if request_id else None,
     )
+
+
+async def _handle_password_not_allowed(request: Request, exc: Exception) -> Response:
+    """Like a validation error: a rule that needs the user's email can't be in the schema."""
+
+    return _problem(
+        request,
+        422,
+        ErrorCode.VALIDATION_FAILED,
+        "The request is not valid. See `errors`.",
+        errors=[FieldError(field="body.new_password", message=str(exc))],
+    )
+
+
+async def _handle_passwords_busy(request: Request, exc: Exception) -> Response:
+    logger.warning("Login refused: too many password checks at once")
+
+    error = ApiError(
+        status_code=503,
+        code=ErrorCode.SERVER_BUSY,
+        detail="Too many logins at once. Retry shortly.",
+        headers={"Retry-After": "5"},
+    )
+    return await _handle_http_error(request, error)
 
 
 async def _handle_database_down(request: Request, exc: Exception) -> Response:

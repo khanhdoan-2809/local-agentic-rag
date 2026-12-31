@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from rag_shared.config import PROJECT_ROOT, log_level_from_env
+from rag_shared.config import int_from_env as _int_from_env
 
 LLM_PROVIDERS = ("ollama", "bedrock")
 # Where ingest jobs run: a thread in the API, or a separate worker process.
@@ -16,22 +17,6 @@ CHUNK_BY_VALUES = ("words", "article")
 def _path_from_env(name: str, default: str) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
-
-
-def _int_from_env(name: str, default: int, minimum: int = 1) -> int:
-    raw = os.getenv(name)
-
-    try:
-        value = int(raw) if raw is not None else default
-    except ValueError as exc:
-        raise ValueError(
-            f"{name} must be an integer; received {raw!r}"
-        ) from exc
-
-    if value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}")
-
-    return value
 
 
 def _bool_from_env(name: str, default: bool) -> bool:
@@ -165,6 +150,8 @@ class Settings:
     jwt_secret: str = field(default="", repr=False)
 
     rate_limit_per_minute: int = 0
+    # Per address, for POST /auth/login, /auth/refresh and the password endpoints. 0 = off.
+    login_rate_limit_per_minute: int = 10
 
     # Capacity. Chats running at once in THIS process; one more gets a fast
     # 503 instead of waiting. Keeps long LLM calls from taking every thread in
@@ -250,6 +237,9 @@ class Settings:
             database_url=os.getenv("DATABASE_URL", "").strip(),
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
+            login_rate_limit_per_minute=_int_from_env(
+                "LOGIN_RATE_LIMIT_PER_MINUTE", 10, minimum=0
+            ),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),
             ingest_worker=_ingest_worker_from_env(),

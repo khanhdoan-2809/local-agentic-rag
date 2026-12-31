@@ -15,6 +15,7 @@ from ..cache import make_key
 from ..config import Settings
 from ..interfaces import ChatClient, Retriever, SessionStore
 from ..models import Activity, AgentResult, RetrievedChunk
+from ..usage import current_usage
 from .citations import _validate_citations
 from .prompts import (
     BUDGET_EXHAUSTED_PROMPT,
@@ -155,15 +156,19 @@ def _format_tool_results(
     return "\n\n".join(parts)
 
 
+class InvalidQuestion(ValueError):
+    """The message is for the user."""
+
+
 def _check_question(question: str) -> str:
 
     question = question.strip()
 
     if not question:
-        raise ValueError("Question cannot be empty")
+        raise InvalidQuestion("Question cannot be empty")
 
     if len(question) > 4000:
-        raise ValueError("Question is too long (maximum 4000 characters)")
+        raise InvalidQuestion("Question is too long (maximum 4000 characters)")
 
     return question
 
@@ -448,9 +453,17 @@ class AgenticRAG:
 
     def _ask_llm(self, state: _State) -> dict:
 
-        response = self.llm.complete(state["messages"], tools=[SEARCH_TOOL])
+        return {"messages": [self._call_llm(state["messages"], tools=[SEARCH_TOOL])]}
 
-        return {"messages": [_message_dict(response.choices[0].message)]}
+    def _call_llm(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """The LLM's reply. Counts the call for the user's usage."""
+
+        usage = current_usage()
+        usage.start_call()  # before it: a call that times out counts too
+        response = self.llm.complete(messages, tools=tools)
+        usage.add_tokens(getattr(response, "usage", None))
+
+        return _message_dict(response.choices[0].message)
 
     def _run_tools(self, state: _State) -> dict:
         """Run the tool calls of the last LLM message, one after the other."""
@@ -501,9 +514,7 @@ class AgenticRAG:
         """Budget used up: one last call WITHOUT tools forces an answer."""
 
         stop = {"role": "system", "content": BUDGET_EXHAUSTED_PROMPT}
-        response = self.llm.complete([*state["messages"], stop])
-
-        return {"messages": [stop, _message_dict(response.choices[0].message)]}
+        return {"messages": [stop, self._call_llm([*state["messages"], stop])]}
 
     def _run_tool_call(self, function: dict, searched: set[str]) -> _ToolResult:
         """Run one tool call from the LLM. Adds its query to `searched`."""

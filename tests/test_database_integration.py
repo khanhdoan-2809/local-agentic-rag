@@ -1,35 +1,43 @@
-"""Accounts database against a REAL PostgreSQL: the users table and real logins.
-
-DATABASE_TEST_URL is a superuser login. If it is set, the tests FAIL without a
-database. If not, they use `docker compose up -d postgres`, or skip.
-
-Every run gets a database of its own and drops it afterwards.
-"""
+"""Accounts database against a REAL PostgreSQL: the users table and real logins."""
 
 from __future__ import annotations
 
-import os
 import sys
 import time
-import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from accounts_database import (
+    BROWSER,
+    ORIGIN,
+    PASSWORD,
+    add_user,
+    as_header,
+    bearer,
+    chats,
+    new_login,
+    portal_login,
+    read,
+    refresh,
+    run,
+    try_login,
+)
 from fakes import FakeCache, cite_first_evidence
 from fastapi.testclient import TestClient
 from redis import Redis
-from sqlalchemy import URL, Engine, create_engine, text
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from rag_admin import api as admin_api
 from rag_admin import cli
-from rag_admin.api.dependencies import AdminTools, admin_tools
-from rag_assistant import api
+from rag_admin.api.dependencies import admin_tools
 from rag_assistant.cache import RedisCache
+from rag_assistant.jobs import IngestAudit
 from rag_shared.auth import service
 from rag_shared.auth.passwords import hash_password
 from rag_shared.auth.service import find_principal
@@ -37,91 +45,6 @@ from rag_shared.auth.tokens import AccessTokens, hash_refresh_token
 from rag_shared.db import Base, User, create_db_engine, database_is_up
 
 pytestmark = pytest.mark.integration
-
-LOCAL_DEFAULT_URL = "postgresql://postgres:dev-master@127.0.0.1:5432/postgres"
-
-
-@pytest.fixture(scope="module")
-def server() -> Iterator[Engine]:
-    url = os.getenv("DATABASE_TEST_URL")
-    engine = create_engine(
-        url or LOCAL_DEFAULT_URL,
-        isolation_level="AUTOCOMMIT",
-        connect_args={"connect_timeout": 2},
-    )
-
-    try:
-        with engine.connect() as connection:
-            roles = connection.scalar(
-                text("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'rag\\_%'")
-            )
-    except OperationalError as exc:
-        if url:
-            pytest.fail(f"DATABASE_TEST_URL is set but PostgreSQL is unreachable: {exc}")
-        pytest.skip("No local PostgreSQL (start it with: docker compose up -d postgres)")
-
-    assert roles == 3, "Run deploy/create-db-users.sql on this server first"
-    yield engine
-    engine.dispose()
-
-
-@pytest.fixture
-def database_url(server: Engine) -> Iterator[URL]:
-    """An empty database, set up like deploy/create-db-users.sql does."""
-
-    name = f"rag_test_{uuid.uuid4().hex}"
-
-    with server.connect() as connection:
-        connection.execute(text(f"CREATE DATABASE {name}"))
-
-    url = server.url.set(database=name)
-    setup = create_engine(url)
-
-    with setup.begin() as connection:
-        connection.execute(text("GRANT CREATE ON SCHEMA public TO rag_owner"))
-
-    setup.dispose()
-    yield url
-
-    with server.connect() as connection:
-        connection.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
-
-
-@pytest.fixture
-def login(database_url: URL) -> Iterator[Callable[[str], Engine]]:
-    """login("rag_chat"): an engine with that user's rights."""
-
-    engines: list[Engine] = []
-
-    def as_user(user: str) -> Engine:
-        url = database_url.update_query_dict({"options": f"-c role={user}"})
-        engine = create_db_engine(url.render_as_string(hide_password=False))
-        assert engine is not None
-        engines.append(engine)
-        return engine
-
-    yield as_user
-
-    for engine in engines:
-        engine.dispose()
-
-
-@pytest.fixture
-def owner(login) -> Engine:
-    """The rag_owner login, with the users table created."""
-
-    engine = login("rag_owner")
-    Base.metadata.create_all(engine)
-    return engine
-
-
-def add_user(engine: Engine, **values: str) -> uuid.UUID:
-    with Session(engine) as session, session.begin():
-        user = User(**{"email": "an@example.com", "password_hash": "x"} | values)
-        session.add(user)
-        session.flush()
-        return user.id
-
 
 def test_a_new_user_is_an_active_normal_user(owner):
     user_id = add_user(owner)
@@ -146,7 +69,9 @@ def test_an_unknown_role_is_refused(owner):
 
 
 @pytest.mark.parametrize("user", ["rag_chat", "rag_admin"])
-def test_a_new_table_is_closed_to_the_apis(owner, login, user):
+def test_a_new_table_is_closed_to_the_apis(login, user):
+    Base.metadata.create_all(login("rag_owner"))  # without the rights in create-tables.sql
+
     with (
         login(user).connect() as connection,
         pytest.raises(ProgrammingError, match="permission denied"),
@@ -160,85 +85,9 @@ def test_database_is_up(owner):
 
 # --- Logging in over HTTP ---
 
-PASSWORD = "a long password"
-
-# What each API needs: the same rights as you give these users by hand.
-RIGHTS = {
-    "rag_chat": (
-        "GRANT SELECT, UPDATE (last_login_at, updated_at) ON users TO rag_chat",
-        "GRANT SELECT, INSERT, UPDATE (revoked_at) ON auth_sessions TO rag_chat",
-        "GRANT SELECT, INSERT, UPDATE (used_at) ON refresh_tokens TO rag_chat",
-    ),
-    "rag_admin": (
-        "GRANT SELECT, UPDATE (last_login_at, updated_at) ON users TO rag_admin",
-        "GRANT SELECT, INSERT, DELETE, UPDATE (revoked_at) ON auth_sessions TO rag_admin",
-        "GRANT SELECT, INSERT, UPDATE (used_at) ON refresh_tokens TO rag_admin",
-    ),
-}
-
-
-def with_rights(owner: Engine, login: Callable[[str], Engine], user: str) -> Engine:
-    for statement in RIGHTS[user]:
-        run(owner, statement)
-
-    return login(user)
-
-
 @pytest.fixture
-def chat_db(owner, login) -> Engine:
-    return with_rights(owner, login, "rag_chat")
-
-
-@pytest.fixture
-def admin_db(owner, login) -> Engine:
-    return with_rights(owner, login, "rag_admin")
-
-
-@pytest.fixture
-def admin_account(owner) -> uuid.UUID:
-    return add_user(owner, role="admin", password_hash=hash_password(PASSWORD))
-
-
-@pytest.fixture
-def client(monkeypatch, admin_account, chat_db, indexed_app) -> TestClient:
-    """The API with real logins. an@example.com is an admin."""
-
-    api.app.dependency_overrides.clear()
-    indexed_app.db_engine = chat_db
-    indexed_app.access_tokens = AccessTokens("s" * 32, audience="chat")
-    monkeypatch.setattr(api.dependencies, "get_application", lambda: indexed_app)
-    return TestClient(api.app)
-
-
-def try_login(client: TestClient, email: str = "an@example.com", password: str = PASSWORD):
-    return client.post("/api/v1/auth/login", json={"email": email, "password": password})
-
-
-def new_login(client: TestClient, **credentials: str) -> dict[str, Any]:
-    response = try_login(client, **credentials)
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def as_header(tokens: dict[str, Any]) -> dict[str, str]:
-    return {"Authorization": f"Bearer {tokens['access_token']}"}
-
-
-def bearer(client: TestClient) -> dict[str, str]:
-    return as_header(new_login(client))
-
-
-def refresh(client: TestClient, tokens: dict[str, Any]):
-    return client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
-
-
-def chats(client: TestClient, headers: dict[str, str]) -> int:
-    return client.get("/api/v1/conversations", headers=headers).status_code
-
-
-def run(engine: Engine, statement: str) -> None:
-    with engine.begin() as connection:
-        connection.execute(text(statement))
+def client(chat_client) -> TestClient:
+    return chat_client
 
 
 def test_a_login_works_until_logout(client):
@@ -299,6 +148,18 @@ def test_a_new_role_counts_from_the_next_request(client, owner):
     run(owner, "UPDATE users SET role = 'user'")
 
     assert client.post("/api/v1/ingest", json={}, headers=headers).status_code == 403
+
+
+def test_an_ingest_is_in_the_audit_log(client, chat_db, owner, indexed_app, admin_account):
+    indexed_app.ingest_audit = IngestAudit(chat_db)
+
+    headers = bearer(client) | {"X-Request-ID": "trace-me"}
+    client.post("/api/v1/ingest", json={"relative_path": "loan_policy.md"}, headers=headers)
+
+    [row] = read(owner, "SELECT * FROM audit_logs")
+    assert (row["actor_id"], row["action"]) == (admin_account, "CORPUS_INGEST_REQUESTED")
+    assert (row["target_type"], row["target_id"]) == ("corpus", "loan_policy.md")
+    assert (row["ip"], row["request_id"]) == ("testclient", "trace-me")
 
 
 # --- With AUTH_CACHE_TTL_SECONDS=30. The tests above run with it off. ---
@@ -539,23 +400,6 @@ def test_a_login_that_ends_early_also_leaves_the_cache(client, clock):
 
 # --- The portal's login: the admin API, with the refresh token in a cookie ---
 
-ORIGIN = "https://admin.example.com"
-BROWSER = "/api/v1/auth/browser"
-
-
-@pytest.fixture
-def portal(admin_account, admin_db) -> Iterator[TestClient]:
-    """The portal in a browser: it keeps cookies and sends its Origin."""
-
-    tools = AdminTools(admin_db, AccessTokens("a" * 32, audience="admin"), ORIGIN)
-    admin_api.app.dependency_overrides[admin_tools] = lambda: tools
-    yield TestClient(admin_api.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
-    admin_api.app.dependency_overrides.clear()
-
-
-def portal_login(portal: TestClient, email: str = "an@example.com", password: str = PASSWORD):
-    return portal.post(f"{BROWSER}/login", json={"email": email, "password": password})
-
 
 def test_the_refresh_token_is_only_in_the_cookie(portal):
     for request in (lambda: portal_login(portal), lambda: portal.post(f"{BROWSER}/refresh")):
@@ -648,7 +492,9 @@ def test_logging_out_of_the_portal_needs_only_the_cookie(portal):
 @pytest.mark.parametrize("admin_secret", ["a" * 32, "s" * 32], ids=["own secret", "same secret"])
 def test_each_api_refuses_the_tokens_of_the_other(client, portal, chat_db, admin_db, admin_secret):
     admin_tokens = AccessTokens(admin_secret, audience="admin")
-    tools = AdminTools(admin_db, admin_tokens, ORIGIN)
+    tools = replace(
+        admin_api.app.dependency_overrides[admin_tools](), access_tokens=admin_tokens
+    )
     admin_api.app.dependency_overrides[admin_tools] = lambda: tools
     chat = new_login(client)
     admin = portal_login(portal).json()
@@ -707,6 +553,21 @@ def test_cleanup_deletes_only_logins_that_ended_over_a_day_ago(
     with owner.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM auth_sessions")) == 2
         assert connection.scalar(text("SELECT count(*) FROM refresh_tokens")) == 4
+
+
+def test_cleanup_deletes_old_password_tokens(owner, admin_account, clean_up):
+    for age in ("1 hour", "-23 hours", "-25 hours"):
+        run(
+            owner,
+            "INSERT INTO password_reset_tokens (id, user_id, purpose, token_hash, expires_at) "
+            f"SELECT gen_random_uuid(), id, 'reset', '{age}', now() + interval '{age}' "
+            "FROM users",
+        )
+
+    clean_up("rag_admin")
+
+    left = read(owner, "SELECT token_hash FROM password_reset_tokens ORDER BY expires_at")
+    assert [row["token_hash"] for row in left] == ["-23 hours", "1 hour"]
 
 
 def test_the_chat_api_cannot_delete_logins(chat_db, clean_up):

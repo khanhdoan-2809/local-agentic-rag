@@ -15,7 +15,7 @@ from redis import Redis
 
 from rag_assistant import api
 from rag_assistant.security import RateLimiter
-from rag_assistant.security import rate_limit as rate_limit_module
+from rag_shared import rate_limit as rate_limit_module
 
 # ---------- RateLimiter ----------
 

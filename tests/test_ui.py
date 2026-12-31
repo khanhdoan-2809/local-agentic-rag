@@ -36,6 +36,9 @@ class ScriptedAPI:
         self.during_refresh: Callable[[], None] = lambda: None
         self.refresh_status = 200
         self.failed: list[dict] | None = None  # None: the caller is not an admin
+        self.password_status = 204
+        self.passwords: list[dict] = []
+        self.headers: dict[str, str] = {}
         self.failed_status = 200
         self.retry_status = 202
         self.retried_job: dict = {}
@@ -78,16 +81,21 @@ class ScriptedAPI:
 
         return reply(self.retry_status, {"id": "new-job"})
 
+    def new_password(self, body: dict) -> Any:
+        self.passwords.append(body)
+        return reply(self.password_status, None if self.password_status == 204 else {})
+
     def request(self, method: str, url: str, json: Any = None, headers=None, timeout=None) -> Any:
         if self.down:
             raise requests.ConnectionError
 
         path = url.removeprefix("http://localhost:8000")
         self.paths.append(path)
-        token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
+        self.headers = headers or {}
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
 
-        if path == "/health":
-            return reply(200, {"indexed_chunks": 1, "chat_model": "test"})
+        if path == "/api/v1/auth/password-reset":
+            return self.new_password(json)
 
         if path == "/api/v1/auth/login":
             if json["password"] != "right":
@@ -105,14 +113,20 @@ class ScriptedAPI:
             self.end_login()
             return reply(204)
 
-        if path == "/api/v1/ingest":
-            return reply(403, {"detail": "You don't have permission to do this"})
+        pages = {
+            "/api/v1/status": {"indexed_chunks": 1, "chat_model": "test"},
+            "/api/v1/users/me": {"role": "user" if self.failed is None else "admin"},
+            "/api/v1/jobs/new-job": self.retried_job,
+        }
+
+        if path in pages:
+            return reply(200, pages[path])
+
+        if path == "/api/v1/users/me/password":
+            return self.new_password(json)
 
         if path.startswith("/api/v1/failed-jobs"):
             return self.failed_jobs(method, path)
-
-        if path == "/api/v1/jobs/new-job":
-            return reply(200, self.retried_job)
 
         assert path == "/api/v1/chat"
         self.questions.append((json["message"], json["session_id"]))
@@ -147,9 +161,13 @@ def click(page: Any, label: str) -> None:
     assert not page.exception
 
 
+def fill(page: Any, label: str, text: str) -> None:
+    next(field for field in page.text_input if field.label == label).input(text)
+
+
 def log_in(page: Any, email: str = "an@example.com", password: str = "right") -> None:
-    page.text_input[0].input(email)
-    page.text_input[1].input(password)
+    fill(page, "Email", email)
+    fill(page, "Mật khẩu", password)
     click(page, "Đăng nhập")
 
 
@@ -163,8 +181,62 @@ def shown(page: Any) -> list[str]:
 
 
 def test_nobody_can_chat_before_logging_in(page):
-    assert len(page.text_input) == 2
+    assert "Email" in [field.label for field in page.text_input]
     assert not page.chat_input
+
+
+def test_a_code_from_an_admin_sets_the_password(page, server):
+    fill(page, "Mã từ quản trị viên", " the-code ")
+    fill(page, "Mật khẩu mới", "correct horse battery")
+    click(page, "Đặt mật khẩu")
+
+    assert server.passwords == [{"token": "the-code", "new_password": "correct horse battery"}]
+    assert [item.value for item in page.success] == ["Đã đặt mật khẩu. Hãy đăng nhập."]
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(401, "Mã không đúng"), (422, "Từ 15 đến 128 ký tự")]
+)
+def test_a_refused_code_says_why(page, server, status, error):
+    server.password_status = status
+    click(page, "Đặt mật khẩu")
+
+    assert error in page.error[0].value
+
+
+def test_users_change_their_password(page, server):
+    log_in(page)
+    fill(page, "Mật khẩu hiện tại", "right")
+    fill(page, "Mật khẩu mới", "correct horse battery")
+    click(page, "Đổi mật khẩu")
+
+    assert server.passwords == [
+        {"current_password": "right", "new_password": "correct horse battery"}
+    ]
+    assert "Đã đổi mật khẩu" in page.sidebar.success[1].value
+
+    server.password_status = 400
+    click(page, "Đổi mật khẩu")
+
+    assert [item.value for item in page.error] == ["Mật khẩu hiện tại không đúng."]
+
+
+def test_admins_change_it_in_the_portal(page, server):
+    server.failed = []
+    log_in(page)
+
+    assert not page.text_input
+
+
+def test_the_api_learns_the_address_and_browser(page, server, monkeypatch):
+    streamlit = importlib.import_module("streamlit")
+    browser = {"X-Forwarded-For": "203.0.113.7", "User-Agent": "Firefox"}
+    others = {"Cookie": "secret", "Host": "chat.example.com"}
+    monkeypatch.setattr(type(streamlit.context), "headers", browser | others)
+    log_in(page)
+
+    assert browser.items() <= server.headers.items()
+    assert not others.keys() & server.headers.keys()
 
 
 @pytest.mark.parametrize(
@@ -198,7 +270,6 @@ def test_chat_continues_in_the_same_conversation(page, server):
     assert server.questions == [("one", None), ("two", "chat-1")]
 
 
-# For an admin, the sidebar's request is the one that finds out, before the chat's.
 @pytest.mark.parametrize("failed", [None, []], ids=["user", "admin"])
 def test_a_question_cut_off_by_the_end_of_the_login_is_answered_after_it(page, server, failed):
     server.failed = failed
@@ -290,11 +361,12 @@ def test_logging_out_ends_the_login_and_clears_the_chat(page, server):
     assert shown(page) == []
 
 
-def test_only_admins_can_ingest(page):
+@pytest.mark.parametrize(("failed", "shown"), [(None, False), ([], True)], ids=["user", "admin"])
+def test_only_admins_can_ingest(page, server, failed, shown):
+    server.failed = failed
     log_in(page)
-    click(page, "Nạp tài liệu")
 
-    assert [item.value for item in page.error] == ["Chỉ quản trị viên mới được làm việc này."]
+    assert ("Nạp tài liệu" in [button.label for button in page.button]) is shown
 
 
 def failed_job(job_id: str, path: str = ".", seconds_ago: float = 0) -> dict:
@@ -336,14 +408,15 @@ def test_no_failed_jobs_no_list(page, server):
     assert not page.sidebar.expander
 
 
-def test_other_users_see_no_failed_jobs_and_the_page_asks_only_once(page, server):
+def test_other_users_see_no_failed_jobs_and_the_page_asks_the_role_once(page, server):
     log_in(page)
     ask(page, "one")
     ask(page, "two")
 
-    assert not page.sidebar.expander
+    assert [item.label for item in page.sidebar.expander] == ["Đổi mật khẩu"]
     assert not page.error
-    assert server.paths.count("/api/v1/failed-jobs") == 1
+    assert "/api/v1/failed-jobs" not in server.paths
+    assert server.paths.count("/api/v1/users/me") == 1
 
 
 def test_the_next_person_to_log_in_may_be_an_admin(page, server):

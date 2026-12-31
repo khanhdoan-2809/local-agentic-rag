@@ -26,7 +26,7 @@ from ..application import Application
 from ..config import Settings
 from ..jobs import QueueStatsSampler
 from . import dependencies
-from .routes import auth, chat, conversations, failed_jobs, health, ingest, jobs
+from .routes import auth, chat, conversations, failed_jobs, health, ingest, jobs, status, users
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
@@ -137,7 +137,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.5.0"
+CONTRACT_VERSION = "1.6.0"
 
 app = RagAPI(
     title="Local Agentic RAG API",
@@ -157,7 +157,7 @@ app = RagAPI(
 # So /health and /metrics are `async def` and do no blocking work: they keep
 # answering even when every thread is busy with chats.
 API_ROUTERS = (ingest.router, jobs.router, chat.router, conversations.router)
-V1_ONLY_ROUTERS = (auth.router, failed_jobs.router)
+V1_ONLY_ROUTERS = (auth.router, users.router, failed_jobs.router, status.router)
 
 # Probes and scrapes have no version: Docker and Prometheus call fixed paths.
 app.include_router(health.router)

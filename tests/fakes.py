@@ -25,6 +25,8 @@ from rag_assistant.jobs import QUEUED, IngestWorker, Job, QueueStats
 from rag_assistant.models import Conversation, RetrievedChunk
 from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
 from rag_assistant.security import ConcurrencyLimit, RateLimiter
+from rag_assistant.usage import UsageLog
+from rag_shared.db.audit import Actor
 
 FAKE_DIMENSION = 64
 EVIDENCE_ID_RE = re.compile(r'<evidence id="([a-f0-9]{24})"')
@@ -295,6 +297,9 @@ class FakeJobQueue:
     def dead_letters(self, limit: int = 50) -> list[Job]:
         return [replace(self.jobs[job_id]) for job_id in self.dead[::-1][:limit]]
 
+    def find_dead_letter(self, job_id: str) -> Job | None:
+        return self.get(job_id) if job_id in self.dead else None
+
     def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
         if job_id not in self.dead:
             return None
@@ -327,6 +332,16 @@ class FakeJobQueue:
 
     def worker_alive(self) -> bool:
         return time.monotonic() < self.alive_until
+
+
+class FakeIngestAudit:
+    """IngestAudit without a database: keeps who asked for which path."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[Actor, str]] = []
+
+    def record(self, actor: Actor, relative_path: str) -> None:
+        self.rows.append((actor, relative_path))
 
 
 class FakeCache:
@@ -383,6 +398,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "max_agent_tool_calls": 3,
         "max_history_messages": 10,
         "llm_timeout_seconds": 5,
+        "login_rate_limit_per_minute": 0,
     }
     values.update(overrides)
     return Settings(**values)
@@ -442,5 +458,8 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         ingest_worker=IngestWorker(job_queue, ingestion, index_sync, poll_seconds=0.05),
         agent=agent,
         rate_limiter=make_limiter(settings.rate_limit_per_minute),
+        login_rate_limiter=make_limiter(settings.login_rate_limit_per_minute),
+        ingest_audit=FakeIngestAudit(),
+        usage_log=UsageLog(None),
         chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),
     )

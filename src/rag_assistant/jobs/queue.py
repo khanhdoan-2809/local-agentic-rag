@@ -147,6 +147,10 @@ class JobQueue(Protocol):
         already expired is left out."""
         ...
 
+    def find_dead_letter(self, job_id: str) -> Job | None:
+        """One job of that list. None when it is not on it."""
+        ...
+
     def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
         """Queue a NEW job for the same path, and take the old one off the
         dead-letter list (it stays `failed`, as history). The new job belongs
@@ -314,6 +318,10 @@ class RedisJobQueue:
     def dead_letters(self, limit: int = 50) -> list[Job]:
         ids = cast("list[bytes]", self.redis.zrevrange(self.failed_key, 0, limit - 1))
         return [job for job in self._get_many(ids) if job is not None]
+
+    def find_dead_letter(self, job_id: str) -> Job | None:
+        listed = self.redis.zscore(self.failed_key, job_id) is not None
+        return self.get(job_id) if listed else None
 
     def retry_dead_letter(self, job_id: str, client: str) -> Job | None:
         def move(pipe: Pipeline) -> Job | None:

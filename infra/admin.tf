@@ -38,6 +38,48 @@ resource "aws_iam_role_policy_attachment" "admin_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# Let's Encrypt can't reach this server, so it proves with one DNS record that
+# the host name is ours. It may write only that record, not where names point to.
+resource "aws_iam_role_policy" "admin_certificate" {
+  count = var.route53_zone_id == "" ? 0 : 1
+
+  name = "certificate"
+  role = aws_iam_role.admin.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "route53:ChangeResourceRecordSets"
+        Resource = "arn:aws:route53:::hostedzone/${var.route53_zone_id}"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.${var.admin_host}"]
+            "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
+          }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "route53:ListResourceRecordSets"
+        Resource = "arn:aws:route53:::hostedzone/${var.route53_zone_id}"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "route53:GetChange"
+        Resource = "arn:aws:route53:::change/*"
+      },
+    ]
+  })
+
+  lifecycle {
+    precondition {
+      condition     = var.admin_host != ""
+      error_message = "Set admin_host too: the rule allows only the record of that name."
+    }
+  }
+}
+
 resource "aws_iam_instance_profile" "admin" {
   name = "rag-admin-server"
   role = aws_iam_role.admin.name

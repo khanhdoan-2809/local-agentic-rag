@@ -1,6 +1,6 @@
 # Admin Portal: implementation plan
 
-Status: 2026-12-27. The code of M0 to M3 is written, and nothing is applied to AWS. The rest is not built.
+Status: 2026-12-31. **All code is written: M0 to M6, the release files of M7, and M8.** It was tested locally only. Nothing is applied to AWS, and the CI jobs that are new have not run on GitHub yet. What is left is steps 2 to 4 of M7: buy a domain, create the servers and the database, release, and try a backup. The README describes them under *Deploy to AWS*.
 
 This plan builds on [auth.md](auth.md). auth.md stays the design for identity: users, passwords, tokens, permissions and data isolation. This file covers what the portal adds, and the order to build both. **Where the two disagree, [section 3](#3-changes-to-authmd) wins.**
 
@@ -95,7 +95,7 @@ flowchart TD
 
 | | Chat server | Admin server |
 |---|---|---|
-| Containers | `proxy`, `ui`, `api`, `redis` | `admin-ui`, `admin-api`, and `db-setup`, which runs only when needed |
+| Containers | `proxy`, `ui`, `api`, `redis` | `admin-ui`, `admin-api` |
 | Who can reach it | Users | Allowed IP addresses only (security group) |
 | Memory | About 3 GB for the models | Small: loads no models |
 | Compose file | `deploy/compose.prod.yml` | `deploy/compose.admin.yml` |
@@ -103,14 +103,14 @@ flowchart TD
 - **Same image, different start command.** `admin-api` runs the `api` image with `rag_admin.api:app`, as `worker` already reuses it. It never imports the user project, so no model, Chroma or Redis is loaded. The heavy libraries are already imported only when used.
 - **Admin routes exist only on the admin API.** On the chat server `/api/v1/admin/*` is a 404, even for an admin.
 - **They share only the database.** Neither server calls the other, so each keeps working when the other is down. Disabling a user still takes effect on that user's next chat request, because the chat API checks the database every time.
-- **The chat API is not public.** Only Streamlit calls it. To ingest documents or run a script against production, open an SSM tunnel to port 8000 on the chat server. Today that port is open to your IP address, and the README's ingest commands use it.
+- **The chat API is not public.** Only Streamlit calls it. To ingest documents or run a script against production, open an SSM tunnel to port 8000 on the chat server. Or log in to the chat page as an admin and use **Nạp tài liệu**.
 - **Separate logins.** Each server has its own `JWT_SECRET` and audience, and a session belongs to one of them (`auth_sessions.app`). A token from chat is refused by the admin API, and the other way round.
 - **One origin per site.** The portal and the admin API share a host name, so no CORS is needed. In development, Vite's proxy does the same.
 - **The API enforces every rule.** Hiding a button in the portal is only for convenience.
 - **Rate limits on the admin API are kept in memory.** It is one process, and it has no Redis.
 - **Redis and Chroma stay on the chat server.** Only the accounts, audit log and usage data move out: that is the data that cannot be rebuilt.
 
-**What this does not protect:** both servers use the same database. Someone who controls the chat server could still tamper with sessions and passwords there. The limited database user below stops them from making themselves an admin directly, and the IP restriction keeps them out of the portal. Someone with root on the admin server can read every login stored there, including the database owner's.
+**What this does not protect:** both servers use the same database. Someone who controls the chat server could still tamper with sessions and passwords there. The limited database user below stops them from making themselves an admin directly, and the IP restriction keeps them out of the portal. Someone with root on the admin server can read the `rag_admin` login stored there.
 
 ### Database host
 
@@ -128,13 +128,13 @@ flowchart TD
 
   | User | Used by | Can do |
   |---|---|---|
-  | `rag_owner` | `db-setup` on the admin server, for `init-db`; you, to add the first admin | Owns the tables |
+  | `rag_owner` | You, by hand: the tables, the rights and the first admin | Owns the tables |
   | `rag_admin` | `admin-api` | Read and write rows; only insert and read in `audit_logs` |
-  | `rag_chat` | `api` | What login, sessions and usage need; only insert in `audit_logs`. **Cannot create users or change `role`, `is_active` or the portal's login lock** |
+  | `rag_chat` | `api` | What login, sessions and usage need; only insert in `audit_logs`. **Cannot create users or change `role`, `is_active`, a password or the portal's login lock.** For passwords it calls two functions that check the request themselves (`deploy/create-tables.sql`) |
 
 - **Secrets:** each server's `DATABASE_URL` goes in its own `/opt/rag/.env`, like the other secrets, never in git. RDS creates and stores the master password in AWS Secrets Manager, so it is not in the Terraform state.
-- **The owner login never reaches an API.** On the admin server, `/opt/rag/.env.db-setup` (readable by root only) holds a `DATABASE_URL` for `rag_owner`. Only `db-setup` reads it: a one-off container that runs one command and exits. Don't put it in `.env`: Compose passes that whole file to `admin-api`, and a hacked admin API could then rewrite the audit log. `db-setup` has no `JWT_SECRET`, so check that secret when an API starts, not when settings are read.
-- **No migration tool.** The database starts empty, so `local-rag init-db` creates the tables from `db/models.py` and sets each user's rights. It is safe to run again: it adds missing tables, but never changes an existing one. Until M7, delete the development volume when a table changes. After M7, a changed table needs an `ALTER TABLE` by hand.
+- **The owner login never reaches a server.** You use it by hand and keep its password in your password manager. With it, a hacked admin API could rewrite the audit log.
+- **No migration tool, and no code that creates tables.** You run `deploy/create-tables.sql` by hand as `rag_owner`. It is safe to run again: it adds missing tables, columns and rights, but never changes an existing column. That needs an `ALTER TABLE` by hand. `tests/test_create_tables.py` checks that the script and `db/models.py` agree.
 - **The first admin is added by hand,** with SQL as `rag_owner`. No code creates an admin outside the admin API.
 - **Few, short connections:** a small pool with `pool_pre_ping` and a connect timeout. Give the connection back **before** the LLM call. A chat can take minutes, and a few chats holding connections would block every login.
 - **Database down means no access:** every request checks the user and session, so chat stops too (503, `database_unavailable`). `/ready` checks the database; `/health` does not, so Docker doesn't restart a healthy API.
@@ -156,7 +156,7 @@ The chat API keeps the JSON endpoints in auth.md, for the Streamlit server and f
 - These three endpoints reject a request whose `Origin` header is missing or is not `ADMIN_ORIGIN`. All other endpoints need the `Authorization` header, which another site cannot make the browser send.
 - The access token lives in a JavaScript variable, never in `localStorage`. After a page reload the portal calls `refresh`.
 - **One refresh at a time, across tabs** (Web Locks API). Two tabs sending the same refresh token look like theft, and auth.md then revokes the whole session.
-- If a reload cuts off a refresh response, the next refresh counts as reuse and the admin logs in again. Accepted.
+- If a reload cuts off a refresh, sending the old cookie again too early counts as reuse. So the portal waits up to 2 seconds for the cut-off refresh. If its response is lost anyway, the admin logs in again. Accepted.
 - The proxy sends a strict Content-Security-Policy. A script injected into the page could still act as the admin while the page is open, whichever token storage is used.
 - Only admins can log in here. A normal user gets the same generic 401 as a wrong password.
 
@@ -267,11 +267,11 @@ Since 2026-12-28 the admin and the user side are two projects in this repository
 ```text
 src/rag_admin/                 # admin project: imports nothing from rag_assistant
 ├── api/main.py                # admin API
-├── api/routes/admin.py        # users, sessions, audit log (split if it grows)
-├── api/routes/browser_auth.py # cookie login
+├── api/routes/                # users and sessions, audit log, usage, own account, cookie login
 ├── cli.py                     # local-rag-admin: auth cleanup
 ├── config.py                  # ADMIN_ORIGIN and the few other settings it needs
-└── users.py                   # list, search, update, last-admin check
+├── users.py                   # list, search, update, last-admin check
+└── sessions.py, audit_logs.py, usage.py
 src/rag_assistant/             # user project: no admin routes
 └── api/routes/auth.py         # auth.md's endpoints
 src/rag_shared/
@@ -279,20 +279,21 @@ src/rag_shared/
 ├── auth/                      # auth.md §7; framework-free
 └── db/
     ├── models.py              # + AuditLog, UsageEvent
-    ├── setup.py               # init_db: tables and each user's rights
-    └── audit.py               # record(session, ...), list: chat's /ingest writes to it too
+    └── audit.py               # record(...): chat's /ingest writes to it too
 admin-ui/
 ├── src/{api,components,pages}/
 ├── Caddyfile
 └── Dockerfile                 # builds the portal; Caddy serves it
 deploy/
 ├── compose.prod.yml           # chat server
-└── compose.admin.yml          # admin server
+├── compose.admin.yml          # admin server
+├── create-tables.sql          # tables and each user's rights, run by hand
+└── deploy.sh                  # install a release, or go back
 ```
 
 `tests/test_architecture.py` fails if the two projects import each other, or if anything outside an `api/` folder imports FastAPI. The chat API's login and permission dependencies import `Application`, so the ones M4 needs go in `rag_admin/api/dependencies.py`; move what is the same to `rag_shared/api/`.
 
-**New settings, besides auth.md's:** `ADMIN_ORIGIN`, `SETUP_TOKEN_HOURS=24`, and Uvicorn's own `FORWARDED_ALLOW_IPS` (C12).
+**New settings, besides auth.md's:** `ADMIN_ORIGIN`, `SETUP_TOKEN_HOURS=24`, `LOGIN_RATE_LIMIT_PER_MINUTE=10`, and Uvicorn's own `FORWARDED_ALLOW_IPS` (C12).
 
 ## 11. Milestones
 
@@ -347,7 +348,7 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 - [ ] The domain and the two host names (for example `chat.` and `admin.`), and who hosts its DNS
 
-**Until M7, don't run `terraform apply` at all.** It closes the ports chat uses today, before the proxy exists, and starts the monthly cost. If your IP address changes, allow the new one by hand with the commands in the README.
+**Until M7, don't run `terraform apply` at all.** It closes the ports chat uses today, before the proxy exists, and starts the monthly cost. If your IP address changes, allow the new one by hand in the AWS console.
 
 **Rules for the Terraform change**
 
@@ -367,7 +368,7 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 - [x] Engine and connection pool, `User` with `full_name`
 - [x] `/ready` checks the database. `DATABASE_URL` is optional until M2: without it, the app runs as before
 
-`init-db` and the rights of each database user come in M2 and the audit log in M4, when something uses them. Until then, `rag_admin` and `rag_chat` cannot read or change any table.
+The rights of each database user come in M2 and the audit log in M4, when something uses them. Until then, `rag_admin` and `rag_chat` cannot read or change any table.
 
 **Done when** the tests save and read a user on a real PostgreSQL, and `rag_chat` and `rag_admin` are refused on that table.
 
@@ -395,41 +396,41 @@ Everything here is code and local containers. Nothing is created in AWS, or bill
 
 ### M4. Admin API and audit log (auth.md phase 4, plus part of 5)
 
-- [ ] The `audit_logs` table and its rights. `POST /ingest` writes to it too
-- [ ] Every endpoint in section 8 except `/usage`
-- [ ] Setup and reset tokens with `POST /api/v1/auth/password-reset` on both APIs, and a set-password form in Streamlit
-- [ ] The rules in section 7
-- [ ] `GET /api/v1/users/me`
+- [x] The `audit_logs` table and its rights. `POST /ingest` writes to it too
+- [x] Every endpoint in section 8 except `/usage`
+- [x] Setup and reset tokens with `POST /api/v1/auth/password-reset` on both APIs, and a set-password form in Streamlit
+- [x] The rules in section 7
+- [x] `GET /api/v1/users/me`
 
 **Done when** these pass:
 
-- [ ] Every admin endpoint is a 404 on the chat API, and needs its permission on the admin API
-- [ ] Starting the admin API loads neither torch nor chromadb
-- [ ] A disabled user's current access token gets 401 on the next request
-- [ ] Two simultaneous demotions leave one active admin
-- [ ] If the audit insert fails, the change is rolled back
-- [ ] Neither `rag_admin` nor `rag_chat` can change or delete an audit row
-- [ ] No response or audit row contains a password, hash or token, except the one response that issues a token
+- [x] Every admin endpoint is a 404 on the chat API, and needs its permission on the admin API
+- [x] Starting the admin API loads neither torch nor chromadb
+- [x] A disabled user's current access token gets 401 on the next request
+- [x] Two simultaneous demotions leave one active admin
+- [x] If the audit insert fails, the change is rolled back
+- [x] Neither `rag_admin` nor `rag_chat` can change or delete an audit row
+- [x] No response or audit row contains a password, hash or token, except the one response that issues a token
 
 ### M5. Login protection (rest of auth.md phase 5)
 
-- [ ] Per-IP limit on `/auth/*`, equal timing for unknown accounts
-- [ ] Per-account lock, counted separately for chat and the portal (C11)
-- [ ] Streamlit copies the `X-Forwarded-For` it receives from the proxy onto its API calls (C12). In development there is no proxy, so the limit counts the UI server
-- [ ] Change your own password
+- [x] Per-IP limit on `/auth/*`, equal timing for unknown accounts
+- [x] Per-account lock, counted separately for chat and the portal (C11)
+- [x] Streamlit copies the `X-Forwarded-For` it receives from the proxy onto its API calls (C12). In development there is no proxy, so the limit counts the UI server
+- [x] Change your own password
 
 **Done when** the sixth attempt after five failures gets 401 even with the correct password, and the message is the same for unknown, locked and disabled accounts. Tests also show that:
 
-- [ ] An admin locked in chat can still log in to the portal
-- [ ] Two browser addresses passed on by a trusted caller get separate limits
-- [ ] `X-Forwarded-For` from any other caller is ignored
+- [x] An admin locked in chat can still log in to the portal
+- [x] Two browser addresses passed on by a trusted caller get separate limits
+- [x] `X-Forwarded-For` from any other caller is ignored
 
 ### M6. Portal
 
-- [ ] App shell, login, set password, protected routes, refresh lock
-- [ ] Users, user detail, audit log
-- [ ] `admin-ui` and `admin-api` in `docker-compose.yml`; `npm run dev` for daily work
-- [ ] CI job: type-check, lint, test, build, generated types up to date
+- [x] App shell, login, set password, protected routes, refresh lock
+- [x] Users, user detail, audit log
+- [x] `admin-ui` and `admin-api` in `docker-compose.yml`; `npm run dev` for daily work
+- [x] CI job: type-check, lint, test, build, generated types up to date
 
 **Done when** a browser test logs in, creates a user, sets that user's password, disables them and finds each admin action in the audit log. Two tabs refreshing together stay logged in.
 
@@ -440,21 +441,21 @@ This is where the monthly cost starts. Do the steps in this order: chat keeps wo
 **1. Prepare the release**
 
 - [ ] Buy the domain
-- [ ] Chat server: a `proxy` container (Caddy) in front of Streamlit in `deploy/compose.prod.yml`. Publish 8000 on `127.0.0.1` only (the release workflow's health check runs on the server), and stop publishing 8501
-- [ ] Admin server: `deploy/compose.admin.yml` with `admin-ui`, `admin-api` and `db-setup`. A plain `docker compose up` must not start `db-setup` (use a Compose profile)
-- [ ] Certificates: the admin server is closed to the internet, so it needs a DNS check. The chat server can use the default check, because its ports 80 and 443 are public
-- [ ] Give `ui` and `admin-ui` a fixed address on their Compose network, and set each API's `FORWARDED_ALLOW_IPS` to it (C12). Otherwise the audit log and per-IP limits see that container's address, or one a client made up
-- [ ] `release.yml`: publish the `admin-ui` image. Then, in order: `init-db` once, with `db-setup` on the admin server, deploy the chat server, deploy the admin server. Remove old images on the admin server after each deploy: its disk is only 10 GB
-- [ ] Short gap on the chat server: update the API first and wait until it is healthy (`docker compose up -d --wait api`), then update the rest (`docker compose up -d`). Today a single `up -d` removes the old UI before the new API has started. In between, the old UI works with the new API, because `/api/v1` only gets additions
-- [ ] Automatic rollback on the chat server: after a passed health check, copy the server's `compose.yml` to `compose.last-good.yml`. If a later release doesn't become healthy, put that file back and start it. The job still fails, so the release shows as failed and the admin server is not updated. The first release has nothing to go back to
-- [ ] Put these steps in `deploy/deploy.sh`, downloaded with the tag like `redis-enable-aof.sh`, so they can be tried locally. A release plus its rollback must fit in `executionTimeout` (15 min today). If that grows, the job's own wait must grow with it, or two deploys can overlap
-- [ ] auth.md phase 9: trim `/health` and `/ready`, security event logs, README (its production ingest commands go through the SSM tunnel, and the "don't run `terraform apply`" note goes away)
+- [x] Chat server: a `proxy` container (Caddy) in front of Streamlit in `deploy/compose.prod.yml`. Publish 8000 on `127.0.0.1` only (the release workflow's health check runs on the server), and stop publishing 8501
+- [x] Admin server: `deploy/compose.admin.yml` with `admin-ui` and `admin-api`. There is no `db-setup`: the tables are created by hand with `deploy/create-tables.sql`
+- [x] Certificates: the admin server is closed to the internet, so it needs a DNS check (Caddy with the Route 53 plugin; its role may write only that one record). The chat server can use the default check, because its ports 80 and 443 are public
+- [x] Give `ui` a fixed address on its Compose network, and set the API's `FORWARDED_ALLOW_IPS` to it (C12). Otherwise the audit log and per-IP limits see that container's address, or one a client made up. `admin-ui` runs on the host's network, where it can use the server's role, so `admin-api` trusts the network's gateway address instead
+- [x] `release.yml`: publish the `admin-ui` image. Then deploy the chat server, and after it the admin server. Remove old images on the admin server after each deploy: its disk is only 10 GB
+- [x] Short gap on the chat server: update the API first and wait until it is healthy (`docker compose up -d --wait api`), then update the rest (`docker compose up -d`). Today a single `up -d` removes the old UI before the new API has started. In between, the old UI works with the new API, because `/api/v1` only gets additions
+- [x] Automatic rollback on both servers: after a passed health check, copy the server's `compose.yml` to `compose.last-good.yml`. If a later release doesn't become healthy, put that file back and start it. The job still fails, so the release shows as failed and the admin server is not updated. The first release has nothing to go back to
+- [x] Put these steps in `deploy/deploy.sh`, downloaded with the tag like `redis-enable-aof.sh`, so they can be tried locally. A release plus its rollback must fit in `executionTimeout` (30 min). If that grows, the job's own wait must grow with it, or two deploys can overlap (`deploy/deploy-over-ssm.sh`)
+- [x] auth.md phase 9: trim `/health` and `/ready`, security event logs, README (its production ingest commands go through the SSM tunnel, and the "don't run `terraform apply`" note goes away)
 
 **2. Create the servers and the database**
 
 - [ ] Read the plan, then `terraform apply`. It closes ports 8000 and 8501, so no password is ever sent over plain HTTP. **Chat is unavailable from here until step 3 finishes**
 - [ ] Point the two host names at the fixed addresses (`terraform output`)
-- [ ] Create the three database users on RDS, each server's `/opt/rag/.env`, and `/opt/rag/.env.db-setup` on the admin server
+- [ ] Create the three database users and the tables on RDS, and each server's `/opt/rag/.env`. The owner's password stays off the servers
 
 **3. Release**
 
@@ -467,17 +468,17 @@ This is where the monthly cost starts. Do the steps in this order: chat keeps wo
 **Done when** the portal works over HTTPS, plain HTTP redirects, ports 8000 and 8501 are closed, the portal can't be reached from an IP address that isn't allowed, each server works while the other is stopped, the database can't be reached from the internet, and a restored backup lets an admin log in. Also:
 
 - [ ] A chat session and a portal session both show the browser's IP address, not a container's
-- [ ] The `rag_owner` login is not in the environment of `admin-api`
+- [x] The `rag_owner` login is not in the environment of `admin-api`: it is on neither server
 - [ ] An ingest started through the SSM tunnel finishes
-- [ ] In a local trial of `deploy/deploy.sh`, with the server's Compose version, a working release interrupts the UI for only a few seconds
-- [ ] In the same trial, a release whose API never becomes healthy ends with the previous version running and the script failed
+- [x] In a local trial of `deploy/deploy.sh`, with the server's Compose version, a working release interrupts the UI for only a few seconds
+- [x] In the same trial, a release whose API never becomes healthy ends with the previous version running and the script failed
 
 ### M8. Usage
 
-- [ ] Return token usage from `from_converse()`, as Ollama's client already does
-- [ ] Add up tokens over every LLM call in a chat, and write one `usage_events` row, including for failed chats
-- [ ] A failed usage write logs a warning and never fails the chat
-- [ ] `GET /usage` and the Usage screen
+- [x] Return token usage from `from_converse()`, as Ollama's client already does
+- [x] Add up tokens over every LLM call in a chat, and write one `usage_events` row, including for failed chats
+- [x] A failed usage write logs a warning and never fails the chat
+- [x] `GET /usage` and the Usage screen
 
 **Done when** a chat with two LLM calls records the sum of both, a cache hit records zero calls, and no row contains question or answer text.
 
@@ -496,12 +497,12 @@ The portal doesn't need these, so they can follow M2 in parallel. **Private uplo
 | Someone locks a user out of chat on purpose | The lock ends after 15 min, and the per-IP limit slows down locking many accounts. Accepted |
 | Database lost or damaged | Automated backups, deletion protection (M0) and a tested restore (M7) |
 | Database down or unreachable | Chat and admin both stop: it is the one part they share. Accepted: a standby copy (Multi-AZ) roughly doubles its cost |
-| Someone runs `terraform apply` before M7 | It cuts off chat and starts the monthly cost. Only the warnings in the README and in M0 prevent it. To get chat back, open the two ports by hand (README) |
+| Someone runs `terraform apply` before M7 | It cuts off chat and starts the monthly cost. Only the warnings in the README and in M0 prevent it. To get chat back, finish the steps in the README, or open the two ports again by hand |
 | `terraform destroy` after going live | `prevent_destroy` on the database makes the whole plan fail, so nothing is deleted |
 | The two servers run different versions during a deploy | A change to the tables must also work with the previous release's code |
 | A new release doesn't start | The deploy goes back to the last version that worked (M7). That doesn't bring back `.env`, the index or the database. A release that starts but can't chat is not noticed: the check is `/health` |
 | Every release interrupts chat | The API is updated first, the UI only after it (M7). Accepted: chat fails while the API restarts, for up to 2 min longer if a chat or an ingest job is still running, and users log in again, because Streamlit keeps their tokens in memory. No gap at all needs two copies of the API: more memory than the server has, and only one process may write to Chroma |
 | Connections run out under load | Small pool, short transactions, no connection held during an LLM call |
 | The database keeps costing money when the servers are stopped | Stop it too. AWS starts a stopped RDS instance again after 7 days |
-| A table changes after going live | `init-db` does not do it. Back up, then run `ALTER TABLE` by hand before the release. If this happens often, add a migration tool then |
+| A table changes after going live | `create-tables.sql` adds a new column or table. For anything else, back up, then run `ALTER TABLE` by hand before the release. If this happens often, add a migration tool then |
 | The audit log or per-IP limits use the wrong IP address | Each API trusts forwarded addresses from one container only (C12), checked in M7 |
