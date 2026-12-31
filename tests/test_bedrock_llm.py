@@ -9,6 +9,7 @@ from fakes import FakeMemory, FakeRetriever, make_settings
 from rag_assistant.agent import AgenticRAG
 from rag_assistant.agent.bedrock_llm import BedrockChatClient
 from rag_assistant.models import RetrievedChunk
+from rag_assistant.usage import LLMUsage, count_into
 
 CHUNK = RetrievedChunk(
     chunk_id="0123456789abcdef01234567",
@@ -34,7 +35,10 @@ class FakeBedrock:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return {"output": {"message": {"role": "assistant", "content": reply}}}
+        return {
+            "output": {"message": {"role": "assistant", "content": reply}},
+            "usage": {"inputTokens": 100, "outputTokens": 10, "totalTokens": 110},
+        }
 
 
 def make_agent(tmp_path, *replies, **settings):
@@ -74,6 +78,16 @@ def test_agent_searches_and_answers_on_bedrock(tmp_path):
     assert "toolResult" in first["messages"][2]["content"][0]
     # The model's own search was translated back and forth.
     assert roles(second) == ["user", "assistant", "user", "assistant", "user"]
+
+
+def test_the_tokens_of_every_call_are_added_up(tmp_path):
+    agent, _ = make_agent(tmp_path, SEARCH, ANSWER)
+    usage = LLMUsage()
+
+    with count_into(usage):
+        agent.run("What is the max LTV?")
+
+    assert (usage.calls, usage.input_tokens, usage.output_tokens) == (2, 200, 20)
 
 
 def test_last_call_after_search_budget(tmp_path):

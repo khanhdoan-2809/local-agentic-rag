@@ -3,7 +3,7 @@
   "skipped_unanswerable": 6,
   "top_k": 6,
   "max_words": null,
-  "dataset_hash": "f570afd26217435c",
+  "dataset_hash": "2292954d9dd99340",
   "hit_rate_at_6": 0.8787878787878788,
   "mrr": 0.718181818181818,
   "recall_at_6": 0.813953488372093,

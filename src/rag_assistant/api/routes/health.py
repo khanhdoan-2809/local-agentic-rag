@@ -1,38 +1,33 @@
-"""Probes and scrapes: /health (liveness), /ready (readiness), /metrics (Prometheus)."""
+"""
+Probes and scrapes: /health (liveness), /ready (readiness), /metrics (Prometheus).
+
+They need no login, so they say little. GET /status has the details.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import urllib.request
 
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
 from rag_shared.db import database_is_up
-from rag_shared.observability import render_metrics
+from rag_shared.observability import log_fields, render_metrics
 
 from .. import dependencies
+
+logger = logging.getLogger("rag_assistant.api")
 
 router = APIRouter()
 
 
 @router.get("/health")
 async def health() -> dict:
-    """Liveness: answers from memory only, so it is never stuck behind chats."""
+    """Liveness: needs no thread, so it is never stuck behind chats."""
 
-    application = dependencies.get_application()
-
-    return {
-        "status": "ok",
-        # The in-memory index, not a database query: async code must not block.
-        "indexed_chunks": application.retriever.chunk_count,
-        "embedding_model": (
-            application.settings.embedding_model
-        ),
-        "chat_model": (
-            application.settings.chat_model
-        ),
-    }
+    return {"status": "ok"}
 
 
 @router.get("/metrics", include_in_schema=False)
@@ -49,10 +44,10 @@ def ready() -> JSONResponse:
     checks: dict = {}
 
     try:
-        checks["indexed_chunks"] = application.store.count()
-        checks["vector_store"] = "ok"
+        checks["vector_store"] = "ok" if application.store.count() else "empty"
     except Exception as exc:
-        checks["vector_store"] = f"error: {exc}"
+        checks["vector_store"] = "error"
+        _log_failure("vector_store", exc)
 
     if settings.llm_provider == "bedrock":
         try:
@@ -61,18 +56,17 @@ def ready() -> JSONResponse:
             found = boto3.Session().get_credentials() is not None
             checks["llm"] = "ok" if found else "no AWS credentials"
         except Exception as exc:
-            checks["llm"] = f"error: {exc}"
+            checks["llm"] = "error"
+            _log_failure("llm", exc)
     else:
         try:
             url = f"{settings.ollama_base_url.rstrip('/')}/models"
             with urllib.request.urlopen(url, timeout=3) as resp:
                 names = [m["id"] for m in json.load(resp).get("data", [])]
-            checks["llm"] = (
-                "ok" if settings.ollama_model in names
-                else f"model {settings.ollama_model!r} not pulled"
-            )
+            checks["llm"] = "ok" if settings.ollama_model in names else "model not pulled"
         except Exception as exc:
-            checks["llm"] = f"unreachable: {exc}"
+            checks["llm"] = "unreachable"
+            _log_failure("llm", exc)
 
     if application.db_engine is None:
         checks["database"] = "off"
@@ -86,8 +80,15 @@ def ready() -> JSONResponse:
     ok = (
         checks["vector_store"] == "ok"
         and checks["llm"] == "ok"
-        and checks.get("indexed_chunks", 0) > 0
         and checks["database"] == "ok"
         and checks["warmup"] not in ("pending", "running")
     )
     return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, **checks})
+
+
+def _log_failure(check: str, exc: Exception) -> None:
+    """The reason goes to the log, not to the caller: it can hold addresses and paths."""
+
+    logger.warning(
+        "Not ready", extra=log_fields(check=check, error=f"{type(exc).__name__}: {exc}")
+    )

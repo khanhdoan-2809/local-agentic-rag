@@ -13,10 +13,13 @@ from redis.exceptions import RedisError
 from rag_shared.api.errors import ApiError, ErrorCode, error_responses
 from rag_shared.api.versioning import version_prefix
 from rag_shared.auth.permissions import Permission
+from rag_shared.db.audit import Actor
 from rag_shared.observability import log_fields
 
+from ...application import Application
+from ...jobs import Job
 from .. import dependencies
-from ..dependencies import Client
+from ..dependencies import Client, CurrentActor
 from ..schemas import FailedJobListResponse, JobResponse
 from .jobs import JOB_ID, queue_unavailable, refuse_if_queue_full
 
@@ -76,6 +79,7 @@ def retry_failed_job(
     job_id: str,
     http_request: Request,
     client: Client,
+    actor: CurrentActor,
     response: Response,
 ) -> dict:
     """
@@ -90,11 +94,7 @@ def retry_failed_job(
 
     try:
         refuse_if_queue_full(application, client)
-        job = (
-            application.job_queue.retry_dead_letter(job_id, client)
-            if JOB_ID.fullmatch(job_id)
-            else None
-        )
+        job = _retry(application, actor, job_id) if JOB_ID.fullmatch(job_id) else None
 
     except RedisError as exc:
         raise queue_unavailable() from exc
@@ -112,3 +112,14 @@ def retry_failed_job(
     response.headers["Location"] = f"{version_prefix(http_request.url.path)}/jobs/{job.id}"
 
     return job.public()
+
+
+def _retry(application: Application, actor: Actor, job_id: str) -> Job | None:
+    queue = application.job_queue
+    failed = queue.find_dead_letter(job_id)
+
+    if failed is None:
+        return None
+
+    application.ingest_audit.record(actor, failed.relative_path)
+    return queue.retry_dead_letter(job_id, str(actor.user_id))

@@ -4,12 +4,15 @@ import os
 import uuid
 
 import pytest
+from chromadb.api.shared_system_client import SharedSystemClient
 from fakes import build_app, make_settings
 from fastapi import Request
 
 from rag_assistant import api
 from rag_assistant.api.routes import health
 from rag_shared.auth.permissions import Principal, Role
+
+pytest_plugins = ["accounts_database"]
 
 # Chroma is imported lazily inside ChromaStore, so this is set before Chroma loads.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
@@ -55,6 +58,18 @@ def logged_in():
     api.app.dependency_overrides[api.dependencies.current_principal] = caller
     yield
     api.app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def chroma_closed():
+    """Chroma keeps every store open, and Windows allows only so many files."""
+
+    before = set(SharedSystemClient._identifier_to_system)
+    yield
+
+    for path in set(SharedSystemClient._identifier_to_system) - before:
+        SharedSystemClient._identifier_to_refcount.pop(path, None)
+        SharedSystemClient._identifier_to_system.pop(path).stop()
 
 
 @pytest.fixture

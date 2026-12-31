@@ -71,6 +71,6 @@ def new_refresh_token() -> str:
 
 
 def hash_refresh_token(token: str) -> str:
-    """What the database keeps. A fast hash is safe: nobody can guess 256 random bits."""
+    """What the database keeps, also of password tokens. A fast hash is safe: nobody can guess 256 random bits."""
 
     return hashlib.sha256(token.encode()).hexdigest()

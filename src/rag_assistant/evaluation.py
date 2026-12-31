@@ -49,8 +49,7 @@ def evaluate_retrieval(
     sizes can be compared on the same amount of context.
     """
 
-    raw = dataset_path.read_bytes()
-    examples = _load_examples(raw)
+    examples, dataset_hash = load_dataset(dataset_path)
     scored = [item for item in examples if item.get("type") != UNANSWERABLE]
 
     if not scored:
@@ -66,7 +65,7 @@ def evaluate_retrieval(
         "skipped_unanswerable": len(examples) - len(rows),
         "top_k": top_k,
         "max_words": max_words,
-        "dataset_hash": hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:16],
+        "dataset_hash": dataset_hash,
         f"hit_rate_at_{top_k}": _mean(row["hit"] for row in rows),
         "mrr": _mean(
             1.0 / row["first_relevant_rank"] if row["hit"] else 0.0 for row in rows
@@ -109,14 +108,16 @@ def compare_reports(before: dict[str, Any], after: dict[str, Any]) -> dict[str, 
     }
 
 
-def _load_examples(raw: bytes) -> list[dict[str, Any]]:
+def load_dataset(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """The golden questions, and a hash that changes whenever the file does."""
 
+    raw = path.read_bytes()
     examples = json.loads(raw.decode("utf-8"))
 
     if not isinstance(examples, list) or not examples:
         raise ValueError("Evaluation file must contain a non-empty JSON array")
 
-    return examples
+    return examples, hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:16]
 
 
 def _mean(values: Iterable[float]) -> float:

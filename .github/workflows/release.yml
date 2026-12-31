@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # full history and all branches, for the master check
       # OIDC cannot check this: for a tag, the token only says refs/tags/v1.2.3,
@@ -56,17 +56,19 @@ jobs:
             context: .
           - image: ui
             context: ui
+          - image: admin-ui
+            context: admin-ui
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           push: true
@@ -81,17 +83,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
+  # The chat server first. If it fails, the admin server is not updated.
   deploy:
-    needs: [ publish-images ]
+    needs: [publish-images]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Longer than both servers together can take, 61 minutes each (see the
+    # script): a job that gives up earlier lets the next deploy overlap.
+    timeout-minutes: 130
     # One deploy at a time, whatever the tag: a rollback waits for a running deploy.
     concurrency:
       group: deploy-production
@@ -99,88 +104,30 @@ jobs:
     permissions:
       id-token: write # lets this job get the OIDC token for AWS
       contents: read
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Log in to AWS (OIDC, no stored keys)
-        uses: aws-actions/configure-aws-credentials@v5
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Deploy on EC2 via SSM
+      - name: Deploy the chat server
+        run: bash deploy/deploy-over-ssm.sh "$INSTANCE_ID" chat
         env:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          # Build the URL to download the production Docker Compose file
-          COMPOSE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/compose.prod.yml"
-          REDIS_AOF_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/redis-enable-aof.sh"
-          
-          # Create a JSON file containing commands to execute on the EC2 instance.
-          # JSON allows no comments, so they are here instead:
-          #   set -e          stop at the first failing command
-          #   cd /opt/rag     the application directory
-          #   curl ...        download the production Compose file and the
-          #                   Redis AOF script of this tag
-          #   sed             write this tag into the Compose file, so a later
-          #                   `docker compose up` by hand runs the same version
-          #   pull            pull the images for this tag
-          #   redis-enable-aof.sh  turn on Redis AOF while Redis still runs, so
-          #                   `up -d` does not restart it empty (no-op once on)
-          #   up -d           start the new containers
-          #   curl /health    wait until the API answers (up to 5 minutes)
-          #   image prune     delete the images of older versions
-          # executionTimeout: the server stops the script after 15 minutes, before
-          # this job gives up and the next deploy may start.
-          cat > params.json <<EOF
-          {"executionTimeout": ["900"],
-           "commands": [
-            "set -e",
-            "cd /opt/rag",
-            "curl -fsSL ${COMPOSE_URL} -o compose.yml",
-            "curl -fsSL ${REDIS_AOF_URL} -o redis-enable-aof.sh",
-            "sed -i 's/\${IMAGE_TAG[^}]*}/${TAG}/' compose.yml",
-            "docker compose pull",
-            "sh redis-enable-aof.sh",
-            "docker compose up -d",
-            "curl -fsS --retry 30 --retry-delay 10 --retry-all-errors http://localhost:8000/health",
-            "docker image prune -af"
-          ]}
-          EOF
-          
-          # Send the deployment commands to the EC2 instance through AWS SSM.
-          # An offline server may still start them up to 16 minutes later: SSM adds
-          # executionTimeout to timeout-seconds.
-          CMD_ID=$(aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --comment "deploy $TAG" \
-            --timeout-seconds 60 \
-            --parameters file://params.json \
-            --query Command.CommandId --output text)
-          
-          # Wait longer than that can take: 16 minutes to start + 15 to run
-          for i in $(seq 1 190); do
-            sleep 10
-          
-            # Get the current execution status of the SSM command
-            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
-              --query Status --output text 2>/dev/null || echo Pending)
-          
-            echo "status: $STATUS"
-          
-            case "$STATUS" in
-              Success)
-                # Deployment completed successfully
-                exit 0
-                ;;
-              Failed|Cancelled|TimedOut)
-                # Print command output and errors to help troubleshoot the deployment
-                aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
-                  --query '[StandardOutputContent,StandardErrorContent]' --output text
-                exit 1
-                ;;
-            esac
-          done
-          
-          echo "No result from the server: check the command in the SSM console before deploying again"
-          exit 1
+
+      # Its own login: the first one lasts an hour.
+      - name: Log in to AWS again
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy the admin server
+        run: bash deploy/deploy-over-ssm.sh "$INSTANCE_ID" admin
+        env:
+          INSTANCE_ID: ${{ vars.ADMIN_INSTANCE_ID }}

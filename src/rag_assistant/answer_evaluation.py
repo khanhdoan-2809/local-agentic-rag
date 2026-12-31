@@ -1,8 +1,13 @@
-"""Score one answer of the agent against its golden question. No LLM needed."""
+"""Ask the agent the golden questions and score its answers, without an LLM judge."""
 
 from __future__ import annotations
 
+import math
 import re
+import time
+from collections import Counter
+from collections.abc import Callable, Collection
+from pathlib import Path
 from typing import Any
 
 from .agent.prompts import (
@@ -11,11 +16,12 @@ from .agent.prompts import (
     NO_VALID_CITATION_MESSAGE,
     NOT_FOUND_MESSAGE,
 )
-from .evaluation import UNANSWERABLE, is_relevant, normalize_for_match
-from .models import AgentResult
+from .evaluation import UNANSWERABLE, is_relevant, load_dataset, normalize_for_match
+from .models import AgentResult, Conversation
 
 ANSWERED = "answered"
 NOT_FOUND = "not_found"
+ERROR = "error"
 
 # Every fixed reply of the agent. Any other text is the model's own answer.
 OUTCOMES = {
@@ -29,7 +35,7 @@ OUTCOMES = {
 def _simplify_numbers(text: str) -> str:
     """The laws write "05%" and "10 (mười) ngày"; a model may write "5 %" and "10 ngày"."""
 
-    text = normalize_for_match(text)
+    text = normalize_for_match(text.replace("*", ""))  # "**5** %": Markdown bold
     text = re.sub(r"(?<=\d)\s*\([^\d)]+\)", "", text)
     text = re.sub(r"(?<![\d.,])0+(?=\d)", "", text)
 
@@ -83,3 +89,133 @@ def score_answer(item: dict[str, Any], result: AgentResult) -> dict[str, Any]:
         "searches": sum(item.action == "search_documents" for item in result.activities),
         "answer": result.answer,
     }
+
+
+class NoHistory:
+    """A chat store that keeps nothing, so no question sees an earlier one."""
+
+    def get(self, session_id: str) -> list[dict[str, str]]:
+        return []
+
+    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
+        pass
+
+    def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
+        return []
+
+
+def evaluate_answers(
+    ask: Callable[[str], AgentResult],
+    dataset_path: Path,
+    repeats: int = 1,
+    ids: Collection[str] = (),
+    on_row: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """
+    Ask every golden question (or only `ids`) and sum up the scores.
+
+    `ask` must use no answer cache and no chat history: a cached answer would
+    be graded again instead of a new one.
+    """
+
+    examples, dataset_hash = load_dataset(dataset_path)
+
+    if unknown := set(ids) - {item["id"] for item in examples}:
+        raise ValueError(f"No such question: {', '.join(sorted(unknown))}")
+
+    rows: list[dict[str, Any]] = []
+
+    for _ in range(repeats):
+        for item in examples:
+            if ids and item["id"] not in ids:
+                continue
+
+            rows.append(_ask_and_score(ask, item))
+
+            if on_row is not None:
+                on_row(rows[-1])
+
+    return {
+        "dataset_hash": dataset_hash,
+        "repeats": repeats,
+        **summarize(rows),
+        "results": rows,
+    }
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The totals over all rows. A rate is None when there is nothing to divide by."""
+
+    answerable = [row for row in rows if row["type"] != UNANSWERABLE]
+    unanswerable = [row for row in rows if row["type"] == UNANSWERABLE]
+    seconds = sorted(row["seconds"] for row in rows)
+    passed_by_id: dict[str, set[bool]] = {}
+
+    for row in rows:
+        passed_by_id.setdefault(row["id"], set()).add(row["passed"])
+
+    def total(name: str) -> int:
+        return sum(row[name] for row in answerable)
+
+    return {
+        "answers": len(rows),
+        "passed": sum(row["passed"] for row in rows),
+        "by_type": {
+            kind: {
+                "answers": count,
+                "passed": sum(row["passed"] for row in rows if row["type"] == kind),
+            }
+            for kind, count in Counter(row["type"] for row in rows).items()
+        },
+        "outcomes": dict(Counter(row["outcome"] for row in rows)),
+        "pass_rate": _rate(sum(row["passed"] for row in rows), len(rows)),
+        "answer_rate": _rate(
+            sum(row["outcome"] == ANSWERED for row in answerable), len(answerable)
+        ),
+        "correct_abstention": _rate(
+            sum(row["passed"] for row in unanswerable), len(unanswerable)
+        ),
+        "facts_found": _rate(
+            total("facts_total") - sum(len(row["facts_missing"]) for row in answerable),
+            total("facts_total"),
+        ),
+        "citation_precision": _rate(total("citations_relevant"), total("citations")),
+        "citation_recall": _rate(total("passages_cited"), total("passages_total")),
+        "mean_searches": _rate(sum(row["searches"] for row in rows), len(rows)),
+        "seconds_p50": _percentile(seconds, 0.50),
+        "seconds_p95": _percentile(seconds, 0.95),
+        # Passed with no fact to check, so only the citation was right: read these.
+        "passed_on_citation_only": sorted(
+            {row["id"] for row in answerable if row["passed"] and not row["facts_total"]}
+        ),
+        # Passed in some repeats and failed in others.
+        "flaky": sorted(key for key, results in passed_by_id.items() if len(results) > 1),
+    }
+
+
+def _ask_and_score(ask: Callable[[str], AgentResult], item: dict[str, Any]) -> dict[str, Any]:
+
+    started = time.perf_counter()
+
+    try:
+        row = score_answer(item, ask(str(item["question"])))
+    except Exception as exc:  # one failed call must not lose a run of an hour
+        row = {
+            **score_answer(item, AgentResult(answer="", session_id="")),
+            "outcome": ERROR,
+            "passed": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    return {**row, "seconds": round(time.perf_counter() - started, 1)}
+
+
+def _rate(part: float, whole: int) -> float | None:
+
+    return round(part / whole, 4) if whole else None
+
+
+def _percentile(ordered: list[float], share: float) -> float | None:
+    """Nearest rank: a time that was really measured, not one in between."""
+
+    return ordered[math.ceil(share * len(ordered)) - 1] if ordered else None

@@ -42,6 +42,18 @@ variable "admin_instance_type" {
   description = "Loads no models, so it needs little memory. x86 only, like the images"
 }
 
+variable "admin_host" {
+  type        = string
+  default     = ""
+  description = "Host name of the admin portal, e.g. admin.example.com. The same as ADMIN_HOST in the admin server's .env"
+}
+
+variable "route53_zone_id" {
+  type        = string
+  default     = ""
+  description = "The Route 53 hosted zone of that domain. Without it the admin server gets no certificate"
+}
+
 variable "db_instance_class" {
   type        = string
   default     = "db.t4g.micro"

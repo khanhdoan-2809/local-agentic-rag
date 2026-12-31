@@ -10,9 +10,20 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Cache:** Redis
 - **API:** FastAPI
 - **Chat UI:** Streamlit
+- **Admin portal:** React, for user accounts, the audit log and usage
 - **Monitoring:** Prometheus, Loki, Alloy and Grafana
 
-![Grafana dashboard for the RAG API](docs/images/grafana-dashboard.png)
+<table>
+  <tr>
+    <td rowspan="2" width="50%" valign="top"><a href="#chat-ui">Chat</a>: answers from your documents, with their sources<br><img src="docs/images/streamlit-ui.png" alt="Chat page: a question, its answer with numbered citations, and the list of sources"></td>
+    <td><a href="#admin-portal">Admin portal</a>: accounts and logins<br><img src="docs/images/portal-users.png" alt="Admin portal: the list of users with their role, status and last login"></td>
+  </tr>
+  <tr>
+    <td>Usage per day, for everyone or one user<br><img src="docs/images/portal-usage.png" alt="Admin portal: totals and a bar chart of the chats per day"></td>
+  </tr>
+</table>
+
+There is a Grafana dashboard too: see [Monitoring](#monitoring).
 
 ## How it works
 
@@ -107,7 +118,7 @@ The API also needs a login, so it needs two more settings in `.env`:
 
 - **`DATABASE_URL`** is where the accounts are. Docker Compose sets it for you. To run the API without Docker, start PostgreSQL with `docker compose up -d postgres` and use `postgresql://rag_chat:dev-chat@127.0.0.1:5432/rag`.
 
-You add the tables and the first user by hand: see [User accounts database](#user-accounts-database).
+You add the tables and the first admin by hand: see [User accounts database](#user-accounts-database). That admin adds everyone else in the [admin portal](#admin-portal).
 
 Put your files in `data/documents/`. Then start the [API](#run-the-api) and the [chat UI](#chat-ui), log in as an admin and click **Nạp tài liệu** to index them. Indexing and asking questions work only through the web.
 
@@ -121,9 +132,9 @@ python tools/evaluate.py                           # check retrieval quality (in
 python tools/evaluate.py --compare data/evaluation/baseline.json   # what changed since the baseline
 ```
 
-`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`.
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`. Part of `tests/test_deploy.py` runs only on Linux. The [admin portal](#admin-portal) has its own tests.
 
-CI does not run `pytest`, so run it before you merge or tag a release.
+CI runs all the tests on every pull request, with nothing skipped, but not `tools/evaluate.py`: see [CI](#ci).
 
 ## Run the API
 
@@ -135,8 +146,9 @@ Open `http://127.0.0.1:8000/docs`.
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /health` | No | Status and chunk count |
-| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call), model warm-up and the accounts database |
+| `GET /health` | No | `{"status": "ok"}` while the process answers. It checks nothing else |
+| `GET /ready` | No | Checks vector store (at least one chunk), the chat model (Ollama: model pulled; Bedrock: AWS credentials found, no Bedrock call), model warm-up and the accounts database. It names what is wrong; the reason is only in the logs |
+| `GET /api/v1/status` | Yes | The number of indexed chunks, and the names of the chat and embedding models |
 | `GET /metrics` | No | Prometheus metrics: counts, timings and the ingest queue's state. No IDs, paths or text (see [Monitoring](#monitoring)) |
 | `POST /api/v1/ingest` | Admin | Queue indexing of files in `data/documents`. Answers **202** at once with a job (the same job again if an identical request is still waiting). **503** + `Retry-After` when the queue is full. See [Background jobs](#background-jobs) |
 | `GET /api/v1/jobs/{job_id}` | Yes | A job's status: `queued`, `running`, `done` (with `result`) or `failed` (with `error`). Not rate-limited |
@@ -148,8 +160,11 @@ Open `http://127.0.0.1:8000/docs`.
 | `POST /api/v1/auth/refresh` | No | A refresh token for a new pair of tokens. See [Stay logged in](#stay-logged-in) |
 | `POST /api/v1/auth/logout` | Yes | Ends that login |
 | `POST /api/v1/auth/logout-all` | Yes | Ends all of your logins: other devices and the admin portal too |
+| `POST /api/v1/auth/password-reset` | No | A one-time code from an admin, for a new password |
+| `GET /api/v1/users/me` | Yes | Your own email, name and role |
+| `POST /api/v1/users/me/password` | Yes | Change your own password. It ends your other logins. For role `user` only: admins change theirs in the [portal](#admin-portal) |
 
-Routes marked **Yes** need an access token in the `Authorization: Bearer <token>` header (see [Log in](#log-in)). Without a valid one they answer 401. **Admin** means that other users get 403. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one user return 429 (see [Rate limiting](#rate-limiting)).
+Routes marked **Yes** need an access token in the `Authorization: Bearer <token>` header (see [Log in](#log-in)). Without a valid one they answer 401. **Admin** means that other users get 403. Send an optional `X-Request-ID` header to follow a request through the logs; the API returns it in the response. A chat that runs longer than `REQUEST_TIMEOUT_SECONDS` (default 180) returns 504. Too many requests from one user, or too many logins from one address, return 429 (see [Rate limiting](#rate-limiting)).
 
 When it starts, the API loads its models in the background, and `/ready` returns 503 until they are loaded. See [Response time](#response-time).
 
@@ -178,7 +193,14 @@ $h = @{ Authorization = "Bearer $($login.access_token)" }
 - **Never send two refreshes at once with the same token**, for the same reason.
 - A login ends after 7 days without a refresh, and always after 30 days.
 
-`local-rag-admin auth cleanup` deletes logins that expired more than a day ago. It only saves space. Run it with `rag_admin` in `DATABASE_URL`: `rag_chat` may not delete logins.
+`local-rag-admin auth cleanup` deletes logins that expired more than a day ago, and one-time codes that no longer work. It only saves space. Run it with `rag_admin` in `DATABASE_URL`: `rag_chat` may not delete logins.
+
+### Passwords and the login lock
+
+- **A password has 15 to 128 characters.** There are no rules about digits or symbols, and it can't be your email address.
+- **An admin never sets a password.** The portal gives them a one-time code, which they pass on. The user opens **Bạn có mã đặt mật khẩu?** on the chat page (an admin: **Set password** in the portal) and chooses a password. A new account's code works for `SETUP_TOKEN_HOURS`, a reset code for 30 minutes.
+- **After 5 wrong passwords the account is locked for 15 minutes**, even for the right password. Chat and the portal count separately, so nobody can lock an admin out of the portal by failing in chat. A password reset ends the lock.
+- **The answer to a failed login never says why:** an unknown email, a wrong password, a locked and a disabled account all get the same 401, after the same time. The log line `Login refused` has the user's ID and `locked`.
 
 ### List conversations
 
@@ -229,19 +251,43 @@ Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), and [ADR 0002]
 
 ### Admin API
 
-A second, smaller app for the admin portal, which is still being built. Its code is the `rag_admin` project (see [Project structure](#project-structure)). It loads no models and needs no Redis. So far it only has the portal's login:
+A second, smaller app behind the [admin portal](#admin-portal). Its code is the `rag_admin` project (see [Project structure](#project-structure)). It loads no models and needs no Redis. None of the `/admin/...` paths exist on the chat API.
 
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/v1/auth/browser/login` | Admins only. Returns an access token, and puts the refresh token in a cookie that page scripts can't read |
 | `POST /api/v1/auth/browser/refresh` | Uses the cookie, replaces it, and returns a new access token |
 | `POST /api/v1/auth/browser/logout` | Ends the login and deletes the cookie |
+| `POST /api/v1/auth/password-reset` | The same as in the chat API: a one-time code for a new password |
+| `GET /api/v1/users/me`, `POST /api/v1/users/me/password` | Your own account and password |
+| `GET /api/v1/admin/users` | Accounts, by page. Filters: `q` (part of the email or name), `role`, `is_active`; `sort` |
+| `POST /api/v1/admin/users` | Adds an account and returns its one-time code. **409** when the email exists |
+| `GET`, `PATCH /api/v1/admin/users/{user_id}` | One account. Change the name, email, role, or `is_active` |
+| `POST /api/v1/admin/users/{user_id}/password-reset` | A new one-time code. The old password and all logins stop working at once |
+| `GET /api/v1/admin/users/{user_id}/sessions` | The user's active logins: app, address, browser, last use |
+| `DELETE /api/v1/admin/users/{user_id}/sessions`, `.../sessions/{session_id}` | Ends all of them, or one |
+| `GET /api/v1/admin/audit-logs` | Who changed what, newest first. Filters: `actor_id`, `action`, `target_id`, `from`, `to` |
+| `GET /api/v1/admin/usage` | Chats, cache hits, LLM calls and tokens per day (UTC), for everyone or one `user_id` |
+| `GET /health`, `GET /ready` | The process answers; the database answers |
 
-These answer 403 unless the `Origin` header is exactly `ADMIN_ORIGIN`, so that another website can't use the cookie.
+The three `/auth/browser/...` endpoints answer 403 unless the `Origin` header is exactly `ADMIN_ORIGIN`, so that another website can't use the cookie.
+
+- **What ends a user's logins:** disabling the account, a new role, a new email and a password reset. It counts on the next request.
+- **The last active admin stays.** Demoting or disabling that account answers **409**, also when two admins do it to each other at the same moment.
+- **Accounts are disabled, never deleted,** so the audit log keeps its names.
+- **Every change is in the audit log**, saved in the same transaction: if the log can't be written, nothing changes. Neither API may edit or delete a row. An ingest and a retry from the chat page are logged too.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL`, `JWT_SECRET`, `ADMIN_ORIGIN` | none, required | The database user is `rag_admin`. `ADMIN_ORIGIN` is the portal's address, like `https://admin.example.com` |
+| `LOGIN_RATE_LIMIT_PER_MINUTE` | `10` | See [Login limit](#login-limit) |
+| `SETUP_TOKEN_HOURS` | `24` | How long the one-time code of a new account works |
+
+To start it without Docker:
 
 ```powershell
 $env:DATABASE_URL = "postgresql://rag_admin:dev-admin@127.0.0.1:5432/rag"
-$env:ADMIN_ORIGIN = "http://localhost:8001"
+$env:ADMIN_ORIGIN = "http://localhost:8080"
 $env:JWT_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
 uvicorn rag_admin.api:app --port 8001
 ```
@@ -254,7 +300,7 @@ Use a new terminal, because these settings replace the ones in `.env`. **Give ea
 docker compose up --build
 ```
 
-This starts the API, the ingest worker, Redis, PostgreSQL and the chat UI. PostgreSQL is for the [user accounts](#user-accounts-database). Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, the ingest worker, Redis, PostgreSQL, the chat UI and the [admin portal](#admin-portal). PostgreSQL is for the [user accounts](#user-accounts-database): add its tables first, or nobody can log in. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
 The Chroma database in Docker starts empty, so [log in](#log-in) as an admin and index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
@@ -416,13 +462,13 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 ## Chat UI
 
-Open `http://localhost:8501` and log in with your email and password:
+Open `http://localhost:8501` and log in with your email and password. A new user first opens **Bạn có mã đặt mật khẩu?** (do you have a code to set a password?) and chooses a password with the one-time code from an admin:
 
-![Login form with an email and a password field](docs/images/streamlit-login.jpg)
+![Login page: the form for email and password, and below it the open form for a one-time code and a new password](docs/images/streamlit-login.png)
 
 Then chat with your documents. Here, an admin is logged in:
 
-![Streamlit chat UI for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/streamlit-ui.jpg)
+![Chat page for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/streamlit-ui.png)
 
 Each answer shows:
 - the answer, with citations numbered `[1]`, `[2]`... that match the **Nguồn tham khảo** (sources) list;
@@ -433,12 +479,13 @@ The sidebar shows whether the API is up, how many chunks are indexed and who is 
 
 | Control | User | Admin |
 |---|---|---|
-| **Nạp tài liệu** (ingest documents) | Refused with a message | Indexes `data/documents`. The page waits up to 200 seconds; a longer job goes on in the worker |
+| **Nạp tài liệu** (ingest documents) | Not shown | Indexes `data/documents`. The page waits up to 200 seconds; a longer job goes on in the worker |
 | **Lần nạp bị lỗi** (failed ingests), each with **Thử lại** (retry) | Not shown | Shown only when a job has [failed](#failed-jobs-dead-letter-list). A retry waits for its result like an ingest does |
 | **Cuộc trò chuyện mới** (new conversation) | Yes | Yes |
+| **Đổi mật khẩu** (change password) | Yes | Not shown: admins use the [portal](#admin-portal) |
 | **Đăng xuất** (log out) | Yes | Yes |
 
-This is the chat page. The admin portal, where admins manage users, is not built yet ([plan](docs/plans/admin-portal-implementation-plan.md)).
+Below the login form, **Bạn có mã đặt mật khẩu?** takes the one-time code of a new account or a password reset.
 
 ```mermaid
 flowchart LR
@@ -446,7 +493,7 @@ flowchart LR
     U -->|"Authorization: Bearer token<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
 ```
 
-The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The tokens stay on the Streamlit server and never reach the browser.**
+The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The tokens stay on the Streamlit server and never reach the browser.** Streamlit passes on the browser's address and name (`X-Forwarded-For`, `User-Agent`), for the login limit and the list of logins.
 
 - The page refreshes its login by itself. After 7 days without use, or 30 days in all, the form comes back, and once you log in again, the question you had just asked gets its answer.
 - Each browser tab has its own login, and reloading the page brings the form back.
@@ -459,6 +506,69 @@ To run the UI without Docker, against the API on your machine:
 pip install -e ".[ui]"
 streamlit run ui/app.py
 ```
+
+## Admin portal
+
+A separate web app where admins manage the accounts. With Docker, open `http://localhost:8080` and log in with an admin account.
+
+The accounts and numbers in these pictures are made up.
+
+**Users:** search and filter accounts, and add one. You see who is disabled, locked after wrong passwords, or has no password yet.
+
+![Users page: a search box, two filters and a table of accounts with role, status, last login and creation date](docs/images/portal-users.png)
+
+A new account gets a one-time code, which the portal calls a token. It is shown only once: send it to the user yourself, there is no email service.
+
+![Dialog with the setup token of a new user, a copy button and the time until which it works](docs/images/portal-token.png)
+
+**One user:** change the name, email or role, disable or enable the account, issue a new code, and see and end its logins.
+
+![Page of one user: profile, access, logins with address and browser, and what admins did with the account](docs/images/portal-user.png)
+
+**Audit log:** who did what, when and from which address, with the old and new values.
+
+![Audit log with filters. One entry is open and shows that a role changed from admin to user](docs/images/portal-audit-log.png)
+
+**Usage:** chats, cache hits, LLM calls and tokens per day, for everyone or one user.
+
+![Usage page: six totals and a bar chart of the chats per day](docs/images/portal-usage.png)
+
+How a request gets to the data:
+
+```mermaid
+flowchart LR
+    B["Admin's browser"] --> C["Caddy<br/>admin-ui, port 8080"]
+    C -->|"files"| F["React app"]
+    C -->|"/api/..."| A["Admin API<br/>port 8001"]
+    A --> D[("PostgreSQL")]
+```
+
+- **The access token is only in the page's memory** and lasts 15 minutes. The refresh token is in a cookie that scripts can't read and that goes only to the login endpoints. A reload logs you in again with it.
+- **Several tabs share one login.** They take turns when they refresh, because each refresh token works once.
+- **A strict Content Security Policy** allows only the app's own scripts and styles, and no other site may show the portal in a frame.
+
+The code is in `admin-ui/`: React, TypeScript, Vite and Tailwind. You need Node 24. For daily work, start the admin API ([on port 8001](#admin-api)) and then:
+
+```powershell
+cd admin-ui
+npm ci
+npm run dev        # http://localhost:5173, reloads on every change
+npm run check      # types and lint
+npm test           # unit tests
+npm run e2e        # Chrome against the real admin API; needs PostgreSQL and Chrome
+```
+
+`npm run e2e` serves the portal with Vite. To test the real web server instead, start the image on the same port first, and the tests use it:
+
+```powershell
+docker run -d --rm --name portal-e2e -p 127.0.0.1:4173:4173 -e SITE_ADDRESS=:4173 -e ADMIN_API=host.docker.internal:8011 local-agentic-rag-admin-ui:dev
+```
+
+Do that too if the tests suddenly can't connect to `localhost:4173`: on one Windows PC, Vite's process sometimes crashed during a run (Node 24.15.0).
+
+**After a change in the admin API,** run `python tools/export_openapi.py`, then `npm run types`. It writes `src/api/schema.d.ts` from `docs/openapi-admin.json`, so the type check shows every call that no longer fits. CI fails when the file is out of date.
+
+`npm ci` runs no install scripts, and `npm install` refuses versions younger than 7 days (`admin-ui/.npmrc`): most stolen npm packages are found and removed within days.
 
 ### Browse the vector index
 
@@ -500,7 +610,7 @@ RATE_LIMIT_PER_MINUTE=3, one user
 
 - **Where it counts:** in Redis, shared by all workers.
 - **Redis down:** requests are allowed (fail open) and one WARNING is logged, so an outage never blocks chat.
-- **Not limited:** `/health`, `/ready` and `/metrics`. A request without a valid login gets 401, and an ingest by someone who is not an admin gets 403, before it is counted.
+- **Not limited:** `/health`, `/ready` and `/metrics`. The login has [its own limit](#login-limit). A request without a valid login gets 401, and an ingest by someone who is not an admin gets 403, before it is counted.
 - **Visible in Grafana:** 429s are counted in `rag_http_requests_total{status="429"}`, and each one logs `Rate limit exceeded` with the user's ID.
 
 Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without calling the model, but still counts. [Log in](#log-in) first:
@@ -512,6 +622,12 @@ Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without call
 }
 # 422, 422, 422, 429 Retry-After=37
 ```
+
+### Login limit
+
+Each address can send at most `LOGIN_RATE_LIMIT_PER_MINUTE` (default `10`, `0` = off) requests per minute to each of the login, refresh and password endpoints. It slows down guessing over many accounts; the [login lock](#passwords-and-the-login-lock) protects one account. The chat API counts in Redis. The admin API has no Redis and is one process, so it counts in memory.
+
+**Which address counts:** the one that connected, unless it is listed in `FORWARDED_ALLOW_IPS`. Then the API believes its `X-Forwarded-For`. On the servers that is exactly one container, so a client can't make up an address. Never put `*` there on a server. Without a proxy, as in local Docker, all users of the chat page share the page's address.
 
 ## Capacity and concurrency
 
@@ -710,6 +826,8 @@ docker compose --profile monitoring up -d --build
 
 The dashboard shows chats, answer cache hit ratio, failures by reason, LLM calls per chat, requests per second, p95 latency per route and per step (`embed`, `dense`, `bm25`, `rerank`, `context`, `llm`), the average time per step (slowest first), login cache hits and misses, the API logs, and an [Ingest jobs](#ingest-jobs) row.
 
+![Grafana dashboard for the RAG API](docs/images/grafana-dashboard.png)
+
 Grafana loads the dashboard from `monitoring/grafana/dashboards/` when it starts. After editing that file, run `docker compose restart grafana` to see the change.
 
 Every log line is one JSON object with a `request_id`. Type a request ID in the `request_id` box to see only that request's lines:
@@ -799,46 +917,62 @@ GitHub Actions runs on every push to `master` and every pull request. The [relea
 ```mermaid
 flowchart TD
     A["Push or pull request"] --> L["Lint and type-check<br/>ruff, pyright"]
+    A --> T["Tests<br/>pytest with PostgreSQL and Redis"]
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
+    A --> D3["Docker build (admin-ui)"]
+    A --> PO["Admin portal<br/>types, lint, unit and browser tests"]
     A --> TF["Terraform<br/>fmt, validate, test"]
 ```
 
-All four jobs run at the same time.
+All jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint and type-check** | Installs the versions in `uv.lock`, then runs `ruff check .` and `pyright` |
-| **Docker build** | A matrix job: one job per image (`api`, `ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the other |
+| **Lint and type-check** | Installs the versions in `uv.lock`, checks that `ui/requirements.txt` has the same ones, then runs `ruff check .` and `pyright` |
+| **Tests** | Starts an empty PostgreSQL and Redis, creates the database users with `deploy/create-db-users.sql`, then runs `pytest`. If a database can't be reached, the tests fail instead of being skipped. Models are stand-ins: search and answer quality are not tested |
+| **Admin portal** | In `admin-ui/`: the types match `docs/openapi-admin.json`, type check, lint and unit tests. Then a real Chrome uses the built portal against the real admin API and PostgreSQL |
+| **Docker build** | A matrix job: one job per image (`api`, `ui`, `admin-ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the others |
 | **Terraform** | In `infra/`: `terraform fmt -check`, `validate` and `test`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
-- **No Python tests:** CI does not run `pytest`. Run it on your machine, with Redis and PostgreSQL started (see [Quick start](#quick-start)).
 - **CPU-only torch:** the default Linux build of torch pulls several GB of CUDA libraries that CI doesn't need.
-- **Locked:** CI installs the versions in `uv.lock`, like the Docker image. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit `uv.lock`.
+- **Locked:** CI installs the versions in `uv.lock`, like the API image. The UI image installs from `ui/requirements.txt`, which has the same versions plus hashes. To upgrade a dependency, run all three commands and commit both files:
+
+  ```powershell
+  uv lock --upgrade-package <name>
+  uv export --locked --extra dev --extra ui --no-emit-project --no-hashes -q -o $env:TEMP\locked.txt
+  uv pip compile ui/requirements.in -c $env:TEMP\locked.txt --python-version 3.11 --python-platform x86_64-manylinux_2_28 --generate-hashes --no-header --no-annotate -q -o ui/requirements.txt
+  ```
+
+  After an upgrade of `transformers`, `sentence-transformers` or `torch`, also compare search before and after with `tools/evaluate.py`, and set `EMBEDDING_CACHE_TTL_SECONDS=0` for both runs. Otherwise the second run reads the old vectors from Redis.
+- **npm:** `admin-ui/package-lock.json` pins every package with its checksum, and CI installs with `npm ci`.
+- **Pinned actions:** every GitHub Action is pinned to a commit, because a tag like `v7` can be moved to other code. Dependabot proposes newer versions once a week.
 - **Complexity ratchet:** ruff fails on any function more complex than `max-complexity` in `pyproject.toml`. Lower it as functions get split; never raise it.
 
-The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and only **reports**: results are in the job log, showing CRITICAL and HIGH findings that have a fix. To make findings fail the workflow, change `exit-code` to `"1"`. To accept a finding, add its ID to a `.trivyignore` file with the reason.
+The Trivy scan of the images is a separate workflow, [`image-scan.yml`](.github/workflows/image-scan.yml). It runs every Monday and by hand (**Actions → Image scan → Run workflow**). It looks for known vulnerabilities (CVEs) in the images and **fails** on a CRITICAL or HIGH one that has a fix; the job log shows which. It doesn't block pull requests or releases. To accept a finding, add its ID to a `.trivyignore` file with the reason.
 
 ## Releases
 
-Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if CI passes. CI does not run `pytest`, so run it yourself before you tag.
+Pushing a version tag (`v0.2.0`) runs `.github/workflows/release.yml`. It publishes the Docker images, creates a GitHub Release and deploys to AWS, but only if CI passes, including the tests.
 
 ```mermaid
 flowchart TD
-    A["Push tag v0.2.0"] --> C["CI<br/>lint, Docker build, Terraform"]
+    A["Push tag v0.2.0"] --> C["CI<br/>lint, tests, Docker build, Terraform"]
     A --> V["Version check<br/>tag on master, matches pyproject.toml"]
-    C --> P["Publish images<br/>api and ui to GHCR"]
+    C --> P["Publish images<br/>api, ui and admin-ui to GHCR"]
     V --> P
     P --> R["GitHub Release<br/>notes from commits and PRs"]
+    P --> S["Deploy the chat server"]
+    S --> M["Deploy the admin server"]
 ```
 
 | Job | What it does |
 |---|---|
-| **CI** | Reuses `ci.yml` (lint, type-check, Docker build, Terraform), so a release passes the same checks as a pull request |
+| **CI** | Reuses `ci.yml` (lint, type-check, tests, Docker build, Terraform), so a release passes the same checks as a pull request |
 | **Version check** | Fails if the tagged commit is not on `master`, or if the tag (`v0.2.0`) does not match `version` in `pyproject.toml` (`0.2.0`). Publish, release and deploy all wait for it, so a tag on an unmerged branch ships nothing |
-| **Publish images** | Builds the `api` and `ui` images and pushes them to GitHub Container Registry (GHCR) |
+| **Publish images** | Builds the `api`, `ui` and `admin-ui` images and pushes them to GitHub Container Registry (GHCR) |
 | **GitHub Release** | Creates the release with notes generated from merged PRs and commits |
-| **Deploy** | Logs in to AWS with OIDC and tells the EC2 server to run the new images (see [Deploy to AWS](#deploy-to-aws)) |
+| **Deploy** | Logs in to AWS with OIDC and tells the chat server, then the admin server, to run the new images (see [Deploy to AWS](#deploy-to-aws)). If the chat server fails, the admin server is not touched |
 
 ### Make a release
 
@@ -855,7 +989,7 @@ git push origin v0.3.0
 
 - **`uv version`** updates `pyproject.toml` and `uv.lock` together. If you edit `pyproject.toml` by hand, run `uv lock` too: `uv.lock` also stores the project version, and CI fails with `The lockfile at uv.lock needs to be updated`.
 - **No pre-releases:** only a tag like `v0.3.0` starts a release. `v0.3.0rc1` or `v0.3.0-rc.1` starts nothing, because every release is deployed.
-- **No secrets to set up:** publishing uses the built-in `GITHUB_TOKEN`, and the deploy uses OIDC, so no AWS key is stored in GitHub. Only the jobs that publish get write access. The deploy needs three repository variables (see [Deploy to AWS](#deploy-to-aws)).
+- **No secrets to set up:** publishing uses the built-in `GITHUB_TOKEN`, and the deploy uses OIDC, so no AWS key is stored in GitHub. Only the jobs that publish get write access. The deploy needs four repository variables (see [Deploy to AWS](#deploy-to-aws)).
 - **A release failed?** Nothing is published until CI and the version check pass. Fix the problem, then move the tag:
 
   ```powershell
@@ -869,12 +1003,13 @@ git push origin v0.3.0
 
 ### Docker images
 
-Each release pushes two images, each with two tags:
+Each release pushes three images, each with two tags:
 
 | Image | Tags |
 |---|---|
 | `ghcr.io/khanhdoan-2809/local-agentic-rag-api` | `v0.3.0`, `latest` |
 | `ghcr.io/khanhdoan-2809/local-agentic-rag-ui` | `v0.3.0`, `latest` |
+| `ghcr.io/khanhdoan-2809/local-agentic-rag-admin-ui` | `v0.3.0`, `latest` |
 
 ```powershell
 docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
@@ -887,52 +1022,49 @@ docker pull ghcr.io/khanhdoan-2809/local-agentic-rag-api:v0.3.0
 
 ## Deploy to AWS
 
-One EC2 server runs the same Docker stack as your machine (API, UI, Redis). Terraform creates the server, and every release tag deploys to it automatically.
+Two EC2 servers and a PostgreSQL database on RDS. Terraform creates them, and every release tag deploys to both servers.
 
-> **Chat:** the server sets `LLM_PROVIDER=bedrock`, so chat runs on Amazon Bedrock with the server's instance role. Locally the default is still Ollama.
+> **Not live yet.** The code, the Compose files and the deploy script are ready and were tried locally. Nothing of it was applied to AWS: the server still runs an older version without logins. The steps below take it there. **From step 1 until step 5 is done, nobody can chat.**
 
 ```mermaid
 flowchart TD
-    T["Release workflow<br/>Deploy job"] -->|"OIDC: short-lived AWS credentials"| R["IAM role<br/>rag-github-deploy"]
-    R -->|"SSM send-command"| E["EC2 server<br/>docker compose pull + up -d"]
-    E --> H["Health check<br/>GET /health"]
-    E -.->|"instance role"| B["Amazon Bedrock"]
+    B["Browser"] -->|"HTTPS"| P["Chat server<br/>Caddy, chat page, API, Redis"]
+    AB["Admin's browser<br/>allowed addresses only"] -->|"HTTPS"| M["Admin server<br/>Caddy with the portal, admin API"]
+    P --> D[("PostgreSQL on RDS<br/>closed to the internet")]
+    M --> D
+    P -.->|"instance role"| BR["Amazon Bedrock"]
+    T["Release workflow"] -->|"OIDC, then SSM"| P
+    T -->|"OIDC, then SSM"| M
 ```
 
-### What Terraform creates
+> **Chat:** the server sets `LLM_PROVIDER=bedrock`, so chat runs on Amazon Bedrock with the server's instance role. Locally the default is still Ollama.
 
-> **Don't run `terraform apply` before milestone M7 of the [admin portal plan](docs/plans/admin-portal-implementation-plan.md).** The Terraform code is ready for M7, but the deployed app is not. An apply would close ports 8000 and 8501, so nobody could open the chat, and would start about $35/month of new costs. The steps below still describe the server as it runs today.
->
-> If your IP address changes before then, allow the new one by hand:
->
-> ```powershell
-> aws ec2 authorize-security-group-ingress --region ap-southeast-1 --group-name rag-server --protocol tcp --port 8000 --cidr <your-ip>/32
-> aws ec2 authorize-security-group-ingress --region ap-southeast-1 --group-name rag-server --protocol tcp --port 8501 --cidr <your-ip>/32
-> ```
->
-> The old address stays allowed until you remove it in the AWS console, or until M7.
+### What Terraform creates
 
 All files are in `infra/`, one file per kind of resource:
 
 | File | Creates |
 |---|---|
-| `ec2.tf` | The server: Amazon Linux 2023, `t3a.medium` (2 vCPU, 4 GB), 30 GB disk, a 4 GB swap file, Docker + Compose (pinned version) installed at first boot |
-| `iam.tf` | The server's role: call **one** Bedrock model (`bedrock:InvokeModel` on `bedrock_model_id` only) and accept SSM commands |
-| `network.tf` | Security group: ports 80 and 443 are open to everyone. SSH, the API (`8000`) and the UI (`8501`) are closed |
-| `rds.tf`, `admin.tf` | For the [admin portal](docs/plans/admin-portal-implementation-plan.md): the accounts database (PostgreSQL 17 on RDS), the admin server, and a fixed IP address for each server |
-| `tests/` | `terraform test`: checks the database settings, the open ports and the GitHub login rule against a fake AWS |
+| `ec2.tf` | The chat server: Amazon Linux 2023, `t3a.medium` (2 vCPU, 4 GB), 30 GB disk, a 4 GB swap file, Docker + Compose (pinned version) installed at first boot |
+| `iam.tf` | The chat server's role: call **one** Bedrock model (`bedrock:InvokeModel` on `bedrock_model_id` only) and accept SSM commands |
+| `network.tf` | The chat server's security group: ports 80 and 443 are open to everyone, nothing else is |
+| `admin.tf` | The admin server (`t3a.micro`), open only to `my_ip` and `admin_allowed_ips`. Its role may accept SSM commands and write **one** DNS record, for its certificate. Also a fixed IP address for each server |
+| `rds.tf` | The accounts database: PostgreSQL 17, encrypted, backed up for 7 days, reachable only from the two servers |
+| `tests/` | `terraform test`: checks the database settings, the open ports, the DNS rights and the GitHub login rule against a fake AWS |
 | `github_oidc.tf` | The `rag-github-deploy` role. Only `v*` tags of this repo can use it, and only to send commands to the chat and admin servers. It uses the account's GitHub OIDC provider, which it reads but does not create: an account has only one, shared by all projects |
-| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (`region`, `my_ip`, `instance_type`, `github_repo`, `bedrock_model_id`), outputs, the Terraform and provider versions (`~> 6.0`), and where the state lives (S3) |
+| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs, outputs, the Terraform and provider versions (`~> 6.0`), and where the state lives (S3) |
 | `.terraform.lock.hcl` | The exact provider version and its checksums, like `uv.lock`. Committed. `terraform init -upgrade` moves it to a newer 6.x |
 
-- **No AWS keys anywhere:** the server uses its instance role, and GitHub Actions trades its OIDC token for credentials that last about an hour.
-- **No SSH:** commands reach the server through AWS Systems Manager (SSM), so port 22 stays closed.
-- `http_put_response_hop_limit = 2` lets the Docker containers use the server's role.
-- **The server is not rebuilt by surprise:** `ec2.tf` ignores changes to `ami` and `user_data`. A new Amazon Linux image would otherwise replace the server (and its data), and a `user_data` edit would stop and start it, which means downtime. So a `user_data` edit (for example a new Compose version) only reaches a **new** server. On the running one, make the same change by hand in an SSM session.
+- **No AWS keys anywhere:** the servers use their instance roles, and GitHub Actions trades its OIDC token for credentials that last about an hour.
+- **No SSH:** commands reach the servers through AWS Systems Manager (SSM), so port 22 stays closed.
+- `http_put_response_hop_limit = 2` lets the containers on the chat server use the server's role. On the admin server it is 1: only a container on the host's own network can, which is Caddy, for the certificate.
+- **The servers are not rebuilt by surprise:** `ec2.tf` and `admin.tf` ignore changes to `ami` and `user_data`. A new Amazon Linux image would otherwise replace the server (and its data), and a `user_data` edit would stop and start it, which means downtime. So a `user_data` edit (for example a new Compose version) only reaches a **new** server. On the running one, make the same change by hand in an SSM session.
 
 ### 1. Create the AWS resources
 
 Requirements: [Terraform](https://developer.hashicorp.com/terraform/install), the AWS CLI (`aws configure`) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). In the Bedrock console, enable access to the model you want to use.
+
+**A domain.** Passwords need HTTPS, and a certificate needs a name. Buy a domain and host its DNS in Route 53 (a *hosted zone*). You need two names in it, for example `chat.example.com` and `admin.example.com`.
 
 The account also needs the GitHub OIDC provider. Check with `aws iam list-open-id-connect-providers`. If there is no `token.actions.githubusercontent.com` in the list, create it once:
 
@@ -949,10 +1081,13 @@ aws s3api put-bucket-versioning --bucket khanhdoan-2809-rag-tfstate --versioning
 
 New buckets are private and encrypted by default. Versioning keeps every old version of the state, so a bad write can be undone.
 
-Create `infra/terraform.tfvars` (git-ignored) with your public IP:
+Create `infra/terraform.tfvars` (git-ignored):
 
 ```hcl
-my_ip = "1.2.3.4/32"
+my_ip             = "1.2.3.4/32"          # your public IP: it may open the portal
+admin_allowed_ips = []                    # other admins' addresses
+admin_host        = "admin.example.com"
+route53_zone_id   = "Z0123456789ABC"      # aws route53 list-hosted-zones
 ```
 
 If you deploy from your own fork, set `github_repo` there too, and change the expected value in `infra/tests/main.tftest.hcl`. GitHub puts ID numbers in the login name (`owner@id/repo@id`). This command shows yours, after `repo:`:
@@ -966,40 +1101,83 @@ Then:
 ```powershell
 cd infra
 terraform init
-terraform plan     # review what will be created
+terraform plan     # it must not destroy or replace anything
 terraform apply
-terraform output   # instance_id, public_ip, deploy_role_arn
+terraform output
 ```
+
+The apply starts the monthly [cost](#cost) and closes ports 8000 and 8501 on the chat server, so that no password ever travels over plain HTTP. The chat server also gets a new, fixed address.
+
+In Route 53, add one `A` record for each name: `chat.` to `public_ip` and `admin.` to `admin_public_ip` from the output.
 
 The Terraform state is in S3 (`local-agentic-rag/terraform.tfstate`), so it survives a lost laptop, and any machine with access to the account can run Terraform. `use_lockfile = true` puts a lock file next to it while a command runs, so two `apply` runs cannot change things at the same time. Do not delete the bucket while the resources exist: Terraform needs the state to change or destroy them.
 
-### 2. Set up the server once
+### 2. Create the database users and tables
 
-> **Don't deploy this version yet.** The server has no accounts database settings, so nobody could log in, and passwords would travel over plain HTTP. The [plan](docs/plans/admin-portal-implementation-plan.md) adds both in M7.
-
-Secrets go straight onto the server: never into git, Terraform or GitHub.
+The database is closed to the internet, so do this from the admin server. You need the master password: in the AWS console, open **Secrets Manager**, then the secret named in `db_master_secret_arn` (`terraform output`), then **Retrieve secret value**.
 
 ```powershell
-aws ssm start-session --target <instance_id>
+aws ssm start-session --region ap-southeast-1 --target <admin_instance_id>
 ```
 
 ```bash
-sudo tee /opt/rag/.env > /dev/null <<'EOF'
+sudo -i
+mkdir -p /root/setup && cd /root/setup
+RAW=https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/master/deploy
+curl -fsSL -O $RAW/create-db-users.sql -O $RAW/create-tables.sql
+curl -fsSL -o rds.pem https://truststore.pki.rds.amazonaws.com/ap-southeast-1/ap-southeast-1-bundle.pem
+
+DB=<db_address>
+export RAG_OWNER_PASSWORD=$(openssl rand -hex 24) RAG_ADMIN_PASSWORD=$(openssl rand -hex 24) RAG_CHAT_PASSWORD=$(openssl rand -hex 24)
+echo "owner $RAG_OWNER_PASSWORD  admin $RAG_ADMIN_PASSWORD  chat $RAG_CHAT_PASSWORD"
+
+sql() { docker run --rm -it -v /root/setup:/sql:ro -e RAG_OWNER_PASSWORD -e RAG_ADMIN_PASSWORD -e RAG_CHAT_PASSWORD \
+  postgres:17 psql "host=$DB dbname=rag user=$1 sslmode=verify-full sslrootcert=/sql/rds.pem" -v ON_ERROR_STOP=1 "${@:2}"; }
+
+sql rag_master -f /sql/create-db-users.sql    # asks for the master password
+sql rag_owner -f /sql/create-tables.sql       # asks for the owner password
+```
+
+Save the three passwords in your password manager. The owner's password stays off both servers: it can change every table and right.
+
+### 3. Set up the servers
+
+Secrets go straight onto each server: never into git, Terraform or GitHub. Each server gets its **own** `JWT_SECRET`.
+
+On the admin server, in the same session:
+
+```bash
+cat > /opt/rag/.env <<EOF
+DATABASE_URL=postgresql://rag_admin:$RAG_ADMIN_PASSWORD@$DB:5432/rag?sslmode=verify-full&sslrootcert=/etc/ssl/rds.pem
+JWT_SECRET=$(openssl rand -hex 32)
+ADMIN_HOST=admin.example.com
+ROUTE53_ZONE_ID=<route53_zone_id>
+EOF
+chmod 600 /opt/rag/.env
+```
+
+On the chat server (`<instance_id>`), after `sudo -i`:
+
+```bash
+cat > /opt/rag/.env <<EOF
+CHAT_HOST=chat.example.com
+DATABASE_URL=postgresql://rag_chat:<chat password>@<db_address>:5432/rag?sslmode=verify-full&sslrootcert=/etc/ssl/rds.pem
+JWT_SECRET=$(openssl rand -hex 32)
 RATE_LIMIT_PER_MINUTE=10
 LLM_PROVIDER=bedrock
 AWS_REGION=ap-southeast-1
 BEDROCK_MODEL_ID=apac.amazon.nova-micro-v1:0
 EOF
-sudo mkdir -p /opt/rag/documents
-sudo curl -fsSL -o /opt/rag/documents/sample_loan_policy.md \
+chmod 600 /opt/rag/.env
+mkdir -p /opt/rag/documents
+curl -fsSL -o /opt/rag/documents/sample_loan_policy.md \
   https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/master/data/documents/sample_loan_policy.md
 ```
 
-The last three lines send chat to Bedrock. Without them the server falls back to Ollama, which does not run there. `BEDROCK_MODEL_ID` must be a model you enabled in the Bedrock console, in that region, and the same as `bedrock_model_id` in Terraform: the server's role may call that one model only. To switch models, change both, then `terraform apply`.
+- **`sslmode=verify-full`** makes the app check that it really talks to the RDS server. The API image has the AWS certificates it needs for that.
+- **The last three settings** send chat to Bedrock. Without them the server falls back to Ollama, which does not run there. `BEDROCK_MODEL_ID` must be a model you enabled in the Bedrock console, in that region, and the same as `bedrock_model_id` in Terraform: the server's role may call that one model only. To switch models, change both, then `terraform apply`.
 
-Make both GHCR packages public (see [Docker images](#docker-images)), or the server cannot pull them.
-
-### 3. Connect GitHub to AWS
+### 4. Connect GitHub to AWS
 
 In GitHub: **Settings → Secrets and variables → Actions → Variables**, add:
 
@@ -1008,44 +1186,74 @@ In GitHub: **Settings → Secrets and variables → Actions → Variables**, add
 | `AWS_DEPLOY_ROLE_ARN` | `terraform output deploy_role_arn` |
 | `AWS_REGION` | `ap-southeast-1` |
 | `EC2_INSTANCE_ID` | `terraform output instance_id` |
+| `ADMIN_INSTANCE_ID` | `terraform output admin_instance_id` |
 
 These are variables, not secrets: none of them gives access on its own.
 
-### 4. Deploy
+### 5. Deploy
 
-[Make a release](#make-a-release). After the images are published, the **Deploy** job:
+[Make a release](#make-a-release). The first release also creates the `admin-ui` package in GHCR, which may start private: the admin server then fails with `denied`. Make it public (see [Docker images](#docker-images)) and re-run the **Deploy** job.
 
-1. logs in to AWS with OIDC,
-2. sends one SSM command to the server: download `deploy/compose.prod.yml` and `deploy/redis-enable-aof.sh` at that tag, write the tag into the Compose file, `docker compose pull`, run the script (turns on Redis AOF without losing data; does nothing once it is on), `docker compose up -d`,
-3. waits for `GET /health` to answer (up to 5 minutes), then deletes the images of older versions. If the check fails, they stay.
+After the images are published, that job logs in to AWS with OIDC and runs [`deploy/deploy.sh`](deploy/deploy.sh) through SSM, first on the chat server, then on the admin server:
 
-Only one deploy runs at a time: the next one waits. The server stops a deploy after 15 minutes.
-
-`deploy/compose.prod.yml` is the production version of `docker-compose.yml`: it uses the published images instead of building, and Redis is not exposed. The file in git needs `IMAGE_TAG`; the one on the server names its version, so running `docker compose up -d` there by hand keeps that version. Chroma, the Hugging Face models and Redis live in Docker volumes, so a deploy replaces the containers but keeps the data.
-
-After the first deploy, [log in](#log-in) to the server's API as an admin and index the documents once, then check the job until `status` is `done`:
-
-```powershell
-$job = Invoke-RestMethod -Method Post -Uri http://<public_ip>:8000/api/v1/ingest -Headers $h -ContentType "application/json" -Body '{}'
+```mermaid
+flowchart TD
+    A["Download the Compose file of this tag<br/>and check it"] --> B["Pull the images"]
+    B --> C["Chat server: turn on Redis AOF<br/>does nothing once it is on"]
+    C --> D["Swap the Compose file<br/>until here, nothing changed for users"]
+    D --> E["Start the API, wait until healthy<br/>then the rest"]
+    E -->|"healthy"| F["Keep it as the last good release<br/>delete old images"]
+    E -->|"not healthy"| G["Start the last good release again<br/>the job fails"]
 ```
 
+- **The interruption:** chat fails while the API restarts, longer if a chat or an ingest is still running. The page itself is away for a few seconds, and users log in again.
+- **Healthy means `/health`:** the process answers. A release that starts but can't chat is not noticed. Ask a question after each release.
+- **Only one deploy runs at a time:** the next one waits. A server stops a deploy after 30 minutes.
+- **The workflow log shows only the status**, because anyone can read it. For the reason, run `docker compose logs` in `/opt/rag` on the server.
+- `deploy/compose.prod.yml` (chat) and `deploy/compose.admin.yml` (admin) are the Compose files of the servers. The files in git need `IMAGE_TAG`; the one on the server names its version, so `docker compose up -d` there by hand keeps that version. Chroma, the Hugging Face models, Redis and the certificates live in Docker volumes, so a deploy replaces the containers but keeps the data.
+- **Certificates** come from Let's Encrypt and renew themselves. The chat server proves its name over HTTP. The admin server is closed to the internet, so it proves its name with a DNS record.
+
+**Go back to an older version:** open the **Release** run of that tag in GitHub Actions and re-run its `deploy` job. It pulls the images again if they were deleted. GitHub allows re-runs for 30 days. It doesn't bring back `.env`, the index or the database.
+
+### 6. Add the first admin
+
+On the admin server, after the first release. Choose a password of at least 15 characters:
+
+```bash
+cd /opt/rag
+docker compose exec admin-api python -c "from getpass import getpass; from rag_shared.auth.passwords import hash_password; print(hash_password(getpass()))"
+```
+
+Then log in as `rag_owner`, with the `sql` function from step 2 (`sql rag_owner`), and add the account. Write the email in lowercase:
+
+```sql
+INSERT INTO users (id, email, password_hash, role)
+VALUES (gen_random_uuid(), 'you@example.com', '<the hash>', 'admin');
+```
+
+Log in at `https://admin.example.com` and add the other accounts there. Then log in to the chat page as an admin and click **Nạp tài liệu** once to index the documents. At last, delete `/root/setup`.
+
+### 7. Check it
+
+- `http://` leads to `https://` on both names, and `http://<public_ip>:8000` and `:8501` don't answer.
+- The portal doesn't open from another network, such as your phone's.
+- Under **Users → your account**, the chat login and the portal login both show your own public address.
+- **Try a backup once,** before you need one. Restore it into a second database, log in there as `rag_owner` and count the users. Then delete the copy, because it costs as much as the original:
+
+  ```powershell
+  aws rds restore-db-instance-to-point-in-time --region ap-southeast-1 --source-db-instance-identifier rag-accounts --target-db-instance-identifier rag-accounts-test --use-latest-restorable-time --db-subnet-group-name rag-accounts --vpc-security-group-ids <security group of rag-accounts> --no-publicly-accessible
+  aws rds delete-db-instance --region ap-southeast-1 --db-instance-identifier rag-accounts-test --skip-final-snapshot --delete-automated-backups
+  ```
+
+### The API of the chat server
+
+Port 8000 is open only on the server itself. For `/ready`, `/metrics` or an ingest by script, open a tunnel and use `http://localhost:18000`:
+
 ```powershell
-Invoke-RestMethod -Uri "http://<public_ip>:8000/api/v1/jobs/$($job.id)" -Headers $h
+aws ssm start-session --region ap-southeast-1 --target <instance_id> --document-name AWS-StartPortForwardingSession --parameters "portNumber=8000,localPortNumber=18000"
 ```
 
 The server runs the ingest worker as a thread inside the API (`INGEST_WORKER=thread`, the default).
-
-Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` for the API.
-
-- **Rollback:** open the previous tag's **Release** run in GitHub Actions and re-run its `deploy` job. It deploys that older tag again, and pulls its images again if they were deleted. GitHub allows re-runs for 30 days.
-- **Test by hand:** in an SSM session, run the same steps with a tag that already exists:
-
-  ```bash
-  cd /opt/rag
-  sudo curl -fsSL -o compose.yml https://raw.githubusercontent.com/khanhdoan-2809/local-agentic-rag/<branch-or-tag>/deploy/compose.prod.yml
-  sudo sed -i 's/${IMAGE_TAG[^}]*}/v0.2.0/' compose.yml
-  sudo docker compose up -d
-  ```
 
 ### Troubleshooting
 
@@ -1054,11 +1262,14 @@ Open `http://<public_ip>:8501` for the UI and `http://<public_ip>:8000/health` f
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The run is not from a `v*` tag, the job lost `id-token: write`, `github_repo` in Terraform is not the name GitHub sends (see [step 1](#1-create-the-aws-resources)), or that change was not applied yet |
 | `terraform plan` fails on `data.aws_iam_openid_connect_provider.github` | The account has no GitHub OIDC provider yet: create it once (see [step 1](#1-create-the-aws-resources)) |
 | `start-session`: target not connected | The server is still booting (wait ~2 minutes) |
-| `denied` on `docker compose pull` | A GHCR package is still private |
+| `denied` when the server pulls an image | A GHCR package is still private. `admin-ui` is a new one |
 | Chat fails with `ValidationException`: `Access to Bedrock models is not allowed for this account` | Your account's Bedrock quota is 0. Check: `aws service-quotas list-service-quotas --service-code bedrock --region ap-southeast-1` (look for "Cross-region model inference requests per minute for Amazon Nova Micro"). It cannot be raised in the console: open an AWS Support case (Account and billing, free on every plan) and ask for Bedrock on-demand access |
 | Chat fails with `AccessDeniedException` | `BEDROCK_MODEL_ID` in `/opt/rag/.env` is not the same as `bedrock_model_id` in Terraform, or the model is not enabled in the Bedrock console |
-| `curl ... 404` for the compose file | `deploy/compose.prod.yml` is not committed at that tag |
-| Cannot open port 8000 or 8501 | Your IP changed: allow the new one with the two commands under [What Terraform creates](#what-terraform-creates) |
+| `Another deploy is running` | An earlier deploy still runs on that server. Wait, then re-run the job |
+| `required variable CHAT_HOST is missing` (or `ADMIN_HOST`, `ROUTE53_ZONE_ID`) | The server's `.env` lacks it. Nothing was changed |
+| The portal doesn't open at all | Your address changed: update `my_ip` in `terraform.tfvars`, then `terraform apply` |
+| The browser warns about the certificate | `docker compose logs proxy` (chat) or `admin-ui` (admin). Usual causes: the `A` record is missing or new, or `admin_host` and `route53_zone_id` in Terraform are not the same as in the server's `.env` |
+| The portal answers 403 `origin_not_allowed` | `ADMIN_HOST` is not the name in the address bar |
 
 ### Cost
 
@@ -1071,6 +1282,7 @@ Everything runs in Singapore (`ap-southeast-1`). The defaults are the cheapest t
 | Public IPv4 address | one per server | about $3.65/month each | |
 | Admin server | `t3a.micro`: 2 vCPU, 1 GB, 10 GB disk | about $10/month | `t3a.small` (2 GB) costs about $8.60 more, if 1 GB is too tight |
 | Accounts database | RDS `db.t4g.micro`, 20 GB, one secret | about $21/month | |
+| Domain | One Route 53 hosted zone | $0.50/month, plus the yearly price of the name | |
 | Chat model | Nova Micro, through the APAC cross-region profile `apac.amazon.nova-micro-v1:0` | $0.047 per 1M input tokens, $0.188 per 1M output | Nova Lite: $0.081 / $0.324 |
 
 - **The servers and the database are the bill.** One question costs a fraction of a cent on Nova Micro, so even thousands of questions cost less than a day of the chat server.
@@ -1093,19 +1305,50 @@ Once the database exists, Terraform refuses this, so the accounts cannot be dele
 
 ## User accounts database
 
-PostgreSQL holds the user accounts and their logins. With `DATABASE_URL`, `JWT_SECRET` is required. Without `DATABASE_URL` nobody can log in: every route that needs a login answers 503, and `/ready` is 503 with `"database": "off"`. The admin portal is still being built ([plan](docs/plans/admin-portal-implementation-plan.md)).
+PostgreSQL holds the user accounts, their logins, the audit log and the usage of each user. With `DATABASE_URL`, `JWT_SECRET` is required. Without `DATABASE_URL` nobody can log in: every route that needs a login answers 503, and `/ready` is 503 with `"database": "off"`.
 
-The `users`, `auth_sessions` and `refresh_tokens` tables are defined in `rag_shared/db/models.py`. You create them by hand, as `rag_owner`: the code never does. Until they exist with the rights below, a real login fails.
+You create the tables and the rights by hand, as `rag_owner`, with [`deploy/create-tables.sql`](deploy/create-tables.sql): the code never does. It must match `rag_shared/db/models.py`, which `tests/test_create_tables.py` checks. Locally, **before** you start a new version of the containers:
+
+```powershell
+docker compose up -d postgres
+Get-Content deploy/create-tables.sql -Raw | docker compose exec -T postgres psql -U rag_owner -d rag -v ON_ERROR_STOP=1
+```
+
+You can run it again at any time. It adds missing tables, columns and rights and keeps your data. It never changes a column that exists: for that, write an `ALTER TABLE`.
+
+Then add the first admin. This asks for a password (at least 15 characters) and prints its hash:
+
+```powershell
+uv run --no-sync python -c "from getpass import getpass; from rag_shared.auth.passwords import hash_password; print(hash_password(getpass()))"
+docker compose exec postgres psql -U rag_owner -d rag
+```
+
+```sql
+INSERT INTO users (id, email, password_hash, role)
+VALUES (gen_random_uuid(), 'you@example.com', '<the hash>', 'admin');
+```
+
+| Table | Holds |
+|---|---|
+| `users` | Accounts: email, name, role, Argon2id password hash, failed logins and locks |
+| `auth_sessions` | Logins: app (chat or portal), address, browser, last use, and why it ended |
+| `refresh_tokens`, `password_reset_tokens` | Only the hashes of the tokens and one-time codes |
+| `audit_logs` | What admins did. Never a password, hash or token |
+| `usage_events` | One row per chat: model, outcome, cache hit, LLM calls, tokens. Never the question or the answer |
 
 Each part of the app logs in as its own database user:
 
-| User | Used by | Rights it needs |
+| User | Used by | May |
 |---|---|---|
-| `rag_owner` | You, by hand | Owns the tables |
-| `rag_admin` | The [admin API](#admin-api), and `local-rag-admin auth cleanup` | The same as `rag_chat`, and delete in `auth_sessions` |
-| `rag_chat` | The API | `users`: read, and change `last_login_at` and `updated_at`. `auth_sessions`: read, add, and change `revoked_at`. `refresh_tokens`: read, add, and change `used_at`. It can't change a role or a password |
+| `rag_owner` | You, by hand | Everything: it owns the tables |
+| `rag_admin` | The [admin API](#admin-api) and `local-rag-admin` | Read, add and change `users`; manage logins and one-time codes; read and add to `audit_logs`; read `usage_events` |
+| `rag_chat` | The chat API | Read `users` and note logins and failures there; manage logins; add to `audit_logs` and `usage_events`, but not read them |
 
-- [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the PostgreSQL volume is empty. If you started PostgreSQL before that file existed, delete the volume first.
+- **Nobody but `rag_owner` can change or delete an audit row.**
+- **`rag_chat` can't write a role or a password.** For passwords it may call two functions in the database, which check the request themselves. `use_password_token` needs a valid one-time code. `change_user_password` needs the current password's hash, and only works for role `user`. So someone who takes over the chat server could change the password of a normal user, but never an admin's. They could still write a login of their own into the database: that opens the portal only from an allowed IP address.
+- [`deploy/create-db-users.sql`](deploy/create-db-users.sql) creates these users when the local PostgreSQL volume is empty.
+- **A change to the tables must also work with the previous release,** because the two servers are updated one after the other. Run the new `create-tables.sql` before the release.
+- **Usage:** a chat that fails is recorded too. If the row can't be written, the chat still gets its answer, and the log has a warning. Token counts are missing when the model doesn't report them, and the portal shows how many chats that is.
 
 ## Project structure
 
@@ -1114,20 +1357,25 @@ One repository, two projects, and the code they share:
 | Project | Package | For | Start its API |
 |---|---|---|---|
 | **User** | `rag_assistant`, and the chat page in `ui/` | Everyone who chats | `uvicorn rag_assistant.api:app --port 8000` |
-| **Admin** | `rag_admin` | Admins, through the portal | `uvicorn rag_admin.api:app --port 8001` |
+| **Admin** | `rag_admin`, and the portal in `admin-ui/` | Admins | `uvicorn rag_admin.api:app --port 8001` |
 | Shared | `rag_shared` | Both projects | |
 
 The two projects never import each other. Code that both need goes in `rag_shared`, which imports neither of them. `tests/test_architecture.py` checks this. They are installed together and run from the same Docker image.
 
 ```text
 src/rag_admin/      # ADMIN project
-├── api/            # The admin API: the portal's login
+├── api/            # The admin API: the portal's login, users, audit log, usage
+├── users.py        # Accounts: list, create, change, one-time codes
+├── sessions.py     # The logins of a user
+├── audit_logs.py   # Read the audit log
+├── usage.py        # Chat usage per day
 ├── cli.py          # local-rag-admin commands (auth cleanup)
 └── config.py       # Its settings from .env
 src/rag_assistant/  # USER project
 ├── api/            # The chat API: routes, request and response bodies
 ├── application.py  # Builds and wires every component once
 ├── worker.py       # Starts the ingest worker as its own process
+├── usage.py        # Counts LLM calls and tokens per chat, writes usage_events
 ├── config.py       # Its settings from .env
 ├── models.py       # Data types (chunks, sources, results)
 ├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore
@@ -1139,13 +1387,15 @@ src/rag_assistant/  # USER project
 ├── jobs/           # Ingest job queue in Redis, dead-letter list, the ingest worker, queue stats sampler
 └── security/       # Rate limiting, concurrent-chat limit
 src/rag_shared/     # Used by both
-├── api/            # Error format, API versions, login bodies, request logging
-├── auth/           # Login: passwords, access and refresh tokens, sessions, roles
-├── db/             # PostgreSQL: connection pool, tables
+├── api/            # Error format, API versions, login bodies, request logging, the client's address
+├── auth/           # Login: passwords, access and refresh tokens, sessions, login lock, roles
+├── db/             # PostgreSQL: connection pool, tables, writing the audit log
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 ├── config.py       # Reads .env; the settings both read the same way
+├── rate_limit.py   # Requests per minute, counted in memory
 └── interfaces.py   # Protocol: Cache
 ui/                 # Streamlit chat page (own Dockerfile)
+admin-ui/           # Admin portal: React app, its tests, and Caddy, which serves it (own Dockerfile)
 tools/              # Dev tools: chroma_browser.py (index browser), evaluate.py (retrieval eval), load_test.py, stub_server.py, export_openapi.py
 docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
 docs/adr/           # Why we decided things
@@ -1155,7 +1405,7 @@ data/
 └── chroma/         # Local vector database
 monitoring/         # Prometheus (+ alerts.yml), Loki, Alloy and Grafana configs + dashboard
 infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC, admin server, RDS
-deploy/             # compose.prod.yml: the stack the server runs; create-db-users.sql: the database users
+deploy/             # compose.prod.yml and compose.admin.yml: what the servers run; deploy.sh: installs a release; *.sql: database users, tables and rights
 docs/images/        # Screenshots for this README
 ```
 
@@ -1167,6 +1417,6 @@ docs/images/        # Screenshots for this README
 - `tools/evaluate.py` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
 - `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
-- CI (GitHub Actions) runs lint, type-check, Docker builds and Terraform checks, but not `pytest`: see [CI](#ci).
+- CI (GitHub Actions) runs lint, type-check, `pytest`, the portal's tests, Docker builds and Terraform checks: see [CI](#ci).
 - A version tag publishes Docker images to GHCR and creates a GitHub Release: see [Releases](#releases).
-- The same tag deploys to one EC2 server created with Terraform: see [Deploy to AWS](#deploy-to-aws).
+- The same tag deploys to two EC2 servers created with Terraform: see [Deploy to AWS](#deploy-to-aws).

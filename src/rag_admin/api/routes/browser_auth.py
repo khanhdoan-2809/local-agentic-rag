@@ -9,14 +9,15 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, Response
+from fastapi import APIRouter, Cookie, Depends, Request, Response
 
+from rag_shared.api.clients import client_info
 from rag_shared.api.errors import ErrorCode, error_responses, not_logged_in
 from rag_shared.api.schemas import AccessTokenResponse, LoginRequest
 from rag_shared.api.versioning import V1_PREFIX
 from rag_shared.auth.service import TokenPair, log_in, log_out_with_refresh_token, refresh_login
 
-from ..dependencies import AdminTools, Tools, require_portal_origin
+from ..dependencies import AdminTools, Tools, limit_logins, require_portal_origin
 
 router = APIRouter(prefix="/auth/browser", dependencies=[Depends(require_portal_origin)])
 
@@ -26,12 +27,13 @@ COOKIE_PATH = f"{V1_PREFIX}/auth/browser"
 RefreshCookie = Annotated[str | None, Cookie(alias=COOKIE, include_in_schema=False)]
 
 
-def _errors(unauthorized: ErrorCode) -> dict:
+def _errors(unauthorized: ErrorCode, codes: dict[int, list[ErrorCode]] | None = None) -> dict:
     return error_responses(
         {
             401: [unauthorized],
             403: [ErrorCode.ORIGIN_NOT_ALLOWED],
             503: [ErrorCode.DATABASE_UNAVAILABLE],
+            **(codes or {}),
         }
     )
 
@@ -39,12 +41,21 @@ def _errors(unauthorized: ErrorCode) -> dict:
 @router.post(
     "/login",
     response_model=AccessTokenResponse,
-    responses=_errors(ErrorCode.INVALID_CREDENTIALS),
+    dependencies=[Depends(limit_logins("login"))],
+    responses=_errors(
+        ErrorCode.INVALID_CREDENTIALS,
+        {
+            429: [ErrorCode.RATE_LIMITED],
+            503: [ErrorCode.SERVER_BUSY, ErrorCode.DATABASE_UNAVAILABLE],
+        },
+    ),
 )
-def login(body: LoginRequest, response: Response, tools: Tools) -> dict:
+def login(body: LoginRequest, request: Request, response: Response, tools: Tools) -> dict:
     """Admins only. Everyone else gets the same answer as for a wrong password."""
 
-    pair = log_in(tools.db_engine, tools.access_tokens, body.email, body.password)
+    pair = log_in(
+        tools.db_engine, tools.access_tokens, body.email, body.password, client_info(request)
+    )
 
     if pair is None:
         raise not_logged_in(ErrorCode.INVALID_CREDENTIALS, "Invalid email or password")
@@ -55,7 +66,8 @@ def login(body: LoginRequest, response: Response, tools: Tools) -> dict:
 @router.post(
     "/refresh",
     response_model=AccessTokenResponse,
-    responses=_errors(ErrorCode.INVALID_TOKEN),
+    dependencies=[Depends(limit_logins("refresh"))],
+    responses=_errors(ErrorCode.INVALID_TOKEN, {429: [ErrorCode.RATE_LIMITED]}),
 )
 def refresh(response: Response, tools: Tools, refresh_token: RefreshCookie = None) -> dict:
     """Uses the cookie and replaces it. Never send two at once: that looks like theft."""

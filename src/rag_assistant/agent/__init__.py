@@ -8,7 +8,7 @@ rag_agent.py    - the agent loop with tool calling (AgenticRAG)
 """
 
 from .llm import OllamaChatClient
-from .rag_agent import AgenticRAG
+from .rag_agent import AgenticRAG, InvalidQuestion
 from .redis_memory import RedisSessionMemory
 
-__all__ = ["AgenticRAG", "OllamaChatClient", "RedisSessionMemory"]
+__all__ = ["AgenticRAG", "InvalidQuestion", "OllamaChatClient", "RedisSessionMemory"]

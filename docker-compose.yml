@@ -75,6 +75,43 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # The admin portal: http://localhost:8080. Neither service needs the chat API,
+  # Redis or a model.
+  admin-ui:
+    build: ./admin-ui
+    image: local-agentic-rag-admin-ui:dev
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      admin-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  admin-api:
+    build: .
+    image: local-agentic-rag:dev
+    command: [ "uvicorn", "rag_admin.api:app", "--host", "0.0.0.0", "--port", "8001" ]
+    ports:
+      - "127.0.0.1:8001:8001" # for `npm run dev`
+    environment: # no env_file: the chat's secrets are not for this service
+      DATABASE_URL: postgresql://rag_admin:dev-admin@postgres:5432/rag
+      ADMIN_ORIGIN: http://localhost:8080
+      # Not the chat API's. A server needs a random one.
+      JWT_SECRET: ${ADMIN_JWT_SECRET:-dev-only-dev-only-dev-only-dev-only}
+      # Take the browser's address from admin-ui. Fine here, where only this
+      # machine reaches the port. A server names the one address to trust.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=5)" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
   redis:
     image: redis:7.4-alpine
     # volatile-lru: when full, evict only keys with a TTL (caches, sessions,

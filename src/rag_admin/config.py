@@ -4,7 +4,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from rag_shared.config import log_level_from_env
+from rag_shared.config import int_from_env, log_level_from_env
 
 
 def _admin_origin_from_env() -> str:
@@ -30,6 +30,10 @@ class Settings:
     jwt_secret: str = field(repr=False)
     # The portal's address.
     admin_origin: str
+    # Per address, for the login and password endpoints. 0 = off.
+    login_rate_limit_per_minute: int
+    # How long a new user has to choose a password.
+    setup_token_hours: int
     log_level: str
 
     @classmethod
@@ -38,5 +42,9 @@ class Settings:
             database_url=os.getenv("DATABASE_URL", "").strip(),
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
             admin_origin=_admin_origin_from_env(),
+            login_rate_limit_per_minute=int_from_env(
+                "LOGIN_RATE_LIMIT_PER_MINUTE", 10, minimum=0
+            ),
+            setup_token_hours=int_from_env("SETUP_TOKEN_HOURS", 24),
             log_level=log_level_from_env(),
         )

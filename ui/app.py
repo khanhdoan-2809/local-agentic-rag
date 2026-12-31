@@ -29,6 +29,8 @@ ERROR_MESSAGES = {
     504: "Câu trả lời mất quá nhiều thời gian nên API đã dừng. Hãy thử câu hỏi ngắn hơn.",
 }
 
+PASSWORD_RULE = "Từ 15 đến 128 ký tự, không chứa email của bạn."
+
 # Agent activity names -> Vietnamese labels.
 ACTIVITY_LABELS = {
     "search_documents": "Tìm kiếm tài liệu",
@@ -109,7 +111,7 @@ def call_api(method: str, path: str, json: dict | None = None) -> dict:
 def _send(
     method: str, path: str, json: dict | None, request_id: str, tokens: dict | None = None
 ) -> requests.Response:
-    headers = {"X-Request-ID": request_id}
+    headers = {"X-Request-ID": request_id} | _browser_headers()
 
     if tokens:
         headers["Authorization"] = f"Bearer {tokens['access_token']}"
@@ -121,6 +123,13 @@ def _send(
         headers=headers,
         timeout=TIMEOUT_SECONDS,
     )
+
+
+def _browser_headers() -> dict:
+    """The API limits logins per address, and lists each login's address and browser."""
+
+    names = ("X-Forwarded-For", "User-Agent")
+    return {name: value for name in names if (value := st.context.headers.get(name))}
 
 
 def _refresh(tokens: dict, request_id: str) -> requests.Response:
@@ -278,15 +287,7 @@ def time_ago(timestamp: float) -> str:
 def failed_jobs() -> None:
     """The ingest jobs that failed, each with a retry button. For admins only."""
 
-    if not st.session_state.may_see_failed_jobs:
-        return
-
     listed = call_api("GET", "/api/v1/failed-jobs")
-
-    if listed["status"] == 403:  # not an admin: don't ask again on every click
-        st.session_state.may_see_failed_jobs = False
-        return
-
     retried = st.session_state.pop("retried", None)
 
     if retried:
@@ -331,11 +332,14 @@ def login_form() -> None:
         password = st.text_input("Mật khẩu", type="password", autocomplete="current-password")
         submitted = st.form_submit_button("Đăng nhập", width="stretch")
 
+    problem = st.empty()
+    new_password_with_code()
+
     if not submitted:
         return
 
     if not email.strip() or not password:
-        st.error("Hãy nhập email và mật khẩu.")
+        problem.error("Hãy nhập email và mật khẩu.")
         return
 
     result = call_api(
@@ -343,7 +347,7 @@ def login_form() -> None:
     )
 
     if not result["ok"]:
-        st.error(result["error"])
+        problem.error(result["error"])
         return
 
     email = email.strip().casefold()
@@ -355,33 +359,116 @@ def login_form() -> None:
     st.session_state.email = email
     st.session_state.tokens = result["data"]
     st.session_state.login_ended = False
-    st.session_state.may_see_failed_jobs = True  # until the API says no
+    st.session_state.role = None
     st.rerun()
+
+
+def new_password_with_code() -> None:
+    """For a new user, or after a reset: an admin hands out a one-time code."""
+
+    with st.expander("Bạn có mã đặt mật khẩu?"):
+        with st.form("password-code"):
+            token = st.text_input("Mã từ quản trị viên", key="password-code-token")
+            password = st.text_input(
+                "Mật khẩu mới",
+                type="password",
+                autocomplete="new-password",
+                help=PASSWORD_RULE,
+                key="password-code-new",
+            )
+            submitted = st.form_submit_button("Đặt mật khẩu", width="stretch")
+
+        if not submitted:
+            return
+
+        result = call_api(
+            "POST",
+            "/api/v1/auth/password-reset",
+            json={"token": token.strip(), "new_password": password},
+        )
+        errors = {401: "Mã không đúng, đã được dùng hoặc đã hết hạn."}
+        show_password_result(result, errors, "Đã đặt mật khẩu. Hãy đăng nhập.")
+
+
+def change_password() -> None:
+    with st.expander("Đổi mật khẩu"):
+        with st.form("change-password", clear_on_submit=True):
+            current = st.text_input(
+                "Mật khẩu hiện tại",
+                type="password",
+                autocomplete="current-password",
+                key="change-password-current",
+            )
+            new = st.text_input(
+                "Mật khẩu mới",
+                type="password",
+                autocomplete="new-password",
+                help=PASSWORD_RULE,
+                key="change-password-new",
+            )
+            submitted = st.form_submit_button("Đổi mật khẩu", width="stretch")
+
+        if not submitted:
+            return
+
+        result = call_api(
+            "POST",
+            "/api/v1/users/me/password",
+            json={"current_password": current, "new_password": new},
+        )
+        errors = {400: "Mật khẩu hiện tại không đúng."}
+        show_password_result(
+            result, errors, "Đã đổi mật khẩu. Các thiết bị khác đã bị đăng xuất."
+        )
+
+
+def show_password_result(result: dict, errors: dict[int, str], done: str) -> None:
+    if result["ok"]:
+        st.success(done)
+    elif result["status"] == 422:
+        st.error(f"Mật khẩu mới không hợp lệ. {PASSWORD_RULE}")
+    else:
+        st.error(errors.get(result["status"], result["error"]))
+
+
+def role() -> str | None:
+    """Asked once per login: a new role ends the login. None if the API can't say."""
+
+    if st.session_state.role is None:
+        me = call_api("GET", "/api/v1/users/me")
+
+        if me["ok"]:
+            st.session_state.role = me["data"]["role"]
+
+    return st.session_state.role
 
 
 def sidebar() -> None:
     with st.sidebar:
         st.header("Trợ lý Khoản vay")
 
-        health = call_api("GET", "/health")
+        status = call_api("GET", "/api/v1/status")
 
-        if health["ok"]:
+        if status["ok"]:
             st.success("API đang hoạt động")
             st.caption(
-                f"Đã lập chỉ mục {health['data']['indexed_chunks']} đoạn · "
-                f"mô hình {health['data']['chat_model']}"
+                f"Đã lập chỉ mục {status['data']['indexed_chunks']} đoạn · "
+                f"mô hình {status['data']['chat_model']}"
             )
         else:
-            st.error(health["error"])
+            st.error(status["error"])
 
-        if st.button("Nạp tài liệu", width="stretch"):
-            with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
-                result = ingest_and_wait("/api/v1/ingest", json={})
+        user_role = role() if status["ok"] else st.session_state.role
 
-            show_ingest_result(result)
+        if user_role == "admin":
+            if st.button("Nạp tài liệu", width="stretch"):
+                with st.spinner("Đang lập chỉ mục thư mục data/documents..."):
+                    result = ingest_and_wait("/api/v1/ingest", json={})
 
-        if health["ok"]:
-            failed_jobs()
+                show_ingest_result(result)
+
+            if status["ok"]:
+                failed_jobs()
 
         if st.button("Cuộc trò chuyện mới", width="stretch"):
             clear_chat()
@@ -389,6 +476,9 @@ def sidebar() -> None:
 
         st.divider()
         st.text(st.session_state.email)
+
+        if user_role == "user":  # admins do it in the admin portal
+            change_password()
 
         if st.button("Đăng xuất", width="stretch"):
             clear_chat()
@@ -405,7 +495,7 @@ def main() -> None:
     st.session_state.setdefault("tokens", None)
     st.session_state.setdefault("email", "")
     st.session_state.setdefault("login_ended", False)
-    st.session_state.setdefault("may_see_failed_jobs", True)
+    st.session_state.setdefault("role", None)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("session_id", None)
 
@@ -451,6 +541,6 @@ def main() -> None:
         show_answer(message)
 
     messages.append(message)
-##
+
 
 main()

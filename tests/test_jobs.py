@@ -16,10 +16,12 @@ import time
 from dataclasses import replace
 
 import pytest
+from conftest import PEOPLE
 from fakes import FakeJobQueue, make_limiter
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from redis import Redis
+from sqlalchemy.exc import OperationalError
 
 from rag_assistant import api
 from rag_assistant import worker as worker_process
@@ -614,6 +616,37 @@ def test_only_a_job_on_the_list_can_be_retried(monkeypatch, client, app):
     assert app.job_queue.queued_count() == waiting + 1  # only never_failed joined
 
 
+def test_each_ingest_leaves_one_audit_row(monkeypatch, client, app):
+    failed = fail_one(monkeypatch, client, app, user="alice")
+    submit(client, "api_standard.md", "alice")
+    submit(client, "api_standard.md", "alice")  # joins the waiting job
+    retry(client, failed, user="bob")
+    retry(client, failed, user="bob")  # no longer on the list
+
+    alice, bob = PEOPLE["alice"].user_id, PEOPLE["bob"].user_id
+    assert [(actor.user_id, actor.ip, path) for actor, path in app.ingest_audit.rows] == [
+        (alice, "testclient", "loan_policy.md"),
+        (alice, "testclient", "api_standard.md"),
+        (bob, "testclient", "loan_policy.md"),
+    ]
+
+
+def test_without_an_audit_row_nothing_is_queued(monkeypatch, client, app):
+    failed = fail_one(monkeypatch, client, app)
+
+    def down(actor, relative_path):
+        raise OperationalError("INSERT", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(app.ingest_audit, "record", down)
+
+    for response in (client.post("/api/v1/ingest", json={}), retry(client, failed)):
+        assert response.status_code == 503
+        assert response.json()["code"] == "database_unavailable"
+
+    assert app.job_queue.queued_count() == 0
+    assert failed_ids(client) == [failed]
+
+
 def test_a_retry_refused_by_a_full_queue_stays_on_the_list(monkeypatch, client, app):
     job_id = fail_one(monkeypatch, client, app)
     app.settings = replace(app.settings, max_queued_jobs=1)
@@ -625,6 +658,7 @@ def test_a_retry_refused_by_a_full_queue_stays_on_the_list(monkeypatch, client, 
     assert response.json()["code"] == "queue_full"
     assert response.headers["Retry-After"] == "30"
     assert failed_ids(client) == [job_id]
+    assert len(app.ingest_audit.rows) == 2  # the two jobs that were queued
 
 
 class FlakyQueue(FakeJobQueue):

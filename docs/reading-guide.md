@@ -11,7 +11,7 @@ Written 2026-12-30 from the code at `a6eef8e`. Line numbers move when the code c
 
 You ask a question about your documents (today: two Vietnamese banking laws). The assistant answers **only** from passages it found, and shows where they are.
 
-<img src="images/streamlit-ui.jpg" alt="The chat page: a question, an answer with numbered citations, and the list of sources with page numbers" width="620">
+<img src="images/streamlit-ui.png" alt="The chat page: a question, an answer with numbered citations, and the list of sources with page numbers" width="620">
 
 *The picture is a little older: it shows 623 chunks. The code of today makes 658.*
 
@@ -799,7 +799,7 @@ The chat page. It knows the API only over HTTP.
 - [`ingest_and_wait`](../ui/app.py#L217): asks every second if the job is done.
 - [`number_citations`](../ui/app.py#L163): turns `[[chunk_id]]` into `[1]`.
 
-<img src="images/streamlit-login.jpg" alt="The login form of the chat page" width="480">
+<img src="images/streamlit-login.png" alt="The login page of the chat, with the form for a one-time code open" width="480">
 
 ### 62. config.py (admin)
 [src/rag_admin/config.py](../src/rag_admin/config.py) · 42 lines

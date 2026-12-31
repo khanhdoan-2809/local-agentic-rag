@@ -1,0 +1,53 @@
+# The admin server: /opt/rag/compose.yml. deploy.sh downloads this file with the
+# release's tag and puts that tag in place of IMAGE_TAG.
+#
+# Beside it, /opt/rag/.env holds DATABASE_URL, JWT_SECRET, ADMIN_HOST and
+# ROUTE53_ZONE_ID.
+services:
+  admin-ui:
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-admin-ui:${IMAGE_TAG:?set it to a released version, like v0.3.0}
+    # On the host's network, because only there it can use the server's AWS role
+    # (metadata hop limit 1). It proves with a DNS record who owns ADMIN_HOST:
+    # Let's Encrypt can't reach this server.
+    network_mode: host
+    environment:
+      SITE_ADDRESS: ${ADMIN_HOST:?set it in .env to the host name, like admin.example.com}
+      CERTIFICATE_IMPORT: dns_certificate
+      ROUTE53_ZONE_ID: ${ROUTE53_ZONE_ID:?set it in .env to the hosted zone of the domain}
+      ADMIN_API: 127.0.0.1:8001
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      admin-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  admin-api:
+    image: ghcr.io/khanhdoan-2809/local-agentic-rag-api:${IMAGE_TAG:?set it to a released version, like v0.3.0}
+    command: ["uvicorn", "rag_admin.api:app", "--host", "0.0.0.0", "--port", "8001"]
+    env_file: .env
+    environment:
+      ADMIN_ORIGIN: https://${ADMIN_HOST:?set it in .env to the host name, like admin.example.com}
+      # What the server itself, so admin-ui, looks like from in here.
+      FORWARDED_ALLOW_IPS: 172.30.0.1
+    ports:
+      - "127.0.0.1:8001:8001"
+    networks: [rag]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s # a deploy waits for this check
+    restart: unless-stopped
+
+networks:
+  rag:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+
+volumes:
+  caddy-data:

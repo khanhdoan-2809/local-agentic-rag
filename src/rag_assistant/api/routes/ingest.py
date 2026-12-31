@@ -10,12 +10,13 @@ from redis.exceptions import RedisError
 from rag_shared.api.errors import ApiError, ErrorCode, error_responses
 from rag_shared.api.versioning import version_prefix
 from rag_shared.auth.permissions import Permission
+from rag_shared.db.audit import Actor
 from rag_shared.observability import log_fields
 
 from ...application import Application
 from ...jobs import Job
 from .. import dependencies
-from ..dependencies import Client
+from ..dependencies import Client, CurrentActor
 from ..schemas import IngestRequest, JobResponse
 from .jobs import queue_unavailable, refuse_if_queue_full
 
@@ -47,6 +48,7 @@ def ingest(
     request: IngestRequest,
     http_request: Request,
     client: Client,
+    actor: CurrentActor,
     response: Response,
 ) -> dict:
     """
@@ -89,7 +91,7 @@ def ingest(
         )
 
     try:
-        job = _queue_ingest_job(application, client, target.relative_to(root).as_posix())
+        job = _queue_ingest_job(application, actor, target.relative_to(root).as_posix())
 
     except RedisError as exc:
         # A queue fails CLOSED: never answer 202 for a job that was not stored.
@@ -107,10 +109,11 @@ def ingest(
     return job.public()
 
 
-def _queue_ingest_job(application: Application, client: str, relative_path: str) -> Job:
+def _queue_ingest_job(application: Application, actor: Actor, relative_path: str) -> Job:
     """The job that will handle this request: a waiting one, or a new one."""
 
     queue = application.job_queue
+    client = str(actor.user_id)
 
     # Deduplication ("coalescing"): the same client already has a job for this
     # path that has not started. It will read the files when it starts, so it
@@ -127,6 +130,7 @@ def _queue_ingest_job(application: Application, client: str, relative_path: str)
 
     refuse_if_queue_full(application, client)
 
+    application.ingest_audit.record(actor, relative_path)
     job = Job.new(client, relative_path)
     queue.submit(job)
 

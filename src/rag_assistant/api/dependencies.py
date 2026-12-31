@@ -11,14 +11,16 @@ from collections.abc import AsyncIterator, Callable
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 
-from rag_shared.api.errors import ApiError, ErrorCode, not_logged_in
+from rag_shared.api.clients import check_permission, client_info, limit_by_address
+from rag_shared.api.errors import ApiError, ErrorCode, not_logged_in, too_many_requests
 from rag_shared.auth.permissions import Permission, Principal
 from rag_shared.auth.service import find_principal_cached
 from rag_shared.auth.tokens import AccessTokens
+from rag_shared.db.audit import Actor
 from rag_shared.observability import log_fields, record_chat_failure
 
 from ..application import Application
@@ -72,12 +74,7 @@ def require_client(
             extra=log_fields(client=client, limit=limit.limit, retry_after=limit.retry_after),
         )
 
-        raise ApiError(
-            status_code=429,
-            code=ErrorCode.RATE_LIMITED,
-            detail=f"Rate limit exceeded: {limit.limit} requests per minute",
-            headers={"Retry-After": str(limit.retry_after)},
-        )
+        raise too_many_requests(limit)
 
     return client
 
@@ -164,11 +161,24 @@ CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
 
 def require_permission(permission: Permission) -> Callable[[Principal], None]:
     def check(principal: CurrentPrincipal) -> None:
-        if not principal.can(permission):
-            raise ApiError(
-                status_code=403,
-                code=ErrorCode.PERMISSION_DENIED,
-                detail="You don't have permission to do this",
-            )
+        check_permission(principal, permission)
 
     return check
+
+
+def limit_logins(action: str) -> Callable[[Request], None]:
+    """At most LOGIN_RATE_LIMIT_PER_MINUTE of this action per address."""
+
+    def check(request: Request) -> None:
+        limit_by_address(get_application().login_rate_limiter, action, request)
+
+    return check
+
+
+def current_actor(request: Request, principal: CurrentPrincipal) -> Actor:
+    """For the audit log."""
+
+    return Actor(principal.user_id, client_info(request).ip)
+
+
+CurrentActor = Annotated[Actor, Depends(current_actor)]

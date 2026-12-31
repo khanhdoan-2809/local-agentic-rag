@@ -22,3 +22,17 @@ def log_level_from_env(default: str = "INFO") -> str:
         )
 
     return value
+
+
+def int_from_env(name: str, default: int, minimum: int = 1) -> int:
+    raw = os.getenv(name)
+
+    try:
+        value = int(raw) if raw is not None else default
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer; received {raw!r}") from exc
+
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+
+    return value

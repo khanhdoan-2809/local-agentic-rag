@@ -1,6 +1,8 @@
 # Plan: CI and builds
 
-Status: **not started.** Written 2026-12-30, after the security test of the same day.
+Status: **built and tested on a PC 2026-12-30** (results in section 9). Still open: the first run on
+GitHub. Written 2026-12-30, after the security test of
+the same day.
 Builds on: `master` at `a6eef8e`.
 
 ## Goal
@@ -100,9 +102,9 @@ Add this job to `.github/workflows/ci.yml`:
 
 Correct the places that say CI runs no tests:
 
-- [ ] `README.md`: the sentence after the development commands, the CI section (diagram, "All
+- [x] `README.md`: the sentence after the development commands, the CI section (diagram, "All
       four jobs", table, "No Python tests"), the Releases section, and the limits list near the end
-- [ ] `AGENTS.md`: the line under Commands (local file, not in git)
+- [x] `AGENTS.md`: the line under Commands (local file, not in git)
 
 **Done when**
 
@@ -151,8 +153,7 @@ updates:
     open-pull-requests-limit: 0 # security fixes only
 ```
 
-Dependabot alerts are off for this repo. **You** turn them on, because these commands change
-GitHub settings:
+Dependabot alerts were off for this repo. Both settings were turned on 2026-12-30 with:
 
 ```powershell
 gh api -X PUT repos/khanhdoan-2809/local-agentic-rag/vulnerability-alerts
@@ -164,9 +165,9 @@ gh api -X PUT repos/khanhdoan-2809/local-agentic-rag/automated-security-fixes
 
 **Done when**
 
-- [ ] `git grep -nE "uses: [^.].*@v" .github` finds nothing
+- [x] `git grep -nE "uses: [^.].*@v" .github` finds nothing
 - [ ] `actionlint` passes and CI is green
-- [ ] The repo's **Security** tab shows Dependabot alerts as on
+- [x] The repo's **Security** tab shows Dependabot alerts as on
 
 ## 5. Step 3: lock the UI packages
 
@@ -256,7 +257,7 @@ the old version's vectors and always look fine.
 
 **Done when**
 
-- [ ] The comparison shows no lost passage
+- [x] The comparison shows no lost passage
 - [ ] `pytest` passes, and a chat in the browser answers with sources
 - [ ] **Actions → Image scan → Run workflow** is green for both images with `exit-code: "1"`
 
@@ -272,6 +273,7 @@ Chroma's server and HTTP client, which the app doesn't use. The scan doesn't sho
 | Dependabot updates a package the UI uses | Its pull request fails at "matches uv.lock" | Run the two commands from step 3 on that branch |
 | Your `uv` writes the file differently from CI's | The same check fails, but versions are equal | Generate it with `uvx uv@0.13.7 pip compile ...` |
 | A fix comes out on a Sunday | Monday's scan is red | That is its job. It doesn't block pull requests or releases |
+| A scan on your PC finds more than GitHub's | Debian packages such as `openssl` | Your copy of `python:3.11-slim` is old: run `docker pull python:3.11-slim` and build again. GitHub always downloads the current one |
 | Tests pass, but search got worse | Nothing in CI | Only `tools/evaluate.py` shows it. Run it after any model library update |
 
 ## 8. Not in this plan
@@ -285,3 +287,20 @@ Chroma's server and HTTP client, which the app doesn't use. The scan doesn't sho
   breaks when each package has hash lines under it.
 - **Fixed revisions of the Hugging Face models.** The same idea as step 2, for model files.
 - **Login protection** (M5), and the other findings of the security test.
+
+## 9. Results (2026-12-30)
+
+The `run:` steps of `ci.yml` were run in Linux containers, on a clean copy of the last commit plus
+these changes. That is close to GitHub's servers, but not the same.
+
+| Check | Result |
+|---|---|
+| Tests job | 503 passed, 0 skipped, in 1 min 57 s |
+| Tests with the permission check switched off | Fail, as they should (`202 == 403`) |
+| Lint job | `ruff` and `pyright` pass |
+| "matches uv.lock" | Passes; fails when only `ui/requirements.txt` or only `uv.lock` changes |
+| `transformers` 5.24.1 → 5.27.1 | All 33 questions give the same results. For 12 questions, the vectors and reranker scores were compared too: identical. So the index and the cache versions stay |
+| Image scan with `exit-code: "1"` | Green for both images, on the current `python:3.11-slim` |
+| New images | Login and one real chat (`qwen2.5:7b`) gave an answer with sources; the UI answers its health check |
+
+Not tested: the jobs on GitHub itself, a Dependabot pull request, and the UI in a browser.

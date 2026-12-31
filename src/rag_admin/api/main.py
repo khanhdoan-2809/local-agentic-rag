@@ -18,7 +18,7 @@ from rag_shared.observability import setup_logging
 
 from ..config import Settings
 from .dependencies import admin_tools
-from .routes import browser_auth
+from .routes import account, audit_logs, browser_auth, health, usage, users
 
 
 @asynccontextmanager
@@ -30,16 +30,26 @@ async def lifespan(app: FastAPI):
 
 
 # Of docs/openapi-admin.json. Same rule as CONTRACT_VERSION in the chat API's main.py.
-ADMIN_CONTRACT_VERSION = "1.0.0"
+ADMIN_CONTRACT_VERSION = "1.1.0"
 
 app = RagAPI(
     title="Local Agentic RAG admin API",
-    description="Accounts and logins, for the admin portal.",
+    description="Accounts, logins, the audit log and usage, for the admin portal.",
     version=ADMIN_CONTRACT_VERSION,
     lifespan=lifespan,
 )
 
-ROUTERS = (browser_auth.router,)
+# Everything under /admin needs a permission: each router asks for it itself.
+ROUTERS = (
+    browser_auth.router,
+    account.router,
+    users.router,
+    audit_logs.router,
+    usage.router,
+)
+
+# As in the chat API: a probe has no version.
+app.include_router(health.router)
 
 for router in ROUTERS:
     app.include_router(router, prefix=V1_PREFIX)
@@ -49,7 +59,8 @@ install_error_handlers(app)
 
 @cache
 def _known_routes() -> frozenset[str]:
-    return frozenset(route_paths(app).union(*(route_paths(r, V1_PREFIX) for r in ROUTERS)))
+    paths = route_paths(app) | route_paths(health.router)
+    return frozenset(paths.union(*(route_paths(r, V1_PREFIX) for r in ROUTERS)))
 
 
 log_and_measure_requests(app, _known_routes)

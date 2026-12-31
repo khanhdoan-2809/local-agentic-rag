@@ -25,7 +25,7 @@ from .cache import (
 )
 from .config import Settings
 from .ingestion import DocumentLoader, IngestionPipeline
-from .jobs import IngestWorker, RedisJobQueue
+from .jobs import IngestAudit, IngestWorker, RedisJobQueue
 from .models import RetrievedChunk
 from .retrieval import (
     ChromaStore,
@@ -35,6 +35,7 @@ from .retrieval import (
     LocalEmbedder,
 )
 from .security import ConcurrencyLimit, RateLimiter
+from .usage import UsageLog
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,9 @@ class Application:
         self.db_engine = create_db_engine(self.settings.database_url)
         self.access_tokens = (AccessTokens(self.settings.jwt_secret, audience="chat")
                               if self.db_engine else None)
+
+        self.ingest_audit = IngestAudit(self.db_engine)
+        self.usage_log = UsageLog(self.db_engine)
 
         self.auth_cache = create_cache(
             self.redis,
@@ -158,6 +162,11 @@ class Application:
 
         self.rate_limiter = RateLimiter(
             self.settings.rate_limit_per_minute,
+            redis=self.redis,
+        )
+
+        self.login_rate_limiter = RateLimiter(
+            self.settings.login_rate_limit_per_minute,
             redis=self.redis,
         )
 

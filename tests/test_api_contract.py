@@ -17,6 +17,7 @@ from redis.exceptions import RedisError
 
 from rag_admin import api as admin_api
 from rag_assistant import api
+from rag_assistant.agent import InvalidQuestion
 from rag_assistant.security import ConcurrencyLimit
 from rag_shared.auth.tokens import AccessTokens
 from rag_shared.db import create_db_engine
@@ -59,7 +60,14 @@ def real_login(indexed_app):
     indexed_app.access_tokens = AccessTokens("s" * 32, audience="chat")
 
 
-PUBLIC = {"/health", "/ready", "/metrics", "/api/v1/auth/login", "/api/v1/auth/refresh"}
+PUBLIC = {
+    "/health",
+    "/ready",
+    "/metrics",
+    "/api/v1/auth/login",
+    "/api/v1/auth/password-reset",
+    "/api/v1/auth/refresh",
+}
 
 
 def test_every_route_needs_a_login(client, real_login):
@@ -77,9 +85,9 @@ def test_every_route_needs_a_login(client, real_login):
                 assert response.headers["WWW-Authenticate"] == "Bearer"
                 closed += 1
 
-    # chat, conversations, ingest, jobs on both prefixes; logout, logout-all and
-    # the two failed-jobs routes on v1 only
-    assert closed == 12
+    # chat, conversations, ingest, jobs on both prefixes; logout, logout-all, status,
+    # users/me, its password and the two failed-jobs routes on v1 only
+    assert closed == 15
 
 
 def test_missing_or_forged_token(client, real_login):
@@ -96,6 +104,7 @@ def test_only_admins_ingest(client, indexed_app):
     assert_problem(response, 403, "permission_denied")
     assert client.post("/api/ingest", json={}, headers=headers).status_code == 403
     assert indexed_app.job_queue.queued_count() == 0
+    assert indexed_app.ingest_audit.rows == []
 
 
 def test_only_admins_see_and_retry_failed_jobs(client):
@@ -154,7 +163,7 @@ def test_queue_unavailable(client, monkeypatch, indexed_app):
     monkeypatch.setattr(indexed_app.job_queue, "find_queued", down)
     monkeypatch.setattr(indexed_app.job_queue, "get", down)
     monkeypatch.setattr(indexed_app.job_queue, "dead_letters", down)
-    monkeypatch.setattr(indexed_app.job_queue, "retry_dead_letter", down)
+    monkeypatch.setattr(indexed_app.job_queue, "find_dead_letter", down)
 
     for response in (
         client.post("/api/v1/ingest", json={}),
@@ -193,7 +202,9 @@ def test_validation_error_names_the_field_and_does_not_echo_the_input(client):
     ("error", "status", "code"),
     [
         (TimeoutError("slow"), 504, "chat_timeout"),
-        (ValueError("bad question"), 400, "chat_rejected"),
+        (InvalidQuestion("Question cannot be empty"), 400, "chat_rejected"),
+        # A bug in a library, not in the question: its text stays inside.
+        (ValueError("secret detail"), 502, "chat_failed"),
         (RuntimeError("secret detail"), 502, "chat_failed"),
     ],
 )
@@ -318,6 +329,7 @@ def test_openapi_describes_v1_only():
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
         "/api/v1/auth/logout-all",
+        "/api/v1/auth/password-reset",
         "/api/v1/auth/refresh",
         "/api/v1/chat",
         "/api/v1/conversations",
@@ -325,15 +337,30 @@ def test_openapi_describes_v1_only():
         "/api/v1/failed-jobs/{job_id}/retry",
         "/api/v1/ingest",
         "/api/v1/jobs/{job_id}",
+        "/api/v1/status",
+        "/api/v1/users/me",
+        "/api/v1/users/me/password",
     }
 
 
 def test_the_admin_api_has_only_its_own_routes():
     # And the test above: no admin route on the chat API.
     assert set(admin_api.app.openapi()["paths"]) == {
+        "/health",
+        "/ready",
+        "/api/v1/admin/audit-logs",
+        "/api/v1/admin/usage",
+        "/api/v1/admin/users",
+        "/api/v1/admin/users/{user_id}",
+        "/api/v1/admin/users/{user_id}/password-reset",
+        "/api/v1/admin/users/{user_id}/sessions",
+        "/api/v1/admin/users/{user_id}/sessions/{session_id}",
         "/api/v1/auth/browser/login",
         "/api/v1/auth/browser/logout",
         "/api/v1/auth/browser/refresh",
+        "/api/v1/auth/password-reset",
+        "/api/v1/users/me",
+        "/api/v1/users/me/password",
     }
 
 

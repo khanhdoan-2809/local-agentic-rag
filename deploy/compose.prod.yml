@@ -1,7 +1,22 @@
-# no build:
-# use for publishing image
-# The deploy replaces IMAGE_TAG in this file with the released version.
+# The chat server: /opt/rag/compose.yml. deploy.sh downloads this file with the
+# release's tag and puts that tag in place of IMAGE_TAG.
+#
+# Beside it, /opt/rag/.env holds the secrets and CHAT_HOST.
 services:
+  # The only container the internet reaches. Gets its own certificate.
+  proxy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+    networks: [rag]
+    restart: unless-stopped
+
   api:
     image: ghcr.io/khanhdoan-2809/local-agentic-rag-api:${IMAGE_TAG:?set it to a released version, like v0.3.0}
     env_file: .env
@@ -10,20 +25,24 @@ services:
       DOCUMENTS_PATH: /app/data/documents
       HF_HOME: /models/hf
       REDIS_URL: redis://redis:6379/0
+      # The UI passes on the browser's address. Nobody else is believed.
+      FORWARDED_ALLOW_IPS: 172.30.0.10
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000" # only through an SSM tunnel
     volumes:
       - ./documents:/app/data/documents:ro
       - chroma-data:/app/data/chroma
       - hf-cache:/models/hf
     depends_on:
       - redis
+    networks: [rag]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 120s
+      start_interval: 3s # a deploy waits for this check
     # The API runs the ingest worker (INGEST_WORKER=thread). On a deploy it
     # waits up to 110 s for the running job; give it that time before SIGKILL
     # (Docker's default is 10 s).
@@ -32,14 +51,21 @@ services:
 
   ui:
     image: ghcr.io/khanhdoan-2809/local-agentic-rag-ui:${IMAGE_TAG:?set it to a released version, like v0.3.0}
-    ports:
-      - "8501:8501"
     environment:
       API_URL: http://api:8000
-      UI_API_KEY: ${UI_API_KEY:-}
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      rag:
+        ipv4_address: 172.30.0.10
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s
     restart: unless-stopped
 
   redis:
@@ -52,9 +78,47 @@ services:
     command: redis-server --maxmemory 256mb --maxmemory-policy volatile-lru --appendonly yes
     volumes:
       - redis-data:/data
+    networks: [rag]
     restart: unless-stopped
 
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+        servers {
+          protocols h1 h2
+        }
+      }
+
+      ${CHAT_HOST:?set it in .env to the host name, like chat.example.com} {
+        header {
+          Strict-Transport-Security "max-age=31536000"
+          Content-Security-Policy "frame-ancestors 'none'"
+          X-Content-Type-Options nosniff
+          Referrer-Policy no-referrer
+          -Server
+        }
+
+        reverse_proxy ui:8501
+
+        log {
+          format filter {
+            request>headers delete
+            resp_headers delete
+          }
+        }
+      }
+
+networks:
+  rag:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          ip_range: 172.30.0.128/25 # the others stay away from the UI's address
+
 volumes:
+  caddy-data:
   chroma-data:
   hf-cache:
   redis-data:

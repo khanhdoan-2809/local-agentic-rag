@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -64,6 +65,23 @@ def test_it_uses_its_own_audience():
 
     assert tools.access_tokens.audience == "admin"
     assert tools.origin == SETTINGS["ADMIN_ORIGIN"]
+    assert tools.setup_lifetime == timedelta(hours=24)
+
+
+def test_the_limits_can_be_set(monkeypatch):
+    monkeypatch.setenv("SETUP_TOKEN_HOURS", "2")
+    monkeypatch.setenv("LOGIN_RATE_LIMIT_PER_MINUTE", "1")
+
+    tools = admin_tools()
+
+    assert tools.setup_lifetime == timedelta(hours=2)
+    assert [tools.login_limiter.check("a").allowed for _ in range(2)] == [True, False]
+
+
+def test_health_does_not_need_the_database():
+    with TestClient(admin_api.app) as client:
+        assert (client.get("/health").status_code, client.get("/ready").status_code) == (200, 503)
+        assert client.get("/ready").json() == {"ready": False, "database": "unreachable"}
 
 
 def test_errors_look_like_those_of_the_chat_api():
@@ -79,7 +97,9 @@ def test_errors_look_like_those_of_the_chat_api():
 
 
 def test_every_route_has_its_own_metrics_label():
-    assert "/api/v1/auth/browser/login" in admin_api.main._known_routes()
+    known = admin_api.main._known_routes()
+
+    assert {"/health", "/api/v1/auth/browser/login", "/api/v1/admin/users/{user_id}"} <= known
 
 
 def test_it_loads_no_models_and_no_redis():

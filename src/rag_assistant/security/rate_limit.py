@@ -7,26 +7,22 @@ never take chat down. A WARNING is logged once per outage.
 from __future__ import annotations
 
 import logging
-import time
-from dataclasses import dataclass
 
 from redis import Redis
 from redis.exceptions import RedisError
 
 from rag_shared.observability import log_fields
+from rag_shared.rate_limit import (
+    NO_LIMIT,
+    WINDOW_SECONDS,
+    RateLimitResult,
+    current_window,
+    judge,
+)
 
 logger = logging.getLogger(__name__)
 
-WINDOW_SECONDS = 60
 KEY_PREFIX = "rag:ratelimit"
-
-
-@dataclass(frozen=True, slots=True)
-class RateLimitResult:
-    allowed: bool
-    limit: int
-    remaining: int
-    retry_after: int  # seconds until the current window ends
 
 
 class RateLimiter:
@@ -42,12 +38,9 @@ class RateLimiter:
 
     def check(self, client: str) -> RateLimitResult:
         if not self.enabled:
-            return RateLimitResult(allowed=True, limit=0, remaining=0, retry_after=0)
+            return NO_LIMIT
 
-        now = time.time()
-        window = int(now // WINDOW_SECONDS)
-        retry_after = max(1, WINDOW_SECONDS - int(now % WINDOW_SECONDS))
-
+        window, retry_after = current_window()
         count = self._increment(client, window)
 
         if count is None:
@@ -56,12 +49,7 @@ class RateLimiter:
                 allowed=True, limit=self.limit, remaining=self.limit, retry_after=0
             )
 
-        return RateLimitResult(
-            allowed=count <= self.limit,
-            limit=self.limit,
-            remaining=max(0, self.limit - count),
-            retry_after=retry_after,
-        )
+        return judge(count, self.limit, retry_after)
 
     def _increment(self, client: str, window: int) -> int | None:
 

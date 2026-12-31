@@ -28,7 +28,8 @@ class ChatClient(Protocol):
         tools: list[dict] | None = None,
     ) -> Any:
         """Return an object shaped like the OpenAI SDK response:
-        response.choices[0].message, with .content and .tool_calls."""
+        response.choices[0].message, with .content and .tool_calls, and
+        response.usage, with .prompt_tokens and .completion_tokens, or None."""
         ...
 
 
