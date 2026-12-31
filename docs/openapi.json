@@ -3,7 +3,7 @@
   "info": {
     "title": "Local Agentic RAG API",
     "description": "Local document search and grounded chat powered by Ollama.",
-    "version": "1.6.0"
+    "version": "1.7.0"
   },
   "paths": {
     "/health": {
@@ -1253,6 +1253,12 @@
             "type": "string",
             "title": "Session Id",
             "description": "Send it back to continue the conversation"
+          },
+          "awaiting_reply": {
+            "type": "boolean",
+            "title": "Awaiting Reply",
+            "description": "True when `answer` is a question to the user: the next message with this session_id is taken as the reply",
+            "default": false
           },
           "activities": {
             "items": {

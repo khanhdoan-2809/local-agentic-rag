@@ -56,6 +56,8 @@ class AgentResult:
     sources: list[RetrievedChunk] = field(default_factory=list)
     # Answer cache: hit | chat_hit | miss | chat_miss | off | not_checked.
     cache_status: str = "not_checked"
+    # True: `answer` is a question to the user, and the next message is the reply.
+    awaiting_reply: bool = False
 
 @dataclass(slots=True)
 class Conversation:

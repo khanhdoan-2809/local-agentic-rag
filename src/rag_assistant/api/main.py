@@ -137,7 +137,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.6.0"
+CONTRACT_VERSION = "1.7.0"
 
 app = RagAPI(
     title="Local Agentic RAG API",

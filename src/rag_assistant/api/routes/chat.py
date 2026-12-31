@@ -161,6 +161,7 @@ def chat(
             cache_hit=cache_hit,
             # hit | chat_hit | miss | chat_miss | off | not_checked
             cache_status=result.cache_status,
+            awaiting_reply=result.awaiting_reply,
             small_talk="small_talk" in actions,
             timings_ms=get_timings(),
         ),
@@ -170,6 +171,8 @@ def chat(
         "answer": result.answer,
 
         "session_id": session_id,
+
+        "awaiting_reply": result.awaiting_reply,
 
         "activities": [
             {

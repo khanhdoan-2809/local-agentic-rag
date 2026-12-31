@@ -40,6 +40,8 @@ ACTIVITY_LABELS = {
     "duplicate_search_skipped": "Bỏ qua tìm kiếm trùng lặp",
     "limit_reached": "Đã đạt giới hạn số lần tìm kiếm",
     "invalid_tool_request": "Yêu cầu tìm kiếm không hợp lệ",
+    "asked_user": "Hỏi lại bạn",
+    "user_replied": "Tiếp tục với câu trả lời của bạn",
 }
 
 
@@ -194,6 +196,12 @@ def show_answer(message: dict) -> None:
     cache_hit = "answer_cache_hit" in actions
 
     st.markdown(number_citations(data["answer"], data["sources"]))
+
+    if data.get("awaiting_reply"):
+        st.info(
+            "Trợ lý cần thêm thông tin: tin nhắn tiếp theo là câu trả lời cho câu hỏi này. "
+            "Muốn hỏi việc khác, hãy bấm \"Cuộc trò chuyện mới\"."
+        )
 
     badges = [
         "Từ bộ nhớ đệm" if cache_hit else "Câu trả lời mới",

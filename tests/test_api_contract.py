@@ -279,7 +279,9 @@ def test_old_and_new_chat_return_the_same_fields(client, indexed_app):
         bodies.append(client.post(path, json={"message": "Max LTV?", "session_id": path}).json())
 
     old, new = bodies
-    assert set(old) == set(new) == {"answer", "session_id", "activities", "sources"}
+    assert set(old) == set(new) == {
+        "answer", "session_id", "awaiting_reply", "activities", "sources",
+    }  # fmt: skip
     assert set(old["sources"][0]) == {"chunk_id", "source", "page", "score"}
     assert set(old["activities"][0]) == {"action", "query", "result_count", "detail"}
     assert old["sources"] == new["sources"]

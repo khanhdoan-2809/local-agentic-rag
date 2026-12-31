@@ -65,6 +65,40 @@ SEARCH_TOOL = {
 }
 
 
+# Added to the system prompt only when the agent may ask the user back.
+ASK_USER_RULE = """
+One more rule:
+9. When the answer depends on a fact about the user's own case that the user did not say, and
+   the passages give a different answer for each case, do not guess: call ask_user once with
+   one short question. When the question is clear, or one answer can cover every case in a few
+   sentences, answer it and do not call ask_user.
+"""
+
+
+ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask the user one short question about their own case, when the answer depends on a "
+            "fact that only the user knows. Never ask for a password, an account number or "
+            "other personal data."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "One short question, in the language of the user.",
+                }
+            },
+            "required": ["question"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 NO_RESPONSE_MESSAGE = (
     "Không thể tạo câu trả lời. "
     "Vui lòng thử lại."
@@ -105,6 +139,12 @@ SEARCH_LIMIT_MESSAGE = (
 DUPLICATE_SEARCH_MESSAGE = (
     "This query has already been searched. "
     "Use a different focused query or answer."
+)
+
+ASK_REFUSED_MESSAGE = (
+    "This question was not shown to the user. "
+    "You may ask once, with one short question and no links. "
+    "Otherwise answer from the passages."
 )
 
 BUDGET_EXHAUSTED_PROMPT = (

@@ -94,3 +94,15 @@ class SessionStore(Protocol):
 
     def list_sessions(self, client: str, limit: int=50) -> list[Conversation]:
         ...
+
+
+class PauseStore(Protocol):
+    """Keeps a paused question until the user replies: at most one per session."""
+
+    def load(self, session_id: str) -> bytes | None: ...
+
+    def save(self, session_id: str, state: bytes) -> None: ...
+
+    def delete(self, session_id: str, state: bytes) -> None:
+        """Only if `state` is still the one that waits."""
+        ...

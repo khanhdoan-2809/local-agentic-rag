@@ -56,7 +56,7 @@ def evaluate_retrieval(
         raise ValueError("Evaluation file has no answerable questions")
 
     rows = [
-        _score(item, _within_budget(retriever.search(str(item["question"]))[:top_k], max_words))
+        score_search(item, _within_budget(retriever.search(str(item["question"]))[:top_k], max_words))
         for item in scored
     ]
 
@@ -150,7 +150,7 @@ def _within_budget(
     return kept
 
 
-def _score(item: dict[str, Any], results: list[RetrievedChunk]) -> dict[str, Any]:
+def score_search(item: dict[str, Any], results: list[RetrievedChunk]) -> dict[str, Any]:
 
     # Entries without labelled passages: any chunk of the file counts.
     any_of_files = [{"source": source} for source in item["expected_sources"]]

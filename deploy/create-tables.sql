@@ -122,6 +122,19 @@ CREATE INDEX IF NOT EXISTS ix_usage_events_created_at ON usage_events (created_a
 CREATE INDEX IF NOT EXISTS ix_usage_events_user_id_created_at
     ON usage_events (user_id, created_at);
 
+CREATE TABLE IF NOT EXISTS paused_questions (
+    user_id UUID NOT NULL,
+    chat_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    state BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT pk_paused_questions PRIMARY KEY (user_id, chat_id),
+    CONSTRAINT fk_paused_questions_user_id FOREIGN KEY (user_id)
+        REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_paused_questions_expires_at ON paused_questions (expires_at);
+
 
 -- rag_chat may not write users.password_hash. These two run with the rights of
 -- rag_owner and do only what their name says.
@@ -172,7 +185,7 @@ END $$;
 
 
 REVOKE ALL ON users, auth_sessions, refresh_tokens, password_reset_tokens, audit_logs,
-    usage_events FROM PUBLIC, rag_chat, rag_admin;
+    usage_events, paused_questions FROM PUBLIC, rag_chat, rag_admin;
 REVOKE ALL ON FUNCTION use_password_token, change_user_password
     FROM PUBLIC, rag_chat, rag_admin;
 
@@ -183,6 +196,9 @@ GRANT SELECT, INSERT, UPDATE (last_used_at, revoked_at, revoke_reason)
 GRANT SELECT, INSERT, UPDATE (used_at) ON refresh_tokens TO rag_chat;
 GRANT SELECT ON password_reset_tokens TO rag_chat;
 GRANT INSERT ON audit_logs, usage_events TO rag_chat;
+-- Not for rag_admin: the state holds what the user asked.
+GRANT SELECT, INSERT, DELETE, UPDATE (version, state, expires_at)
+    ON paused_questions TO rag_chat;
 GRANT EXECUTE ON FUNCTION use_password_token, change_user_password TO rag_chat;
 
 GRANT SELECT, INSERT, UPDATE ON users TO rag_admin;

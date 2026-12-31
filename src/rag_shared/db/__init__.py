@@ -1,4 +1,4 @@
-"""The accounts database (PostgreSQL): users, logins, the audit log and usage."""
+"""The accounts database (PostgreSQL): users, logins, the audit log, usage and paused questions."""
 
 from .engine import create_db_engine, database_is_up
 from .models import (
@@ -6,6 +6,7 @@ from .models import (
     AuthSession,
     Base,
     PasswordResetToken,
+    PausedQuestion,
     RefreshToken,
     UsageEvent,
     User,
@@ -16,6 +17,7 @@ __all__ = [
     "AuthSession",
     "Base",
     "PasswordResetToken",
+    "PausedQuestion",
     "RefreshToken",
     "UsageEvent",
     "User",

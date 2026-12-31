@@ -146,3 +146,18 @@ class UsageEvent(Base):
     # NULL: the model didn't report them.
     input_tokens: Mapped[int | None]
     output_tokens: Mapped[int | None]
+
+
+class PausedQuestion(Base):
+    """A chat question that waits for the user's reply. Its state holds the text of the chat."""
+
+    __tablename__ = "paused_questions"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    chat_id: Mapped[str] = mapped_column(primary_key=True)
+    version: Mapped[str]  # of the code that can read the state
+    state: Mapped[bytes]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(index=True)
