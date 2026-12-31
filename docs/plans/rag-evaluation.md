@@ -1,6 +1,6 @@
 # Plan: RAG evaluation
 
-Status: **Phase 1 built 2026-12-24** on `feat/chunk-size-eval` (results in section 10). Phase 2 started 2026-12-30: scoring one answer, the key facts and the run over all questions (`answer_evaluation.py`, `tools/evaluate_answers.py`) are built, with a first run in section 11. Comparing two runs and an answer baseline are not. Phases 3-4 not built. Written 2026-12-23. Tools decided 2026-12-24
+Status: **Phase 1 built 2026-12-24** on `feat/chunk-size-eval` (results in section 10). **Phase 2 built 2026-12-31** (`answer_evaluation.py`, `tools/evaluate_answers.py`): key facts, citations, a diagnosis per question, `--compare` and an answer baseline (section 11). Phases 3-4 not built. Written 2026-12-23. Tools decided 2026-12-24
 (section 9).
 Builds on: `master` at `80693e4` (queue observability merged).
 Branch: `feat/rag-evaluation`.
@@ -32,7 +32,7 @@ Six rules keep it simple:
 | Retrieval eval | `evaluation.py`: Hit@K and MRR, run by `tools/evaluate.py` | Labels are file names and the index holds 2 files, so a hit is nearly free. The score cannot drop when retrieval gets worse |
 | Golden set | `data/evaluation/questions.json`: 8 questions, all answerable, one file each | No "not in the documents" questions, no multi-part, no cross-document. One question = 12.5 points |
 | CI gate | `tests/test_evaluation.py`: fake models on 2 Markdown fixtures | Right for its job (catches chunking, BM25, RRF and wiring bugs). Keep it; don't turn it into a quality test |
-| Answer eval | None | Nothing checks the answer, its citations, or that it says "not found" when it should |
+| Answer eval | None (built since: section 11) | Nothing checks the answer, its citations, or that it says "not found" when it should |
 | History | The report is printed to stdout | No saved runs, no baseline, no diff: no way to tell whether a change helped |
 
 What the code already gives an eval for free:
@@ -391,3 +391,40 @@ The 7 failures, read by hand:
   a related person is. It has no key fact. Three more passes hold a wrong or misleading sentence: `law-nonbank-limit`,
   `tt39-overdraft-revolving`, `tt39-language`. Key facts only check that the right thing is there, not that nothing wrong is.
   Phase 3 (the judge) is for that.
+
+### The baseline (2026-12-31)
+
+`data/evaluation/answer-baseline.json` is this run, with the diagnosis added by code. For all 7 failures the code names the same
+part as the reading by hand: 4 `retrieval`, 3 `generation`.
+
+```powershell
+uv run --no-sync python tools/evaluate_answers.py --compare data/evaluation/answer-baseline.json
+```
+
+- **It is one repeat.** A question that flips between two runs may be chance: run it again with `--ids <id> --repeats 3`.
+- **A diagnosis is a hint.** `retrieval` means that the first search missed at least one labelled passage. The agent
+  could still have searched again.
+- **`--compare` refuses** a run with other questions or only some of them, before the first question is asked. It prints
+  which settings differ. A different `index_version` is in that list too: then the documents changed, not only the code.
+- **Look at `counts` first.** Calls that failed, on a busy CPU for example, also count as "worse".
+- **First use, 2026-12-31:** `ASK_USER=true` against this baseline. 32 of 39 again, with one question better and one worse:
+  [ADR 0003](../adr/0003-pause-and-resume.md).
+- **It belongs to the two old documents,** so since the next section both baselines are out of date.
+
+### New documents, new labels (2026-12-31)
+
+Commit `8e89c3e` replaced the law PDF and added 11 documents. The new PDF is not only another layout: it has the
+changes of 2025. Checked by comparing the old and the new text around every labelled quote:
+
+| Label | Change |
+|---|---|
+| 22 of the 23 quotes from the law | Only the page number: 1 to 15 pages earlier |
+| `law-zero-interest` | **The answer changed.** Since 15 October 2025 the State Bank decides, not the Prime Minister |
+| `none-deposit-insurance` → `tt05-deposit-limit` | Answered by Thông tư 05/2026: 350 million. Reworded: when a bank goes bankrupt, the Prime Minister may set another limit |
+| `none-cic-history` → `tt15-cic-history` | Answered by Thông tư 15/2023, Điều 13: bad debt information may be given for at most 5 years after it ended |
+| The other 4 "not in the documents" questions | Still no answer in the 13 documents |
+
+Now 35 questions have an answer and 4 don't. With 4, one wrong "not found" is 25 points: add a few before trusting
+`correct_abstention`.
+
+**Next:** ingest the 13 documents, then make both baselines again. Until then `--compare` refuses, because the questions differ.

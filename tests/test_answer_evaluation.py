@@ -22,6 +22,8 @@ from rag_assistant.agent.prompts import (
 from rag_assistant.answer_evaluation import (
     OUTCOMES,
     NoHistory,
+    check_comparable,
+    compare_answer_reports,
     evaluate_answers,
     has_fact,
     score_answer,
@@ -44,6 +46,7 @@ def _item(*quotes: str, facts: tuple = (), kind: str = "single_fact") -> dict:
         "id": "q",
         "type": kind,
         "question": "Một người được nắm giữ bao nhiêu phần trăm cổ phần?",
+        "expected_sources": ["law.pdf"],
         "evidence": [{"source": "law.pdf", "page": 47, "quote": quote} for quote in quotes],
         "must_include": list(facts),
     }
@@ -145,6 +148,14 @@ def test_not_found_is_right_only_when_the_documents_have_no_answer():
 @pytest.mark.parametrize("text", ["Phí là 1.100 đồng.", NO_VALID_CITATION_MESSAGE])
 def test_an_unanswerable_question_needs_exactly_the_not_found_message(text):
     assert not score_answer(_item(kind="unanswerable"), _result(text, OTHER))["passed"]
+
+
+def test_asking_back_is_not_an_answer():
+    asked = AgentResult(answer="Bạn là cá nhân, tối đa 5%?", session_id="s", awaiting_reply=True)
+
+    row = score_answer(_item("là cá nhân", facts=("5%",)), asked)
+
+    assert (row["outcome"], row["passed"]) == ("asked_back", False)
 
 
 def test_every_fixed_reply_has_an_outcome():
@@ -303,3 +314,129 @@ def test_the_percentiles_are_measured_times():
     report = summarize([{**row, "seconds": float(n)} for n in range(20, 0, -1)])
 
     assert (report["seconds_p50"], report["seconds_p95"]) == (10.0, 19.0)
+
+
+# ---------- Search or the model? ----------
+
+
+def test_each_failure_says_whether_search_or_the_model_failed(tmp_path):
+    found = {
+        "person": [PERSON],
+        "both": [PERSON],  # one of its two passages
+        "no-fact": [OTHER],  # passes: a later search found it
+    }
+    answers = {**ANSWERS, "person": _result("Tối đa 7%.", PERSON)}
+
+    report = evaluate_answers(
+        answers.__getitem__, _dataset(tmp_path), search=found.__getitem__
+    )
+
+    assert {row["id"]: row["diagnosis"] for row in report["results"]} == {
+        "person": "generation",
+        "both": "retrieval",
+        "no-fact": "later_search",
+        "none-a": "ok",
+        "none-b": "generation",
+    }
+    assert report["diagnoses"] == {
+        "generation": 2,
+        "retrieval": 1,
+        "later_search": 1,
+        "ok": 1,
+    }
+
+
+def test_search_is_not_blamed_when_a_later_search_found_the_passage(tmp_path):
+    report = evaluate_answers(
+        lambda _: _result("Tối đa 7%.", PERSON),
+        _dataset(tmp_path),
+        ids=["person"],
+        search=lambda _: [OTHER],
+    )
+
+    assert report["results"][0]["diagnosis"] == "generation"
+
+
+def test_a_failed_call_is_not_blamed_on_search_or_the_model(tmp_path):
+    def ask(question: str) -> AgentResult:
+        raise TimeoutError
+
+    report = evaluate_answers(ask, _dataset(tmp_path), ids=["person"], search=lambda _: [])
+
+    assert report["diagnoses"] == {"error": 1}
+
+
+# ---------- Two runs ----------
+
+
+def _report(tmp_path, answers: dict, ids=(), **conditions) -> dict:
+    report = evaluate_answers(answers.__getitem__, _dataset(tmp_path), ids=ids)
+
+    return {**report, "settings": {"chat_model": "a"}, "prompt_hash": "p1", **conditions}
+
+
+def test_a_comparison_names_the_questions_and_settings_that_changed(tmp_path):
+    before = _report(tmp_path, ANSWERS)
+    after = _report(
+        tmp_path,
+        {
+            **ANSWERS,
+            "person": _result("Tối đa 7%.", PERSON),
+            "none-b": _result(NOT_FOUND_MESSAGE),
+        },
+        prompt_hash="p2",
+    )
+
+    changes = compare_answer_reports(before, after)
+
+    assert changes["changed_settings"] == {"prompt_hash": {"before": "p1", "after": "p2"}}
+    assert changes["better"] == {"none-b": {"before": 0.0, "after": 1.0}}
+    assert changes["worse"] == {"person": {"before": 1.0, "after": 0.0}}
+    assert changes["metrics"]["correct_abstention"] == {
+        "before": 0.5,
+        "after": 1.0,
+        "change": 0.5,
+    }
+    # The total hides both changes.
+    assert changes["metrics"]["pass_rate"]["change"] == 0.0
+
+
+def test_a_question_that_passes_less_often_is_worse(tmp_path):
+    before = _report(tmp_path, ANSWERS, ids=["person"])
+    texts = iter(["Tối đa 5%.", "Tối đa 15%."])
+    after = evaluate_answers(
+        lambda _: _result(next(texts), PERSON), _dataset(tmp_path), repeats=2, ids=["person"]
+    )
+
+    assert compare_answer_reports(before, after)["worse"] == {
+        "person": {"before": 1.0, "after": 0.5}
+    }
+
+
+def test_failed_calls_are_shown_and_not_only_as_worse_answers(tmp_path):
+    def timeout(_question: str) -> AgentResult:
+        raise TimeoutError
+
+    before = _report(tmp_path, ANSWERS, ids=["person"])
+    after = evaluate_answers(timeout, _dataset(tmp_path), ids=["person"])
+
+    counts = compare_answer_reports(before, after)["counts"]
+
+    assert counts["outcomes"] == {"before": {"answered": 1}, "after": {"error": 1}}
+
+
+def test_runs_of_different_questions_are_not_compared(tmp_path):
+    report, dataset = _report(tmp_path, ANSWERS), _dataset(tmp_path)
+
+    check_comparable(report, dataset)
+    check_comparable(_report(tmp_path, ANSWERS, ids=["person"]), dataset, ids=["person"])
+
+    with pytest.raises(ValueError, match="different questions"):
+        check_comparable({**report, "dataset_hash": "other"}, dataset)
+
+    with pytest.raises(ValueError, match="only some"):
+        check_comparable(report, dataset, ids=["person"])
+
+    # The retrieval baseline lies next to the answer baseline.
+    with pytest.raises(ValueError, match="not a report"):
+        check_comparable({**report, "results": [{"id": "person", "hit": True}]}, dataset)

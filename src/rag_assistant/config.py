@@ -149,6 +149,10 @@ class Settings:
     # Each API has its own, so neither can sign tokens for the other.
     jwt_secret: str = field(default="", repr=False)
 
+    # The agent may pause and ask the user one question. The paused question,
+    # with its chat history, waits in PostgreSQL for SESSION_TTL_SECONDS.
+    ask_user: bool = False
+
     rate_limit_per_minute: int = 0
     # Per address, for POST /auth/login, /auth/refresh and the password endpoints. 0 = off.
     login_rate_limit_per_minute: int = 10
@@ -193,6 +197,12 @@ class Settings:
         if llm_provider == "bedrock" and not (aws_region and bedrock_model_id):
             raise ValueError("LLM_PROVIDER=bedrock needs AWS_REGION and BEDROCK_MODEL_ID")
 
+        ask_user = _bool_from_env("ASK_USER", False)
+        database_url = os.getenv("DATABASE_URL", "").strip()
+
+        if ask_user and not database_url:
+            raise ValueError("ASK_USER=true needs DATABASE_URL")
+
         if chunk_overlap_words >= chunk_words:
             raise ValueError("CHUNK_OVERLAP_WORDS must be smaller than CHUNK_WORDS")
 
@@ -234,8 +244,9 @@ class Settings:
             ),
             session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
             auth_cache_ttl_seconds=_int_from_env("AUTH_CACHE_TTL_SECONDS", 0, minimum=0),
-            database_url=os.getenv("DATABASE_URL", "").strip(),
+            database_url=database_url,
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
+            ask_user=ask_user,
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             login_rate_limit_per_minute=_int_from_env(
                 "LOGIN_RATE_LIMIT_PER_MINUTE", 10, minimum=0

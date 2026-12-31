@@ -9,6 +9,7 @@ from rag_shared.observability import log_fields
 
 from .agent import AgenticRAG, OllamaChatClient, RedisSessionMemory
 from .agent.bedrock_llm import BedrockChatClient
+from .agent.paused_questions import PausedQuestions
 from .cache import (
     ANSWER_NAMESPACE,
     AUTH_NAMESPACE,
@@ -186,6 +187,11 @@ class Application:
                 self.redis,
                 max_messages=self.settings.max_history_messages,
                 ttl_seconds=self.settings.session_ttl_seconds,
+            ),
+            paused=(
+                PausedQuestions(self.db_engine, self.settings.session_ttl_seconds)
+                if self.settings.ask_user and self.db_engine
+                else None
             ),
         )
 

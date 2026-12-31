@@ -16,11 +16,18 @@ from .agent.prompts import (
     NO_VALID_CITATION_MESSAGE,
     NOT_FOUND_MESSAGE,
 )
-from .evaluation import UNANSWERABLE, is_relevant, load_dataset, normalize_for_match
-from .models import AgentResult, Conversation
+from .evaluation import (
+    UNANSWERABLE,
+    is_relevant,
+    load_dataset,
+    normalize_for_match,
+    score_search,
+)
+from .models import AgentResult, Conversation, RetrievedChunk
 
 ANSWERED = "answered"
 NOT_FOUND = "not_found"
+ASKED_BACK = "asked_back"
 ERROR = "error"
 
 # Every fixed reply of the agent. Any other text is the model's own answer.
@@ -59,7 +66,8 @@ def has_fact(answer: str, fact: str | list[str]) -> bool:
 def score_answer(item: dict[str, Any], result: AgentResult) -> dict[str, Any]:
     """One row of the report: what the answer got right, and whether it passed."""
 
-    outcome = OUTCOMES.get(result.answer, ANSWERED)
+    # The golden questions are complete, so asking back is a failure.
+    outcome = ASKED_BACK if result.awaiting_reply else OUTCOMES.get(result.answer, ANSWERED)
     evidence = item.get("evidence", [])
     facts = item.get("must_include", [])
 
@@ -91,6 +99,26 @@ def score_answer(item: dict[str, Any], result: AgentResult) -> dict[str, Any]:
     }
 
 
+def diagnose(row: dict[str, Any], first_search: dict[str, Any] | None) -> str:
+    """Which part to look at. `first_search` is None when there is no passage to find."""
+
+    if row["outcome"] == ERROR:
+        return ERROR
+
+    if row["passed"]:
+        found_later = first_search is not None and not first_search["hit"]
+        return "later_search" if found_later else "ok"
+
+    missed = (
+        first_search is not None
+        and first_search["evidence_found"] < first_search["evidence_total"]
+        # Cited all the same: a later search found it.
+        and row["passages_cited"] < row["passages_total"]
+    )
+
+    return "retrieval" if missed else "generation"
+
+
 class NoHistory:
     """A chat store that keeps nothing, so no question sees an earlier one."""
 
@@ -104,18 +132,33 @@ class NoHistory:
         return []
 
 
+class NoPauses:
+    """Lets the agent ask back, and forgets the question."""
+
+    def load(self, session_id: str) -> bytes | None:
+        return None
+
+    def save(self, session_id: str, state: bytes) -> None:
+        pass
+
+    def delete(self, session_id: str, state: bytes) -> None:
+        pass
+
+
 def evaluate_answers(
     ask: Callable[[str], AgentResult],
     dataset_path: Path,
     repeats: int = 1,
     ids: Collection[str] = (),
     on_row: Callable[[dict[str, Any]], None] | None = None,
+    search: Callable[[str], list[RetrievedChunk]] | None = None,
 ) -> dict[str, Any]:
     """
     Ask every golden question (or only `ids`) and sum up the scores.
 
     `ask` must use no answer cache and no chat history: a cached answer would
-    be graded again instead of a new one.
+    be graded again instead of a new one. With `search`, the agent's own search,
+    each row also says whether search or the model failed.
     """
 
     examples, dataset_hash = load_dataset(dataset_path)
@@ -123,14 +166,22 @@ def evaluate_answers(
     if unknown := set(ids) - {item["id"] for item in examples}:
         raise ValueError(f"No such question: {', '.join(sorted(unknown))}")
 
+    asked = [item for item in examples if not ids or item["id"] in ids]
+    first_searches = {
+        item["id"]: score_search(item, search(str(item["question"])))
+        for item in asked
+        if search is not None and item.get("type") != UNANSWERABLE
+    }
     rows: list[dict[str, Any]] = []
 
     for _ in range(repeats):
-        for item in examples:
-            if ids and item["id"] not in ids:
-                continue
+        for item in asked:
+            row = _ask_and_score(ask, item)
 
-            rows.append(_ask_and_score(ask, item))
+            if search is not None:
+                row["diagnosis"] = diagnose(row, first_searches.get(item["id"]))
+
+            rows.append(row)
 
             if on_row is not None:
                 on_row(rows[-1])
@@ -168,6 +219,7 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             for kind, count in Counter(row["type"] for row in rows).items()
         },
         "outcomes": dict(Counter(row["outcome"] for row in rows)),
+        "diagnoses": dict(Counter(row["diagnosis"] for row in rows if "diagnosis" in row)),
         "pass_rate": _rate(sum(row["passed"] for row in rows), len(rows)),
         "answer_rate": _rate(
             sum(row["outcome"] == ANSWERED for row in answerable), len(answerable)
@@ -191,6 +243,82 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         # Passed in some repeats and failed in others.
         "flaky": sorted(key for key, results in passed_by_id.items() if len(results) > 1),
     }
+
+
+def check_comparable(
+    before: dict[str, Any], dataset_path: Path, ids: Collection[str] = ()
+) -> None:
+    """ValueError when a run of these questions can't be compared with the report `before`."""
+
+    if not all("passed" in row for row in before.get("results", [{}])):
+        raise ValueError("This is not a report of tools/evaluate_answers.py")
+
+    examples, dataset_hash = load_dataset(dataset_path)
+
+    if before["dataset_hash"] != dataset_hash:
+        raise ValueError("The report used different questions, so its scores cannot be compared")
+
+    asked = {item["id"] for item in examples if not ids or item["id"] in ids}
+
+    if {row["id"] for row in before["results"]} != asked:
+        raise ValueError("One of the runs asked only some of the questions")
+
+
+def compare_answer_reports(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """The settings and scores that changed, and the questions that did better or worse.
+
+    Only for reports of the same questions: see check_comparable().
+    """
+
+    was, now = _pass_shares(before["results"]), _pass_shares(after["results"])
+    old, new = _conditions(before), _conditions(after)
+
+    return {
+        "changed_settings": {
+            name: {"before": old.get(name), "after": new.get(name)}
+            for name in dict.fromkeys((*old, *new))
+            if old.get(name) != new.get(name)
+        },
+        "metrics": {
+            name: {
+                "before": before[name],
+                "after": value,
+                "change": round(value - before[name], 4),
+            }
+            for name, value in after.items()
+            if isinstance(value, float) and isinstance(before.get(name), float)
+        },
+        # Not rates: failed calls must not look like worse answers.
+        "counts": {
+            name: {"before": before.get(name), "after": after[name]}
+            for name in ("outcomes", "diagnoses")
+        },
+        "better": {
+            key: {"before": was[key], "after": now[key]} for key in now if now[key] > was[key]
+        },
+        "worse": {
+            key: {"before": was[key], "after": now[key]} for key in now if now[key] < was[key]
+        },
+    }
+
+
+def _conditions(report: dict[str, Any]) -> dict[str, Any]:
+    """What produced the scores."""
+
+    names = ("prompt_hash", "index_version", "repeats")
+
+    return {**report.get("settings", {}), **{name: report.get(name) for name in names}}
+
+
+def _pass_shares(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Question ID -> the share of its repeats that passed."""
+
+    passes: dict[str, list[bool]] = {}
+
+    for row in rows:
+        passes.setdefault(row["id"], []).append(row["passed"])
+
+    return {key: round(sum(results) / len(results), 4) for key, results in passes.items()}
 
 
 def _ask_and_score(ask: Callable[[str], AgentResult], item: dict[str, Any]) -> dict[str, Any]:

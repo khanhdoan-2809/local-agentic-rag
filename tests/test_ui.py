@@ -43,6 +43,7 @@ class ScriptedAPI:
         self.retry_status = 202
         self.retried_job: dict = {}
         self.paths: list[str] = []
+        self.extra: dict[str, Any] = {}  # more fields of the chat response
 
     def end_login(self) -> None:
         self.tokens.clear()
@@ -130,10 +131,8 @@ class ScriptedAPI:
 
         assert path == "/api/v1/chat"
         self.questions.append((json["message"], json["session_id"]))
-        answer = f"Answer to: {json['message']}"
-        return reply(
-            200, {"answer": answer, "session_id": "chat-1", "sources": [], "activities": []}
-        )
+        body = {"answer": f"Answer to: {json['message']}", "session_id": "chat-1"}
+        return reply(200, {**body, "sources": [], "activities": [], **self.extra})
 
 
 def reply(status: int, body: dict | None = None) -> Any:
@@ -268,6 +267,19 @@ def test_chat_continues_in_the_same_conversation(page, server):
 
     assert shown(page) == ["one", "Answer to: one", "two", "Answer to: two"]
     assert server.questions == [("one", None), ("two", "chat-1")]
+
+
+def test_a_question_from_the_assistant_says_that_it_waits(page, server):
+    log_in(page)
+    server.extra = {"answer": "Bạn là cá nhân hay tổ chức?", "awaiting_reply": True}
+    ask(page, "one")
+
+    assert "tin nhắn tiếp theo là câu trả lời" in page.info[0].value
+
+    server.extra = {}
+    ask(page, "Cá nhân")
+
+    assert server.questions[-1] == ("Cá nhân", "chat-1")
 
 
 @pytest.mark.parametrize("failed", [None, []], ids=["user", "admin"])

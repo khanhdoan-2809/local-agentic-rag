@@ -147,6 +147,14 @@ def search_call(
     )
 
 
+def ask_user_call(question: str) -> FakeMessage:
+    """An LLM reply that wants to ask the user something."""
+    arguments = json.dumps({"question": question})
+    return FakeMessage(
+        tool_calls=[FakeToolCall(id="call_ask", function=FakeFunction("ask_user", arguments))]
+    )
+
+
 def answer(text: str) -> FakeMessage:
     """A final LLM reply with no tool calls."""
     return FakeMessage(content=text)
@@ -247,6 +255,23 @@ class FakeMemory:
             )
             for key in mine[:limit]
         ]
+
+
+class FakePauses:
+    """PausedQuestions without PostgreSQL."""
+
+    def __init__(self) -> None:
+        self.states: dict[str, bytes] = {}
+
+    def load(self, session_id: str) -> bytes | None:
+        return self.states.get(session_id)
+
+    def save(self, session_id: str, state: bytes) -> None:
+        self.states[session_id] = state
+
+    def delete(self, session_id: str, state: bytes) -> None:
+        if self.states.get(session_id) == state:
+            del self.states[session_id]
 
 
 class FakeJobQueue:

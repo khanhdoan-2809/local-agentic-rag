@@ -84,6 +84,7 @@ flowchart TD
 - Small talk ("hi", "tên bạn là gì", "cảm ơn") gets a fixed reply without the LLM. Only an exact whole-message match counts, so "chào bạn, lãi suất vay là bao nhiêu?" still goes to the agent.
 - Every other question is searched first, by the code, with the question itself. The model never decides whether to look at the documents; it can only search again with its own query (up to 3 searches in total, `MAX_AGENT_TOOL_CALLS`).
 - An answer is shown only if it cites a passage that was actually retrieved. Otherwise the user gets a fixed message, such as "Không tìm thấy thông tin này trong tài liệu.", and the model's own words are dropped, so it can't add a guess from general knowledge. Fixed messages are not kept in the chat history, because a small model that sees an earlier "not found" tends to repeat it.
+- The model can also stop and ask you one question, when the answer depends on something only you know. This is off by default: see [Questions back to the user](#questions-back-to-the-user).
 - With no documents ingested, the reply says so and asks you to click **Nạp tài liệu**, without calling the LLM.
 - Hybrid search finds passages by meaning (dense) and by exact words (BM25).
 - The reranker puts the best passages first.
@@ -130,11 +131,12 @@ pyright                                            # type-check
 pytest                                             # run tests
 python tools/evaluate.py                           # check retrieval quality (ingest first)
 python tools/evaluate.py --compare data/evaluation/baseline.json   # what changed since the baseline
+python tools/evaluate_answers.py --compare data/evaluation/answer-baseline.json   # the answers too: 30 minutes or more on a CPU
 ```
 
 `tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`. Part of `tests/test_deploy.py` runs only on Linux. The [admin portal](#admin-portal) has its own tests.
 
-CI runs all the tests on every pull request, with nothing skipped, but not `tools/evaluate.py`: see [CI](#ci).
+CI runs all the tests on every pull request, with nothing skipped, but not `tools/evaluate.py` or `tools/evaluate_answers.py`: see [CI](#ci).
 
 ## Run the API
 
@@ -223,6 +225,31 @@ Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | 
 
 Each user sees only their own chats. A chat leaves the list after `SESSION_TTL_SECONDS` without use.
 
+### Questions back to the user
+
+"How much of a bank's shares may I own?" has one answer for a person and another for a company. With `ASK_USER=true` the model may ask which one, wait, and then answer:
+
+```mermaid
+flowchart TD
+    Q["Question"] --> S["First search"] --> M["Model"]
+    M -->|"calls ask_user"| P["Pause<br/>saved in PostgreSQL"]
+    P --> A["Response: awaiting_reply = true<br/>answer = the question for you"]
+    A --> R["Your next message<br/>same session_id"]
+    R --> S2["Search again<br/>question + reply"] --> M2["Model"] --> E["Answer with sources"]
+```
+
+- **It asks once per question,** in at most 300 characters of plain text: no links, and no question about a password, code or card number. The model's own words reach you here without a citation check, so the code keeps them small.
+- **While it waits, your next message is the reply,** whatever it says. To ask something else, start a new chat.
+- **A pause lives in the table `paused_questions`** for `SESSION_TTL_SECONDS`, so it survives a restart. It holds the text of the question, the chat history and the passages found. It is deleted when the answer is ready. A question that never pauses writes nothing there.
+- **An answer that used a reply is never cached.** It is only right for that reply.
+- **After an update of the graph or of LangGraph, old pauses are dropped,** and the reply is handled as a new question. An expired pause is ignored at once, and deleted when the next question pauses.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ASK_USER` | `false` | `true` needs `DATABASE_URL` and the table `paused_questions`: run [`create-tables.sql`](#user-accounts-database) first |
+
+**Why it is off:** the local `qwen2.5:7b` does not use it. It never asked in 9 tries with unclear questions, and listed every case instead. Amazon Nova Micro is not tested yet. The numbers and the reasons are in [ADR 0003](docs/adr/0003-pause-and-resume.md).
+
 ### API contract
 
 `/api/v1/...` is the contract, written down in [docs/openapi.json](docs/openapi.json), and in [docs/openapi-admin.json](docs/openapi-admin.json) for the [admin API](#admin-api). Errors have one format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)), sent as `application/problem+json`:
@@ -247,7 +274,7 @@ Each user sees only their own chats. A chat leaves the list after `SESSION_TTL_S
 python tools/export_openapi.py
 ```
 
-Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), and [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login.
+Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login, and [ADR 0003](docs/adr/0003-pause-and-resume.md) for questions back to the user.
 
 ### Admin API
 
@@ -405,7 +432,7 @@ It must be the same question: case and extra spaces don't matter, but other word
 
 Why the second rule: an answer given later in a chat may depend on the earlier turns. "Còn quỹ tín dụng nhân dân thì sao?" means something different in every chat, so that answer is kept for its own chat only.
 
-Never cached: "Không tìm thấy thông tin này trong tài liệu." and the other fixed replies (the next try may work), and small talk (already instant).
+Never cached: "Không tìm thấy thông tin này trong tài liệu." and the other fixed replies (the next try may work), small talk (already instant), and an answer that used your [reply to a question](#questions-back-to-the-user).
 
 ### When saved answers stop being used
 
@@ -420,7 +447,7 @@ rag:embedding:v1:<hash of embedding model, text>
 |---|---|
 | Ingest adds, edits or removes a document | Every saved answer misses: the index version is a fingerprint of the indexed chunks |
 | An ingest finishes while a question is being answered | The user gets the answer, but it is not saved: it may mix old and new documents |
-| A chat, embedding or reranker model, a `*_TOP_K`, `RERANK_CANDIDATES`, `MAX_AGENT_TOOL_CALLS`, `MAX_HISTORY_MESSAGES`, the system prompt or the search tool changes | Every saved answer misses |
+| A chat, embedding or reranker model, a `*_TOP_K`, `RERANK_CANDIDATES`, `MAX_AGENT_TOOL_CALLS`, `MAX_HISTORY_MESSAGES`, `ASK_USER`, the system prompt or the tools change | Every saved answer misses |
 | The stored format, or code that shapes answers or vectors, changes | **You raise a version by hand** in [versions.py](src/rag_assistant/cache/versions.py) (`v1` → `v2`). A test fails if the stored format changes without it; other code changes are yours to remember |
 | 7 days pass | The answer expires (`ANSWER_CACHE_TTL_SECONDS`) |
 | Redis reaches 256 MB (in Docker) | Redis removes the least recently used entries |
@@ -1335,6 +1362,7 @@ VALUES (gen_random_uuid(), 'you@example.com', '<the hash>', 'admin');
 | `refresh_tokens`, `password_reset_tokens` | Only the hashes of the tokens and one-time codes |
 | `audit_logs` | What admins did. Never a password, hash or token |
 | `usage_events` | One row per chat: model, outcome, cache hit, LLM calls, tokens. Never the question or the answer |
+| `paused_questions` | Only with `ASK_USER=true`: questions that [wait for a reply](#questions-back-to-the-user). The one table with chat text, for `SESSION_TTL_SECONDS` |
 
 Each part of the app logs in as its own database user:
 
@@ -1342,7 +1370,7 @@ Each part of the app logs in as its own database user:
 |---|---|---|
 | `rag_owner` | You, by hand | Everything: it owns the tables |
 | `rag_admin` | The [admin API](#admin-api) and `local-rag-admin` | Read, add and change `users`; manage logins and one-time codes; read and add to `audit_logs`; read `usage_events` |
-| `rag_chat` | The chat API | Read `users` and note logins and failures there; manage logins; add to `audit_logs` and `usage_events`, but not read them |
+| `rag_chat` | The chat API | Read `users` and note logins and failures there; manage logins; add to `audit_logs` and `usage_events`, but not read them; everything in `paused_questions`, which `rag_admin` can't read |
 
 - **Nobody but `rag_owner` can change or delete an audit row.**
 - **`rag_chat` can't write a role or a password.** For passwords it may call two functions in the database, which check the request themselves. `use_password_token` needs a valid one-time code. `change_user_password` needs the current password's hash, and only works for role `user`. So someone who takes over the chat server could change the password of a normal user, but never an admin's. They could still write a login of their own into the database: that opens the portal only from an allowed IP address.
@@ -1380,9 +1408,10 @@ src/rag_assistant/  # USER project
 ├── models.py       # Data types (chunks, sources, results)
 ├── interfaces.py   # Protocols: ChatClient, Embedder, Reranker, DocumentStore, Retriever, SessionStore
 ├── evaluation.py   # Retrieval eval (Hit@K, Recall@K, MRR), comparing runs
+├── answer_evaluation.py  # Answer eval: key facts, citations, which part failed, comparing runs
 ├── ingestion/      # Load files, chunk, embed, store
 ├── retrieval/      # Embeddings, ChromaDB, BM25, rerank, hybrid search, index sync between processes
-├── agent/          # Agent loop (a LangGraph graph), prompts, citation checks, tool calling, Ollama client, chat memory in Redis, small talk
+├── agent/          # Agent loop (a LangGraph graph), prompts, citation checks, tool calling, Ollama client, chat memory in Redis, small talk, paused questions
 ├── cache/          # Caching in Redis
 ├── jobs/           # Ingest job queue in Redis, dead-letter list, the ingest worker, queue stats sampler
 └── security/       # Rate limiting, concurrent-chat limit
@@ -1396,12 +1425,12 @@ src/rag_shared/     # Used by both
 └── interfaces.py   # Protocol: Cache
 ui/                 # Streamlit chat page (own Dockerfile)
 admin-ui/           # Admin portal: React app, its tests, and Caddy, which serves it (own Dockerfile)
-tools/              # Dev tools: chroma_browser.py (index browser), evaluate.py (retrieval eval), load_test.py, stub_server.py, export_openapi.py
+tools/              # Dev tools: chroma_browser.py (index browser), evaluate.py (retrieval eval), evaluate_answers.py (answer eval), load_test.py, stub_server.py, export_openapi.py
 docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
 docs/adr/           # Why we decided things
 data/
 ├── documents/      # Your files
-├── evaluation/     # Test questions for tools/evaluate.py
+├── evaluation/     # Test questions, and the baselines of both evals
 └── chroma/         # Local vector database
 monitoring/         # Prometheus (+ alerts.yml), Loki, Alloy and Grafana configs + dashboard
 infra/              # Terraform: EC2 server, IAM roles, security group, GitHub OIDC, admin server, RDS
@@ -1414,7 +1443,8 @@ docs/images/        # Screenshots for this README
 - Models download once (when the API or the worker first needs them), then run locally.
 - If you change the embedding model, use a new `CHROMA_COLLECTION` and re-ingest.
 - Chat history is in Redis: kept across restarts, deleted after `SESSION_TTL_SECONDS` unused. The BM25 index is rebuilt from Chroma at startup and after every ingest.
-- `tools/evaluate.py` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 33 scored questions is worth 3 points, so don't trust small changes.
+- `tools/evaluate.py` measures retrieval (Hit@K, Recall@K, MRR), not answer correctness. A hit means a retrieved chunk contains the labelled quote, not just that the file is right. Each of the 35 scored questions is worth 3 points, so don't trust small changes.
+- `tools/evaluate_answers.py` asks the real chat model all 39 questions and checks the key facts, the citations and the "not found" answers. For every failure it says whether search missed the passage (`retrieval`) or the model used it wrongly (`generation`). It can't see a wrong sentence next to a right one: read the answers too. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#11-first-answer-run-phase-2-2026-12-30).
 - `tools/compare_chunking.py` compares chunking settings, each in its own temporary index. Results: [docs/plans/rag-evaluation.md](docs/plans/rag-evaluation.md#10-chunking-results-2026-12-24).
 - The sample loan and API documents are fictional.
 - CI (GitHub Actions) runs lint, type-check, `pytest`, the portal's tests, Docker builds and Terraform checks: see [CI](#ci).

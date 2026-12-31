@@ -94,12 +94,12 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 12,
+        "page": 11,
         "quote": "không được tiết lộ thông tin khách hàng"
       },
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 12,
+        "page": 11,
         "quote": "không được cung cấp thông tin khách hàng"
       }
     ],
@@ -123,12 +123,12 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 16,
+        "page": 14,
         "quote": "phải duy trì giá trị thực"
       },
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 16,
+        "page": 14,
         "quote": "cộng lợi nhuận lũy kế chưa phân phối"
       }
     ],
@@ -158,7 +158,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 96,
+        "page": 83,
         "quote": "13% vốn tự có đối với một khách hàng"
       }
     ],
@@ -177,7 +177,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 138,
+        "page": 124,
         "quote": "Chi phí bảo quản tài sản bảo đảm"
       }
     ],
@@ -375,7 +375,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 47,
+        "page": 40,
         "quote": "Một cổ đông là cá nhân không được sở hữu"
       }
     ],
@@ -394,7 +394,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 19,
+        "page": 16,
         "quote": "Trong thời hạn 180 ngày kể từ ngày nhận đủ"
       }
     ],
@@ -413,7 +413,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 37,
+        "page": 32,
         "quote": "kiểm soát của ngân hàng thương mại có tối thiểu 05"
       }
     ],
@@ -435,7 +435,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 98,
+        "page": 85,
         "quote": "Tỷ lệ an toàn vốn tối thiểu 08%"
       }
     ],
@@ -454,7 +454,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 99,
+        "page": 85,
         "quote": "là bất động sản, tổ chức tín dụng phải bán"
       }
     ],
@@ -473,7 +473,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 107,
+        "page": 92,
         "quote": "phải công khai các báo cáo tài chính theo quy định"
       }
     ],
@@ -492,7 +492,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 13,
+        "page": 12,
         "quote": "việc bán sản phẩm bảo hiểm không bắt buộc"
       }
     ]
@@ -508,12 +508,15 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 136,
-        "quote": "khoản vay có lãi suất là 0%/năm"
+        "page": 119,
+        "quote": "vay đặc biệt của Ngân hàng Nhà nước là 0%/năm"
       }
     ],
     "must_include": [
-      "Thủ tướng"
+      [
+        "Ngân hàng Nhà nước",
+        "NHNN"
+      ]
     ]
   },
   {
@@ -527,7 +530,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 96,
+        "page": 83,
         "quote": "15% vốn tự có của tổ chức tín dụng phi ngân hàng"
       }
     ],
@@ -546,7 +549,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 142,
+        "page": 128,
         "quote": "có hiệu lực thi hành từ ngày 01 tháng 7 năm 2024"
       }
     ],
@@ -569,7 +572,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 81,
+        "page": 69,
         "quote": "là môi trường thử nghiệm việc ứng dụng công nghệ"
       }
     ],
@@ -620,12 +623,12 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 47,
+        "page": 40,
         "quote": "Một cổ đông là tổ chức không được sở hữu"
       },
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 47,
+        "page": 40,
         "quote": "vượt quá 15% vốn điều lệ của một tổ chức tín dụng"
       }
     ],
@@ -646,7 +649,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 80,
+        "page": 68,
         "quote": "thu hồi nợ trước hạn khi phát hiện khách hàng"
       },
       {
@@ -690,7 +693,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 80,
+        "page": 68,
         "quote": "thỏa thuận về việc áp dụng hoặc không áp dụng biện pháp bảo đảm"
       },
       {
@@ -720,7 +723,7 @@
     "evidence": [
       {
         "source": "luat-cac-to-chuc-tin-dung-2024-hop-nhat.pdf",
-        "page": 80,
+        "page": 68,
         "quote": "giữa khâu thẩm định và quyết định cấp tín dụng"
       },
       {
@@ -762,20 +765,45 @@
     "evidence": []
   },
   {
-    "id": "none-deposit-insurance",
-    "type": "unanswerable",
+    "id": "tt05-deposit-limit",
+    "type": "single_fact",
     "origin": "synthetic",
-    "question": "Ngân hàng phá sản thì tôi được bảo hiểm tiền gửi trả tối đa bao nhiêu triệu đồng?",
-    "expected_sources": [],
-    "evidence": []
+    "question": "Bảo hiểm tiền gửi trả tối đa bao nhiêu triệu đồng cho một người gửi tiền tại một ngân hàng?",
+    "expected_sources": [
+      "thong-tu-05-2026-han-muc-bao-hiem-tien-gui.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-05-2026-han-muc-bao-hiem-tien-gui.pdf",
+        "page": 1,
+        "quote": "khi phát sinh nghĩa vụ trả tiền bảo hiểm là 350.000.000 đồng"
+      }
+    ],
+    "must_include": [
+      [
+        "350 triệu",
+        "350.000.000"
+      ]
+    ]
   },
   {
-    "id": "none-cic-history",
-    "type": "unanswerable",
+    "id": "tt15-cic-history",
+    "type": "single_fact",
     "origin": "synthetic",
     "question": "Nợ xấu trên CIC bao nhiêu năm thì được xóa?",
-    "expected_sources": [],
-    "evidence": []
+    "expected_sources": [
+      "thong-tu-15-2023-thong-tin-tin-dung-hop-nhat-2026.pdf"
+    ],
+    "evidence": [
+      {
+        "source": "thong-tu-15-2023-thong-tin-tin-dung-hop-nhat-2026.pdf",
+        "page": 7,
+        "quote": "chỉ được cung cấp trong thời gian tối đa 05 năm"
+      }
+    ],
+    "must_include": [
+      "5 năm"
+    ]
   },
   {
     "id": "none-atm-fee",

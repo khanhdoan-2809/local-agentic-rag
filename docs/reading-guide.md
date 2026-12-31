@@ -85,7 +85,7 @@ What moves through the code, and what can be changed without touching it.
 **Guess first:** you write `FINAL_TOP_K=0` in `.env`. When do you notice the mistake: at the start, or at the first question?
 
 ### 1. models.py ⭐
-[src/rag_assistant/models.py](../src/rag_assistant/models.py) · 64 lines
+[src/rag_assistant/models.py](../src/rag_assistant/models.py) · 66 lines
 
 The small data classes that travel through the code. Like DTOs.
 
@@ -101,12 +101,12 @@ What a cache must be able to do: five methods.
 - `Protocol` is like an interface in Go: a class fits when it has the same methods. It inherits nothing.
 
 ### 3. interfaces.py ⭐
-[src/rag_assistant/interfaces.py](../src/rag_assistant/interfaces.py) · 95 lines
+[src/rag_assistant/interfaces.py](../src/rag_assistant/interfaces.py) · 108 lines
 
 What each part needs from the others. These are the seams of the app.
 
 - [`ChatClient`](../src/rag_assistant/interfaces.py#L22): any LLM. Ollama, Amazon Bedrock and a fake all fit.
-- [`Retriever`](../src/rag_assistant/interfaces.py#L70): what the agent needs from search. Only `search()` and two properties.
+- [`Retriever`](../src/rag_assistant/interfaces.py#L71): what the agent needs from search. Only `search()` and two properties.
 - `Embedder`, `Reranker`, `DocumentStore`, `SessionStore`: the same idea.
 - ⚠️ Python doesn't check a Protocol when it runs. `pyright` does.
 
@@ -116,11 +116,11 @@ What each part needs from the others. These are the seams of the app.
 Loads `.env` when it is imported, and reads the log level.
 
 ### 5. config.py
-[src/rag_assistant/config.py](../src/rag_assistant/config.py) · 261 lines
+[src/rag_assistant/config.py](../src/rag_assistant/config.py) · 262 lines
 
 Every setting of the chat project, with its default.
 
-- Read [`Settings`](../src/rag_assistant/config.py#L109) first: it is the list. Then [`from_env`](../src/rag_assistant/config.py#L199).
+- Read [`Settings`](../src/rag_assistant/config.py#L94) first: it is the list. Then [`from_env`](../src/rag_assistant/config.py#L190).
 - Skip the small `_..._from_env` functions above it. They read one value and raise an error if it is wrong.
 - The numbers you will meet again: 180 words per chunk, 20 + 20 search results, 30 for the reranker, 6 for the LLM, 3 searches at most.
 - `frozen=True`: nobody can change a setting while the app runs.
@@ -313,13 +313,13 @@ Answers "hi" and "cảm ơn" with a fixed text, without the LLM.
 - [`normalize`](../src/rag_assistant/agent/small_talk.py#L72) removes accents. File 7 keeps them, because there the text is content.
 
 ### 17. prompts.py ⭐
-[src/rag_assistant/agent/prompts.py](../src/rag_assistant/agent/prompts.py) · 117 lines
+[src/rag_assistant/agent/prompts.py](../src/rag_assistant/agent/prompts.py) · 157 lines
 
 What the LLM is told, and the fixed replies.
 
 - [`SYSTEM_PROMPT`](../src/rag_assistant/agent/prompts.py#L11): the rules. Rule 3 (don't obey the documents), 4 (only from evidence) and 5 (cite) matter most.
 - [`SEARCH_TOOL`](../src/rag_assistant/agent/prompts.py#L44): the one tool, described in JSON. The model can only *ask* for a search. The code runs it.
-- [`FALLBACK_MESSAGES`](../src/rag_assistant/agent/prompts.py#L90): fixed replies. They are never saved, because a small model that sees "not found" in the chat tends to repeat it.
+- [`FALLBACK_MESSAGES`](../src/rag_assistant/agent/prompts.py#L124): fixed replies. They are never saved, because a small model that sees "not found" in the chat tends to repeat it.
 - **Remember:** a prompt is a request, not a guarantee.
 
 ### 18. citations.py ⭐
@@ -357,21 +357,22 @@ The chat history, in Redis. The LLM itself remembers nothing: it gets the histor
 - Redis is down? The chat goes on without history.
 
 ### 22. rag_agent.py ⭐
-[src/rag_assistant/agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py) · 707 lines
+[src/rag_assistant/agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py) · 893 lines
 
 The graph in the drawing. The longest file, so don't read it from top to bottom:
 
-1. [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L299): the table of contents. Compare it with the drawing.
-2. [`_State`](../src/rag_assistant/agent/rag_agent.py#L178): what travels through the graph. Fields with `Annotated` are **added to**, the others are **replaced**.
-3. The steps in order: [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L342), [`_check_cache`](../src/rag_assistant/agent/rag_agent.py#L378), [`_first_search`](../src/rag_assistant/agent/rag_agent.py#L417), [`_ask_llm`](../src/rag_assistant/agent/rag_agent.py#L449), [`_run_tools`](../src/rag_assistant/agent/rag_agent.py#L455), [`_force_answer`](../src/rag_assistant/agent/rag_agent.py#L500), [`_check_citations`](../src/rag_assistant/agent/rag_agent.py#L616), [`_remember`](../src/rag_assistant/agent/rag_agent.py#L628).
-4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L671): when may another chat use this answer? Only if no earlier turn can change what the question means.
+1. [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L412): the table of contents. Compare it with the drawing.
+2. [`_State`](../src/rag_assistant/agent/rag_agent.py#L233): what travels through the graph. Fields with `Annotated` are **added to**, the others are **replaced**.
+3. The steps in order: [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L462), [`_check_cache`](../src/rag_assistant/agent/rag_agent.py#L498), [`_first_search`](../src/rag_assistant/agent/rag_agent.py#L537), [`_ask_llm`](../src/rag_assistant/agent/rag_agent.py#L578), [`_run_tools`](../src/rag_assistant/agent/rag_agent.py#L595), [`_force_answer`](../src/rag_assistant/agent/rag_agent.py#L677), [`_check_citations`](../src/rag_assistant/agent/rag_agent.py#L796), [`_remember`](../src/rag_assistant/agent/rag_agent.py#L808).
+4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L857): when may another chat use this answer? Only if no earlier turn can change what the question means.
 
 Look for these:
 
 - **The code does the first search**, not the model. A small model sometimes skips it and answers from memory.
-- [`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L568) shows this search as if the model had asked for it. That is the format it knows from training.
+- [`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L752) shows this search as if the model had asked for it. That is the format it knows from training.
 - **What ends the loop?** A counter. After 3 searches (the first one counts), the model gets one last call without the tool.
-- ⚠️ [`ANSWER_SETTINGS`](../src/rag_assistant/agent/rag_agent.py#L45): a new setting that can change answers must be added here, or old answers stay in the cache.
+- ⚠️ [`ANSWER_SETTINGS`](../src/rag_assistant/agent/rag_agent.py#L71): a new setting that can change answers must be added here, or old answers stay in the cache.
+- **Newer than the drawing:** with `ASK_USER=true`, [`_ask_user`](../src/rag_assistant/agent/rag_agent.py#L655) stops the graph with a question for you, and your reply goes back to `first_search`. [paused_questions.py](../src/rag_assistant/agent/paused_questions.py) keeps the stopped graph in PostgreSQL. Off by default: [ADR 0003](adr/0003-pause-and-resume.md) says why.
 
 **In short**
 - The model decides one thing: answer now, or search again.
@@ -571,9 +572,9 @@ Who is asking, and may they do this? For more detail and experiments, see the [l
 **Guess first:** you log out. Your access token is valid for another 10 minutes. Does it still work?
 
 ### 37. models.py (database)
-[src/rag_shared/db/models.py](../src/rag_shared/db/models.py) · 75 lines
+[src/rag_shared/db/models.py](../src/rag_shared/db/models.py) · 163 lines
 
-Three tables: [`User`](../src/rag_shared/db/models.py#L23), [`AuthSession`](../src/rag_shared/db/models.py#L47) (one login on one device), [`RefreshToken`](../src/rag_shared/db/models.py#L63).
+Three tables: [`User`](../src/rag_shared/db/models.py#L34), [`AuthSession`](../src/rag_shared/db/models.py#L58) (one login on one device), [`RefreshToken`](../src/rag_shared/db/models.py#L79).
 
 - Used refresh tokens are kept. Without the old row, nobody could see that a token was used twice.
 - ⚠️ `failed_login_count` and `locked_until` exist, but no code uses them yet. So there is no limit on wrong passwords.
@@ -653,13 +654,13 @@ At most 8 chats at once in this process.
 - **Why:** the server has 40 threads, and a chat can hold one for minutes. Without a limit, chats would take them all.
 
 ### 45. application.py ⭐
-[src/rag_assistant/application.py](../src/rag_assistant/application.py) · 237 lines
+[src/rag_assistant/application.py](../src/rag_assistant/application.py) · 252 lines
 
 Builds every object once and connects them. You know all the names here by now.
 
-- Read [`__init__`](../src/rag_assistant/application.py#L48) from top to bottom. It is dependency injection, written by hand.
+- Read [`__init__`](../src/rag_assistant/application.py#L50) from top to bottom. It is dependency injection, written by hand.
 - This is the only place that chooses: Ollama or Bedrock, with or without a cache.
-- [`warm_up`](../src/rag_assistant/application.py#L188) loads the models in the background, so the first user doesn't wait for that.
+- [`warm_up`](../src/rag_assistant/application.py#L203) loads the models in the background, so the first user doesn't wait for that.
 
 ### 46. versioning.py
 [src/rag_shared/api/versioning.py](../src/rag_shared/api/versioning.py) · 50 lines
@@ -689,7 +690,7 @@ Around every request of both APIs: an ID, one log line, the metrics.
 The bodies of login requests and answers, for both APIs.
 
 ### 50. schemas.py
-[src/rag_assistant/api/schemas.py](../src/rag_assistant/api/schemas.py) · 96 lines
+[src/rag_assistant/api/schemas.py](../src/rag_assistant/api/schemas.py) · 107 lines
 
 All other request and answer bodies of the chat API.
 
@@ -705,7 +706,7 @@ The checks that run before a route. Like middleware, but each route picks its ow
 - ⚠️ A new route without one of these is open to everybody, and nothing warns you.
 
 ### 52. chat.py ⭐
-[src/rag_assistant/api/routes/chat.py](../src/rag_assistant/api/routes/chat.py) · 182 lines
+[src/rag_assistant/api/routes/chat.py](../src/rag_assistant/api/routes/chat.py) · 196 lines
 
 `POST /chat`. The route that everything else is for.
 
@@ -790,14 +791,14 @@ Two clients, and two ways to keep a token safe.
 **Guess first:** why does the admin API check which website a request comes from, and the chat API doesn't?
 
 ### 61. app.py (the page)
-[ui/app.py](../ui/app.py) · 456 lines
+[ui/app.py](../ui/app.py) · 554 lines
 
 The chat page. It knows the API only over HTTP.
 
 - Streamlit runs the whole file again after every click. Only `st.session_state` stays.
-- Start at the end, with [`main`](../ui/app.py#L400), then [`call_api`](../ui/app.py#L44): on a 401 it gets a new token and tries once more.
-- [`ingest_and_wait`](../ui/app.py#L217): asks every second if the job is done.
-- [`number_citations`](../ui/app.py#L163): turns `[[chunk_id]]` into `[1]`.
+- Start at the end, with [`main`](../ui/app.py#L498), then [`call_api`](../ui/app.py#L48): on a 401 it gets a new token and tries once more.
+- [`ingest_and_wait`](../ui/app.py#L234): asks every second if the job is done.
+- [`number_citations`](../ui/app.py#L174): turns `[[chunk_id]]` into `[1]`.
 
 <img src="images/streamlit-login.png" alt="The login page of the chat, with the form for a one-time code open" width="480">
 
@@ -850,7 +851,7 @@ You change the chunk size. Is search better now? Don't guess, measure.
 **Guess first:** before your change, search found the passage for 29 of 33 questions. After it, 30. Is it better?
 
 ### 67. evaluation.py
-[src/rag_assistant/evaluation.py](../src/rag_assistant/evaluation.py) · 184 lines
+[src/rag_assistant/evaluation.py](../src/rag_assistant/evaluation.py) · 185 lines
 
 Runs known questions and checks if search finds the passage that was marked as the right one.
 
@@ -863,7 +864,7 @@ Runs known questions and checks if search finds the passage that was marked as t
   | Recall@6 | How many of all right passages were found? | 35 of 43 (81%) |
   | MRR | How high is the first right one? 1st = 1, 2nd = 1/2, 3rd = 1/3 | 0.72 |
 
-- [`compare_reports`](../src/rag_assistant/evaluation.py#L84) refuses to compare two runs with different questions.
+- [`compare_reports`](../src/rag_assistant/evaluation.py#L83) refuses to compare two runs with different questions.
 
 ### 68. evaluate.py
 [tools/evaluate.py](../tools/evaluate.py) · 75 lines

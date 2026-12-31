@@ -54,6 +54,11 @@ class SourceResponse(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     session_id: str = Field(description="Send it back to continue the conversation")
+    awaiting_reply: bool = Field(
+        default=False,
+        description="True when `answer` is a question to the user: the next message with "
+        "this session_id is taken as the reply",
+    )
     activities: list[ActivityResponse]
     sources: list[SourceResponse]
 
