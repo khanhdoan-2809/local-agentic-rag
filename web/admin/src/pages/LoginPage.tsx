@@ -5,6 +5,7 @@ import { Link, useLocation } from "react-router";
 
 import { done } from "@/api/client";
 import { ErrorMessage } from "@/components/ErrorMessage";
+import { PasswordField } from "@/components/PasswordField";
 import { email } from "@/lib/forms";
 import { logIn } from "@shared/api/login";
 import { Field } from "@shared/components/Field";
@@ -44,9 +45,8 @@ export function LoginPage() {
           error={errors.email?.message}
           {...form.register("email")}
         />
-        <Field
+        <PasswordField
           label="Password"
-          type="password"
           autoComplete="current-password"
           error={errors.password?.message}
           {...form.register("password")}

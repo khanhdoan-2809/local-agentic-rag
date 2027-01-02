@@ -4,8 +4,8 @@ import { useForm } from "react-hook-form";
 
 import { ApiError, api, read } from "@/api/client";
 import { ErrorMessage } from "@/components/ErrorMessage";
+import { PasswordField } from "@/components/PasswordField";
 import { PASSWORD_HINT, newPassword, showFieldErrors } from "@/lib/forms";
-import { Field } from "@shared/components/Field";
 import { Button } from "@shared/components/ui/button";
 import { Dialog, DialogFooter } from "@shared/components/ui/dialog";
 import { z } from "@shared/lib/zod";
@@ -55,16 +55,14 @@ export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Change password" onClose={onClose} closable={!isSubmitting}>
       <form onSubmit={submit} noValidate className="grid gap-4">
-        <Field
+        <PasswordField
           label="Current password"
-          type="password"
           autoComplete="current-password"
           error={errors.current_password?.message}
           {...form.register("current_password")}
         />
-        <Field
+        <PasswordField
           label="New password"
-          type="password"
           autoComplete="new-password"
           hint={PASSWORD_HINT}
           error={errors.new_password?.message}

@@ -4,6 +4,7 @@ import { Link } from "react-router";
 
 import { type Schemas, api, read } from "@/api/client";
 import type { paths } from "@/api/schema";
+import { ClearFilters } from "@/components/ClearFilters";
 import { PageTitle } from "@/components/Layout";
 import { NewUserDialog } from "@/components/NewUserDialog";
 import { PagedTable } from "@/components/PagedTable";
@@ -14,6 +15,7 @@ import { formatDateTime } from "@/lib/format";
 import { useFilters } from "@/lib/useFilters";
 import { Button } from "@shared/components/ui/button";
 import { Card } from "@shared/components/ui/card";
+import { Icon } from "@shared/components/ui/icons";
 import { Input, NativeSelect } from "@shared/components/ui/input";
 
 type Query = NonNullable<paths["/api/v1/admin/users"]["get"]["parameters"]["query"]>;
@@ -49,7 +51,7 @@ export function UsersPage() {
           className="hover:text-foreground"
           onClick={() => filters.set({ sort: down ? column : `-${column}` })}
         >
-          {label} {down ? "↓" : up ? "↑" : ""}
+          {label} <span aria-hidden="true">{down ? "↓" : up ? "↑" : "↕"}</span>
         </button>
       </Th>
     );
@@ -57,14 +59,21 @@ export function UsersPage() {
 
   return (
     <>
-      <PageTitle actions={<Button onClick={() => setAdding(true)}>New user</Button>}>
+      <PageTitle
+        actions={
+          <Button onClick={() => setAdding(true)}>
+            <Icon name="plus" />
+            New user
+          </Button>
+        }
+      >
         Users
       </PageTitle>
       <Card>
         <div className="mb-3 flex flex-wrap items-end gap-3">
           <form
             role="search"
-            className="flex gap-2"
+            className="flex w-full gap-2 sm:w-auto"
             onSubmit={(event) => {
               event.preventDefault();
               filters.set({ q: String(new FormData(event.currentTarget).get("q")).trim() });
@@ -78,7 +87,7 @@ export function UsersPage() {
               placeholder="Email or name"
               maxLength={200}
               defaultValue={query.q ?? ""}
-              className="w-64"
+              className="sm:w-64"
             />
             <Button type="submit" variant="outline">
               Search
@@ -102,6 +111,7 @@ export function UsersPage() {
             <option value="true">Active</option>
             <option value="false">Disabled</option>
           </NativeSelect>
+          <ClearFilters filters={filters} names={["q", "role", "is_active"]} />
         </div>
         <PagedTable
           label="Users"

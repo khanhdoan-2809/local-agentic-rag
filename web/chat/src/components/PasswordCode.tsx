@@ -4,6 +4,7 @@ import { useForm } from "react-hook-form";
 
 import { ApiError, api, read } from "@/api/client";
 import { ErrorMessage } from "@/components/ErrorMessage";
+import { PasswordField } from "@/components/PasswordField";
 import { PASSWORD_RULE, newPassword } from "@/lib/forms";
 import { Field } from "@shared/components/Field";
 import { Button } from "@shared/components/ui/button";
@@ -56,9 +57,8 @@ export function PasswordCode() {
           error={errors.token?.message}
           {...form.register("token")}
         />
-        <Field
+        <PasswordField
           label="Mật khẩu mới"
-          type="password"
           autoComplete="new-password"
           hint={PASSWORD_RULE}
           error={errors.new_password?.message}

@@ -20,8 +20,8 @@ test.beforeEach(({ page }) => {
 test.afterEach(() => expect(problems).toEqual([]));
 
 async function logIn(page: Page, email = AN, password = PASSWORD) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
 }
 
@@ -29,6 +29,12 @@ async function open(page: Page, path = "/") {
   await page.goto(path);
   await logIn(page);
   await expect(page.getByRole("navigation")).toBeVisible();
+}
+
+/** Opens the account menu first. */
+async function inAccountMenu(page: Page, name: string) {
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByRole("button", { name }).click();
 }
 
 const dialog = (page: Page) => page.getByRole("dialog");
@@ -71,7 +77,9 @@ test("the life of an account, and its audit trail", async ({ page, browser }) =>
   await expect(dialog(page)).toContainText("This ends 1 active session.");
   await dialog(page).getByRole("button", { name: "Disable" }).click();
   await expect(dialog(page)).toBeHidden();
+  await expect(page.getByRole("status")).toContainText("User disabled");
   await expect(row(page, "Portal")).toContainText("Disabled");
+  await expect(row(page, "Portal")).toContainText("Chrome on ");
 
   // Bình's very next click ends on the login page, and the password doesn't help.
   await binh.getByRole("link", { name: "Audit log" }).click();
@@ -114,7 +122,7 @@ test("two tabs that refresh together stay logged in", async ({ page, context }) 
   await expect(page.getByRole("heading", { name: "Users" })).toBeVisible();
 
   // Logging out in one tab ends the other at its next call.
-  await page.getByRole("button", { name: "Log out" }).click();
+  await inAccountMenu(page, "Log out");
   await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
   await other.getByRole("link", { name: "Users" }).click();
   await expect(other.getByRole("button", { name: "Log in" })).toBeVisible();
@@ -157,6 +165,36 @@ test("finding users", async ({ page }) => {
   await expect(page.getByText("No users match.")).toBeVisible();
   await page.goBack();
   await expect(row(page, "dung@example.com")).toBeVisible();
+
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(row(page, AN)).toBeVisible();
+  await expect(page.getByLabel("Email or name")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Clear filters" })).toBeHidden();
+
+  await page.getByRole("link", { name: "dung@example.com" }).click();
+  await expect(page).toHaveTitle("dung@example.com · Admin portal");
+  await expect(page.getByRole("main")).toBeFocused();
+  await page.getByRole("link", { name: "All users" }).click();
+  await expect(page).toHaveTitle("Users · Admin portal");
+});
+
+test("no page is wider than a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await open(page, "/audit-log");
+  const tooWide = ({ scrollWidth, clientWidth }: Element) => scrollWidth > clientWidth;
+  const fits = async () => expect(await page.locator("html").evaluate(tooWide)).toBe(false);
+
+  await expect(page.getByLabel("Action")).toBeVisible();
+  await fits();
+  await page.getByRole("link", { name: "Usage" }).click();
+  await expect(page.getByRole("figure")).toBeVisible();
+  await fits();
+  await page.getByRole("link", { name: "Users" }).click();
+  await expect(row(page, AN)).toBeVisible();
+  await fits();
+  await page.getByRole("link", { name: AN }).click();
+  await expect(page.getByRole("table", { name: "Sessions" })).toBeVisible();
+  await fits();
 });
 
 test("the last admin can't lock themselves out", async ({ page }) => {
@@ -195,13 +233,17 @@ test("usage", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Show everyone" })).toBeVisible();
   await page.getByText("Show as a table").click();
   await expect(page.getByRole("row")).toHaveCount(31);
+
+  await expect(page.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "7 days" }).click();
+  await expect(page.getByRole("row")).toHaveCount(8);
 });
 
 test("changing your own password", async ({ page }) => {
   await open(page);
 
   const change = async (current: string, next: string) => {
-    await page.getByRole("button", { name: "Change password" }).first().click();
+    await inAccountMenu(page, "Change password");
     await dialog(page).getByLabel("Current password").fill(current);
     await dialog(page).getByLabel("New password").fill(next);
     await dialog(page).getByRole("button", { name: "Change password" }).click();
@@ -214,6 +256,7 @@ test("changing your own password", async ({ page }) => {
   await change(PASSWORD, NEW_PASSWORD);
   await expect(dialog(page)).toContainText("Password changed");
   await dialog(page).getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("button", { name: "Account" })).toBeFocused();
   await change(NEW_PASSWORD, PASSWORD);
   await expect(dialog(page)).toContainText("Password changed");
 });

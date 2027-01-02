@@ -48,6 +48,13 @@
   :focus-visible {
     @apply outline-ring outline-2 outline-offset-2;
   }
+  /* Nothing moves sideways when the scrollbar comes or goes. */
+  html {
+    scrollbar-gutter: stable;
+  }
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
   dialog::backdrop {
     background: rgb(0 0 0 / 0.45);
   }

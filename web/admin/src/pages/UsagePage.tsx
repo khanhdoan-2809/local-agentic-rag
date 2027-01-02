@@ -8,8 +8,9 @@ import { PageTitle } from "@/components/Layout";
 import { Loading } from "@/components/PagedTable";
 import { UserFilter } from "@/components/UserFilter";
 import { Table, Td, Th } from "@/components/ui/table";
-import { formatDay, formatNumber, formatShort, plural } from "@/lib/format";
-import { useFilters } from "@/lib/useFilters";
+import { firstOfLastDays, formatDay, formatNumber, formatShort, plural } from "@/lib/format";
+import { type Filters, useFilters } from "@/lib/useFilters";
+import { Button } from "@shared/components/ui/button";
 import { Card } from "@shared/components/ui/card";
 import { NativeSelect } from "@shared/components/ui/input";
 
@@ -46,6 +47,7 @@ export function UsagePage() {
     <>
       <PageTitle>Usage</PageTitle>
       <div className="mb-4 flex flex-wrap items-end gap-3">
+        <QuickRanges filters={filters} />
         <DateFilter
           label="From"
           value={query.from ?? days?.[0]?.day}
@@ -101,6 +103,31 @@ export function UsagePage() {
         </div>
       )}
     </>
+  );
+}
+
+/** 30 days is what the API gives when nobody asks for a day. */
+function QuickRanges({ filters }: { filters: Filters }) {
+  const from = filters.get("from") ?? firstOfLastDays(30);
+
+  return (
+    <div role="group" aria-label="Period" className="flex gap-1">
+      {[7, 30, 90].map((count) => {
+        const first = firstOfLastDays(count);
+
+        return (
+          <Button
+            key={count}
+            variant="outline"
+            className="aria-pressed:border-primary aria-pressed:text-primary px-3"
+            aria-pressed={from === first && !filters.get("to")}
+            onClick={() => filters.set({ from: first, to: undefined })}
+          >
+            {count} days
+          </Button>
+        );
+      })}
+    </div>
   );
 }
 

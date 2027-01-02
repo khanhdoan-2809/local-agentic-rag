@@ -17,7 +17,7 @@ export function DateFilter({
         {...props}
         type="date"
         value={props.value ?? ""}
-        className="w-40"
+        className="w-36 sm:w-40"
         onChange={(event) => onChange(event.target.value)}
       />
     </label>

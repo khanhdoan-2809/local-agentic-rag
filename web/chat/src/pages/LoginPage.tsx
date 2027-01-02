@@ -5,6 +5,7 @@ import { useForm } from "react-hook-form";
 import { done } from "@/api/client";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { PasswordCode } from "@/components/PasswordCode";
+import { PasswordField } from "@/components/PasswordField";
 import { getConversation, onConversationChange } from "@/conversation";
 import { APP_NAME } from "@/lib/app";
 import { email, password } from "@/lib/forms";
@@ -46,9 +47,8 @@ export function LoginPage() {
           error={errors.email?.message}
           {...form.register("email")}
         />
-        <Field
+        <PasswordField
           label="Mật khẩu"
-          type="password"
           autoComplete="current-password"
           error={errors.password?.message}
           {...form.register("password")}

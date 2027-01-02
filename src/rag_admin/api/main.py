@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
 
 
 # Of docs/openapi-admin.json. Same rule as CONTRACT_VERSION in the chat API's main.py.
-ADMIN_CONTRACT_VERSION = "1.1.0"
+ADMIN_CONTRACT_VERSION = "1.2.0"
 
 app = RagAPI(
     title="Local Agentic RAG admin API",

@@ -1,5 +1,6 @@
 import type { Schemas } from "@/api/client";
 import { AuditTable } from "@/components/AuditTable";
+import { ClearFilters } from "@/components/ClearFilters";
 import { DateFilter } from "@/components/DateFilter";
 import { PageTitle } from "@/components/Layout";
 import { UserFilter } from "@/components/UserFilter";
@@ -52,6 +53,7 @@ export function AuditLogPage() {
             userId={filters.get("actor_id")}
             onChange={(id) => filters.set({ actor_id: id })}
           />
+          <ClearFilters filters={filters} names={["action", "from", "to", "actor_id"]} />
         </div>
         <AuditTable
           query={{

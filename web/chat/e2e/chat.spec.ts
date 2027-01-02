@@ -69,6 +69,10 @@ test("nobody can chat before logging in", async ({ page }) => {
   await expect(page.getByText("Hãy nhập email.")).toBeVisible();
   await expect(page.getByText("Hãy nhập mật khẩu.")).toBeVisible();
 
+  await page.getByLabel("Mật khẩu", { exact: true }).fill("secret");
+  await button(page, "Hiện mật khẩu").click();
+  await expect(page.getByLabel("Mật khẩu", { exact: true })).toHaveAttribute("type", "text");
+
   await logIn(page, AN, "wrong");
   await expect(page.getByRole("alert")).toContainText("Email hoặc mật khẩu không đúng.");
   await expect(page.getByRole("alert")).toContainText("Mã yêu cầu:");
@@ -118,13 +122,20 @@ test("an answer with its source, and a second question", async ({ page }) => {
   await expect(first.getByRole("cell", { name: "Nhà ở" })).toBeVisible();
 
   const source = first.getByRole("listitem").filter({ hasText: "chinh_sach.md" });
-  await expect(source).toBeHidden();
+  await expect(source).toBeVisible();
   await first.getByRole("button", { name: "[1]" }).click();
   await expect(source).toBeFocused();
   await expect(source).toContainText("điểm");
 
   await first.getByText("Các bước xử lý").click();
   await expect(first.getByText("Tìm kiếm tài liệu")).toBeVisible();
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button(page, "Sao chép").click();
+  await expect(button(page, "Đã sao chép")).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain("Tỷ lệ cho vay tối đa là **80%** [1].");
+  expect(copied).toContain("[1] chinh_sach.md");
 
   await ask(page, "Còn nhà ở thì sao?");
   await expect(turns(page).nth(1)).toContainText("80% [1]");
@@ -138,6 +149,37 @@ test("an answer with its source, and a second question", async ({ page }) => {
   expect(one).toBeTruthy();
   expect(two).toBe(one);
   expect(three).not.toBe(one);
+});
+
+test("the first page offers questions, or says that there are no documents", async ({ page }) => {
+  await open(page);
+  const examples = page.getByRole("list", { name: "Câu hỏi ví dụ" }).getByRole("button");
+  const question = await examples.first().innerText();
+  await examples.first().click();
+  await expect(turns(page)).toContainText(question);
+  await expect(examples).toHaveCount(0);
+
+  await page.route("**/api/v1/status", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), indexed_chunks: 0 } });
+  });
+  await page.reload();
+  await expect(page.getByText("Hãy nhờ quản trị viên nạp tài liệu.")).toBeVisible();
+  await expect(examples).toHaveCount(0);
+});
+
+test("a long conversation has a way down", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 400 });
+  await open(page);
+  await ask(page);
+  await expect(turns(page)).toContainText("80% [1]");
+  await ask(page, "Còn nhà ở thì sao?");
+  await expect(turns(page).last()).toContainText("80% [1]");
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await button(page, "Xuống cuối").click();
+  await expect(button(page, "Xuống cuối")).toBeHidden();
+  await expect(turns(page).last().getByText("Các bước xử lý")).toBeInViewport();
 });
 
 test("the composer: Shift+Enter is a new line, and one question at a time", async ({ page }) => {
@@ -221,7 +263,8 @@ test("an old conversation can be read again and continued", async ({ page }) => 
   await ask(page, "Tỷ lệ cho vay khi mua nhà?");
   await expect(oldChat(page, "Tỷ lệ cho vay khi mua nhà?")).toHaveAttribute("aria-current", "true");
   await ask(page, "Còn xe thì sao?");
-  await expect(oldChat(page, "Còn xe thì sao?")).toContainText("vừa xong");
+  await expect(oldChat(page, "Còn xe thì sao?")).toHaveAttribute("title", /vừa xong/);
+  await expect(page.getByRole("navigation").getByRole("heading")).toHaveText("Hôm nay");
 
   await page.reload();
   await expect(turns(page)).toHaveCount(0);
@@ -396,16 +439,24 @@ test("admins ingest the documents and retry the jobs that failed", async ({ page
 test("on a phone, the menu opens over the chat", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await open(page);
-  await expect(button(page, "Cuộc trò chuyện mới")).toBeHidden();
+  const menu = page.getByRole("complementary", { name: "Thanh bên" });
+  await expect(menu).toBeHidden();
   await button(page, "Menu").click();
-  await expect(button(page, "Cuộc trò chuyện mới")).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Cuộc trò chuyện mới" })).toBeVisible();
+  await button(page, "Đóng menu").click();
+  await expect(menu).toBeHidden();
   await button(page, "Menu").click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
 
   await ask(page);
   await expect(turns(page)).toContainText("80% [1]");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  const tooWide = ({ scrollWidth, clientWidth }: Element) => scrollWidth > clientWidth;
+  expect(await page.locator("html").evaluate(tooWide)).toBe(false);
 
   await button(page, "Menu").click();
   await oldChat(page, QUESTION).first().click();
-  await expect(button(page, "Cuộc trò chuyện mới")).toBeHidden();
+  await expect(menu).toBeHidden();
+  await button(page, "Cuộc trò chuyện mới").click(); // also in the bar at the top
+  await expect(turns(page)).toHaveCount(0);
 });

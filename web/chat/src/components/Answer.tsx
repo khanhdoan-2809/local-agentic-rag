@@ -3,9 +3,12 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import type { Schemas } from "@/api/client";
+import { CopyAnswer } from "@/components/CopyAnswer";
 import type { Answered } from "@/conversation";
-import { citedSource, linkCitations } from "@/lib/citations";
+import { citedSources, linkCitations, place } from "@/lib/citations";
 import { formatScore, formatSeconds } from "@/lib/format";
+
+type Source = Schemas["SourceResponse"];
 
 const PLUGINS = [remarkGfm];
 
@@ -25,64 +28,52 @@ export function Answer({ answer, sources, awaitingReply, run }: Answered) {
   const listId = useId();
 
   return (
-    <div className="grid gap-3">
-      <AnswerText text={linkCitations(answer, sources)} listId={listId} />
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+      <AnswerText answer={answer} sources={sources} listId={listId} />
       {awaitingReply && (
         <p className="border-primary/40 rounded-md border px-3 py-2">
           Trợ lý cần thêm thông tin: tin nhắn tiếp theo là câu trả lời cho câu hỏi này. Muốn hỏi
           việc khác, hãy bấm “Cuộc trò chuyện mới”.
         </p>
       )}
-      {run && <RunSummary run={run} sourceCount={sources.length} />}
       {sources.length > 0 && <Sources sources={sources} listId={listId} />}
-      {run && <Activities activities={run.activities} />}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+        <CopyAnswer answer={answer} sources={sources} />
+        {run && <Steps run={run} />}
+      </div>
     </div>
   );
 }
 
-type Run = NonNullable<Answered["run"]>;
-
-function RunSummary({ run, sourceCount }: { run: Run; sourceCount: number }) {
-  const actions = run.activities.map(({ action }) => action);
-  const searches = actions.filter((action) => action === "search_documents").length;
+function Steps({ run }: { run: NonNullable<Answered["run"]> }) {
+  const cached = run.activities.some(({ action }) => action === "answer_cache_hit");
 
   return (
-    <p className="text-muted-foreground text-xs wrap-anywhere">
-      {[
-        actions.includes("answer_cache_hit") ? "Từ bộ nhớ đệm" : "Câu trả lời mới",
-        formatSeconds(run.seconds),
-        `${searches} lần tìm kiếm`,
-        `${sourceCount} nguồn`,
-      ].join(" · ")}
-      {run.requestId && (
-        <>
-          {" · Mã yêu cầu: "}
-          <code className="font-mono select-all">{run.requestId}</code>
-        </>
-      )}
-    </p>
-  );
-}
-
-function Activities({ activities }: Pick<Run, "activities">) {
-  return (
-    <details>
-      <summary className="cursor-pointer">Các bước xử lý</summary>
-      <ul className="mt-2 grid list-disc gap-1 pl-5">
-        {activities.map(({ action, query, result_count: count }, index) => (
+    <details className="text-muted-foreground min-w-0 grow basis-60 text-xs">
+      <summary className="hover:text-foreground w-fit cursor-pointer leading-8">
+        Các bước xử lý · {cached ? "Từ bộ nhớ đệm" : "Câu trả lời mới"} ·{" "}
+        {formatSeconds(run.seconds)}
+      </summary>
+      <ol className="my-1 grid list-decimal gap-1.5 pl-5">
+        {run.activities.map(({ action, query, result_count: count }, index) => (
           // oxlint-disable-next-line react/no-array-index-key
           <li key={index} className="wrap-anywhere">
             {ACTIVITIES[action] ?? action}
             {query && (
               <>
                 {" "}
-                <code className="bg-muted rounded px-1 font-mono text-xs">{query}</code>
+                <code className="bg-muted text-foreground rounded px-1 font-mono">{query}</code>
               </>
             )}{" "}
             ({count} kết quả)
           </li>
         ))}
-      </ul>
+      </ol>
+      {run.requestId && (
+        <p className="mt-2 wrap-anywhere">
+          Mã yêu cầu: <code className="font-mono select-all">{run.requestId}</code>
+        </p>
+      )}
     </details>
   );
 }
@@ -91,34 +82,58 @@ function Activities({ activities }: Pick<Run, "activities">) {
  * Markdown, without HTML, pictures and links: text hidden in a document could
  * make the model write one that sends the conversation to another server.
  */
-function AnswerText({ text, listId }: { text: string; listId: string }) {
-  const components = useMemo<Components>(
-    () => ({
+function AnswerText({
+  answer,
+  sources,
+  listId,
+}: {
+  answer: string;
+  sources: Source[];
+  listId: string;
+}) {
+  const components = useMemo<Components>(() => {
+    const citation = (number: number) => {
+      const source = sources[number - 1];
+
+      return (
+        source && (
+          <button
+            key={number}
+            type="button"
+            title={place(source)}
+            className="text-primary hover:bg-primary/10 rounded px-0.5 font-medium"
+            onClick={() => document.getElementById(sourceId(listId, number))?.focus()}
+          >
+            [{number}]
+          </button>
+        )
+      );
+    };
+
+    return {
       img: () => null,
       a: ({ href, children }) => {
-        const source = citedSource(href);
+        const numbers = citedSources(href);
 
-        return source === null ? (
-          <>{children}</>
-        ) : (
-          <button
-            type="button"
-            title={`Xem nguồn ${source}`}
-            className="text-primary font-medium hover:underline"
-            onClick={() => showSource(listId, source)}
-          >
-            {children}
-          </button>
+        if (!numbers) return <>{children}</>;
+
+        return (
+          <>
+            {numbers.slice(0, -1).map(citation)}
+            <span className="whitespace-nowrap">
+              {citation(numbers.at(-1)!)}
+              {children}
+            </span>
+          </>
         );
       },
-    }),
-    [listId],
-  );
+    };
+  }, [sources, listId]);
 
   return (
     <div className="answer">
       <Markdown remarkPlugins={PLUGINS} components={components}>
-        {text}
+        {linkCitations(answer, sources)}
       </Markdown>
     </div>
   );
@@ -126,39 +141,32 @@ function AnswerText({ text, listId }: { text: string; listId: string }) {
 
 const sourceId = (listId: string, number: number) => `${listId}-${number}`;
 
-function showSource(listId: string, number: number): void {
-  const item = document.getElementById(sourceId(listId, number));
-  const list = item?.closest("details");
-
-  if (!item || !list) return;
-
-  list.open = true;
-  item.focus();
-}
-
-function Sources({
-  sources,
-  listId,
-}: {
-  sources: Schemas["SourceResponse"][];
-  listId: string;
-}) {
+function Sources({ sources, listId }: { sources: Source[]; listId: string }) {
   return (
-    <details>
-      <summary className="cursor-pointer">Nguồn tham khảo ({sources.length})</summary>
-      <ol className="mt-2 grid gap-1">
+    <section aria-label="Nguồn tham khảo">
+      <h2 className="text-muted-foreground mb-2 text-xs font-medium">
+        Nguồn tham khảo ({sources.length})
+      </h2>
+      <ol className="grid gap-2 sm:grid-cols-2">
         {sources.map(({ chunk_id: id, source, page, score }, index) => (
           <li
             key={id}
             id={sourceId(listId, index + 1)}
             tabIndex={-1}
-            className="focus:bg-muted rounded-md px-2 py-1 wrap-anywhere"
+            className="bg-card focus:border-ring focus:bg-primary/10 flex min-w-0 scroll-mt-20 scroll-mb-36 gap-2 rounded-lg border px-3 py-2 transition-colors outline-none"
           >
-            [{index + 1}] <strong>{source}</strong>
-            {page > 0 && `, trang ${page}`} (điểm {formatScore(score)})
+            <span className="text-primary font-medium">[{index + 1}]</span>
+            <span className="min-w-0">
+              <span className="line-clamp-2 font-medium wrap-anywhere" title={source}>
+                {source}
+              </span>
+              <span className="text-muted-foreground text-xs">
+                {page > 0 && `Trang ${page} · `}điểm {formatScore(score)}
+              </span>
+            </span>
           </li>
         ))}
       </ol>
-    </details>
+    </section>
   );
 }

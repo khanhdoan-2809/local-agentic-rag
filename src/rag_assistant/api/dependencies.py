@@ -72,13 +72,6 @@ Authenticated = Annotated[str, Depends(authenticate)]
 
 
 async def require_chat_slot() -> AsyncIterator[None]:
-    """
-    Take one of the MAX_CONCURRENT_CHATS slots for this request, or refuse.
-
-    Async on purpose: the check and the 503 need no thread, so a server
-    whose threads are all busy can still say "busy" at once. The slot is
-    given back after the endpoint finishes, whether it succeeded or failed.
-    """
 
     slots = get_application().chat_slots
 
@@ -103,7 +96,6 @@ async def require_chat_slot() -> AsyncIterator[None]:
         slots.release()
 
 
-# After Client in a signature: auth and the rate limit run first.
 ChatSlot = Annotated[None, Depends(require_chat_slot)]
 
 bearer_token = HTTPBearer(auto_error=False,

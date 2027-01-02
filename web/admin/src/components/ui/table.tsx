@@ -4,8 +4,8 @@ import { cn } from "@shared/lib/utils";
 
 export function Table({ className, ...props }: ComponentProps<"table">) {
   return (
-    <div className="overflow-x-auto">
-      <table className={cn("w-full text-left", className)} {...props} />
+    <div className="relative overflow-x-auto">
+      <table className={cn("[&_tbody>tr:hover]:bg-muted/50 w-full text-left", className)} {...props} />
     </div>
   );
 }

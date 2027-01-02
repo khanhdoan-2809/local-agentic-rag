@@ -15,11 +15,13 @@ import { TokenDialog } from "@/components/TokenDialog";
 import { UserBadges } from "@/components/UserBadges";
 import { Badge } from "@/components/ui/badge";
 import { Td, Th } from "@/components/ui/table";
-import { formatDateTime, plural, words } from "@/lib/format";
+import { browserName, formatDateTime, plural, words } from "@/lib/format";
 import { email, showFieldErrors } from "@/lib/forms";
+import { notify } from "@/lib/notices";
 import { Field } from "@shared/components/Field";
 import { Button, buttonVariants } from "@shared/components/ui/button";
 import { Card } from "@shared/components/ui/card";
+import { Icon } from "@shared/components/ui/icons";
 import { z } from "@shared/lib/zod";
 
 type User = Schemas["UserResponse"];
@@ -31,10 +33,20 @@ export function UserPage() {
   const { userId = "" } = useParams();
   const user = useQuery(userQuery(userId));
 
-  if (user.isPending) return <Loading />;
-  if (user.isError) return <ErrorMessage error={user.error} />;
-
-  return <UserDetail key={userId} user={user.data} />;
+  return (
+    <>
+      <Link
+        to="/users"
+        className="text-muted-foreground hover:text-foreground mb-2 inline-flex items-center gap-1"
+      >
+        <Icon name="chevronLeft" />
+        All users
+      </Link>
+      {user.isPending && <Loading />}
+      {user.isError && <ErrorMessage error={user.error} />}
+      {user.data && <UserDetail key={userId} user={user.data} />}
+    </>
+  );
 }
 
 function UserDetail({ user }: { user: User }) {
@@ -100,6 +112,7 @@ function Profile({ user }: { user: User }) {
 
     try {
       await update(changes(values));
+      notify("Profile saved");
     } catch (caught) {
       if (!showFieldErrors(form, caught as Error)) setError(caught as Error);
     }
@@ -185,6 +198,7 @@ function Access({ user }: { user: User }) {
           title={isAdmin ? "Take away the admin role?" : "Make this user an admin?"}
           action={isAdmin ? "Make a normal user" : "Make an admin"}
           destructive={isAdmin}
+          done={isAdmin ? "Now a normal user" : "Now an admin"}
           run={() => update({ role: isAdmin ? "user" : "admin" })}
           onClose={close}
         >
@@ -201,6 +215,7 @@ function Access({ user }: { user: User }) {
           title={user.is_active ? "Disable this user?" : "Enable this user?"}
           action={user.is_active ? "Disable" : "Enable"}
           destructive={user.is_active}
+          done={user.is_active ? "User disabled" : "User enabled"}
           run={() => update({ is_active: !user.is_active })}
           onClose={close}
         >
@@ -328,7 +343,7 @@ function Sessions({ user }: { user: User }) {
             <Td className="whitespace-nowrap">{formatDateTime(session.last_used_at)}</Td>
             <Td>{session.ip ?? "—"}</Td>
             <Td className="max-w-56 truncate" title={session.user_agent ?? undefined}>
-              {session.user_agent ?? "—"}
+              {session.user_agent ? browserName(session.user_agent) : "—"}
             </Td>
             <Td>
               {session.active ? (
@@ -352,6 +367,7 @@ function Sessions({ user }: { user: User }) {
           title={ending === "all" ? "End all sessions?" : "End this session?"}
           action={ending === "all" ? "End all" : "End session"}
           destructive
+          done={ending === "all" ? "All sessions ended" : "Session ended"}
           run={() => (ending === "all" ? endSessions() : endSession(ending.id))}
           onClose={() => setEnding(undefined)}
         >

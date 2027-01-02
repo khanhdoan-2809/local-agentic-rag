@@ -512,7 +512,7 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 ### How to see it
 
-- **Chat page:** the status line says **Từ bộ nhớ đệm** instead of **Câu trả lời mới**, and **Các bước xử lý** shows "Lấy câu trả lời từ bộ nhớ đệm".
+- **Chat page:** the line **Các bước xử lý** under the answer says **Từ bộ nhớ đệm** instead of **Câu trả lời mới**. Opened, it shows "Lấy câu trả lời từ bộ nhớ đệm".
 - **Logs:** `Chat completed` has `cache_status`:
 
   | Value | Meaning |
@@ -534,19 +534,24 @@ Open `http://localhost:8501` and log in with your email and password. Use exactl
 
 Then chat with your documents. Here, an admin is logged in:
 
-![Chat page for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/chat-ui.png)
+![Chat page for an admin: an answer with numbered citations and a card for each source, and in the sidebar the conversations by age, the ingest button and the account](docs/images/chat-ui.png)
+
+An empty conversation offers four example questions. They are in `EXAMPLES` in `web/chat/src/lib/app.ts`: change them when your documents are about something else. Without indexed documents the page says so instead.
 
 Each answer shows:
-- the answer, with citations numbered `[1]`, `[2]`... A click on one opens the **Nguồn tham khảo** (sources) list at that source;
-- a status line: **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache), time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
-- **Các bước xử lý** (activities): what the agent did (searches and their queries, or a direct reply to small talk).
+- the answer, with citations numbered `[1]`, `[2]`... Point at one to see its file and page. A click marks its card below;
+- **Nguồn tham khảo** (sources): a card for each, with the file, the page and the score;
+- **Sao chép** (copy): the answer as Markdown, with its sources;
+- **Các bước xử lý** (steps), with **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache) and the time. Opened, it shows what the agent did (searches and their queries, or a direct reply to small talk) and the **Mã yêu cầu** (request ID): paste it into Grafana to see that request's logs.
 
-The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. On a phone it is behind **Menu**. Its controls:
+Enter sends a question, and Shift+Enter starts a new line. On a phone's keyboard, Enter starts a new line too.
+
+The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. On a phone it opens with **Menu**. Its controls:
 
 | Control | User | Admin |
 |---|---|---|
 | **Cuộc trò chuyện mới** (new conversation) | Yes | Yes |
-| **Gần đây** (recent): the [old conversations](#old-conversations). A click opens one, and the next question continues it. The bin deletes one, after a confirmation | Yes | Yes |
+| The [old conversations](#old-conversations), by age: **Hôm nay** (today), **Hôm qua** (yesterday) and so on. A click opens one, and the next question continues it. The bin deletes one, after a confirmation | Yes | Yes |
 | **Nạp tài liệu** (ingest documents) | Not shown | Indexes `data/documents`, and shows the result when the job is done. The worker goes on if you close the page |
 | **Lần nạp bị lỗi** (failed ingests), each with **Thử lại** (retry) | Not shown | Shown only when a job has [failed](#failed-jobs-dead-letter-list). A retry waits for its result like an ingest does |
 | **Đổi mật khẩu** (change password) | Yes | Not shown: admins use the [portal](#admin-portal) |
@@ -563,7 +568,7 @@ flowchart LR
 
 - **The access token is only in the page's memory** and lasts 15 minutes. The refresh token is in a cookie that scripts can't read and that goes only to the login endpoints.
 - **The page refreshes its login by itself,** also after a reload, and all tabs share one login. After 7 days without use, or 30 days in all, the form comes back. Once you log in again, the question you had just asked gets its answer.
-- **After a reload the page is empty.** The chat is the first one under **Gần đây**. Opened from there, an answer has its sources, but not its time, request ID and steps.
+- **After a reload the page is empty.** The chat is the first one in the sidebar's list. Opened from there, an answer has its sources, but not its time, request ID and steps.
 - **You can leave a question that is still being answered,** for a new or an old conversation. Its chat is in the list when the answer is ready.
 - **An answer can't load anything or send you anywhere.** The page shows Markdown without HTML, pictures and links, and a strict Content Security Policy allows only the page's own files. Otherwise a text hidden in a document could make the model write a picture whose address carries your chat to another server.
 - **Caddy passes on only `/api/v1/...`,** with bodies of at most 1 MB. It hides `/auth/login` and `/auth/refresh`, which put the refresh token in the answer: those are for scripts, on port 8000.
@@ -582,7 +587,9 @@ A separate web app where admins manage the accounts. With Docker, open `http://l
 
 The accounts and numbers in these pictures are made up.
 
-**Users:** search and filter accounts, and add one. You see who is disabled, locked after wrong passwords, or has no password yet.
+Your own password and the logout are in the menu behind your email address, at the top right.
+
+**Users:** search, filter and sort accounts, and add one. You see who is disabled, locked after wrong passwords, or has no password yet.
 
 ![Users page: a search box, two filters and a table of accounts with role, status, last login and creation date](docs/images/portal-users.png)
 
@@ -598,9 +605,9 @@ A new account gets a one-time code, which the portal calls a token. It is shown 
 
 ![Audit log with filters. One entry is open and shows that a role changed from admin to user](docs/images/portal-audit-log.png)
 
-**Usage:** chats, cache hits, LLM calls and tokens per day, for everyone or one user.
+**Usage:** chats, cache hits, LLM calls and tokens per day, for everyone or one user. The last 7, 30 or 90 days are one click, other periods have two date fields.
 
-![Usage page: six totals and a bar chart of the chats per day](docs/images/portal-usage.png)
+![Usage page: buttons for the period, six totals and a bar chart of the chats per day](docs/images/portal-usage.png)
 
 How a request gets to the data:
 
@@ -627,6 +634,8 @@ Both pages are in `web/`: React, TypeScript, Vite and Tailwind, with one list of
 | `web/shared/` | What both use: login and token refresh, the API client, buttons and fields, colours, the web server's rules |
 
 `chat/` and `admin/` never import each other, and `npm run check` fails if they do.
+
+There is no component library: dialogs and menus are the browser's own (`<dialog>`, `popover`), and the icons are in `web/shared/components/ui/icons.tsx`. Many libraries add `<style>` tags, which the Content Security Policy blocks.
 
 You need Node 24. For daily work, start the [chat API](#run-the-api) on port 8000 with `CHAT_ORIGIN=http://localhost:8501`, or the admin API [on port 8001](#admin-api), and then:
 

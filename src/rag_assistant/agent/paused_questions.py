@@ -142,6 +142,14 @@ class PausedQuestions:
         except SQLAlchemyError as exc:
             _warn("Paused question not deleted", exc)
 
+    def discard(self, session_id: str) -> bool:
+        """Fails when the database does: the user must not think that it is gone."""
+
+        with self._engine.begin() as connection:
+            result = connection.execute(delete(PausedQuestion).where(*_is_chat(session_id)))
+
+        return result.rowcount > 0
+
 
 def _key(session_id: str) -> dict[str, Any]:
     """The API names a session "<user ID>:<chat ID>"."""

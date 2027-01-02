@@ -31,6 +31,9 @@
     & table {
       @apply block overflow-x-auto text-sm;
     }
+    & th {
+      @apply bg-muted font-medium;
+    }
     & :is(th, td) {
       @apply border px-3 py-1.5 text-left;
     }

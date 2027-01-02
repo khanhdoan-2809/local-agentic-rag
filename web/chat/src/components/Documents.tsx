@@ -108,7 +108,7 @@ function FailedJobs({ busy, onRetry }: { busy: boolean; onRetry: (job: Job) => v
   return (
     <details>
       <summary className="cursor-pointer">Lần nạp bị lỗi ({jobs.length})</summary>
-      <ul className="mt-2 grid gap-3">
+      <ul className="mt-2 grid max-h-60 gap-3 overflow-y-auto">
         {jobs.map((job) => (
           <li key={job.id} className="grid justify-items-start gap-1 border-t pt-3">
             <span className="wrap-anywhere">

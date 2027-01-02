@@ -14,7 +14,7 @@ export const buttonVariants = cva(
         ghost: "hover:bg-muted",
         link: "text-primary underline-offset-4 hover:underline",
       },
-      size: { default: "h-9 px-4", sm: "h-8 px-3", inline: "h-auto p-0" },
+      size: { default: "h-9 px-4", sm: "h-8 px-3", icon: "size-9", inline: "h-auto p-0" },
     },
     defaultVariants: { variant: "default", size: "default" },
   },

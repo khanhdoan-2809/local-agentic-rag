@@ -792,11 +792,11 @@ A page in the browser and a script: two ways to keep a token safe.
 **Guess first:** why does the API check which website a cookie login comes from, and not where a request with a token in a header comes from?
 
 ### 61. The page
-[web/chat/src/](../web/chat/src/) · about 1,000 lines of React. Read three files:
+[web/chat/src/](../web/chat/src/) · about 1,600 lines of React. Read three files:
 
 - [login.ts](../web/shared/api/login.ts) (137 lines, shared with the portal). [`fetchLoggedIn`](../web/shared/api/login.ts#L121): on a 401 it gets a new token and tries once more. [`alone`](../web/shared/api/login.ts#L49): one tab at a time, because a refresh token works once.
 - [conversation.ts](../web/chat/src/conversation.ts) (191 lines). The questions and answers on the page. When the login ends in the middle of a question, the question waits for the same person.
-- [Answer.tsx](../web/chat/src/components/Answer.tsx) (164 lines). One answer with its sources. It shows no pictures and no links: a text hidden in a document could use them to send your chat away. [`linkCitations`](../web/chat/src/lib/citations.ts) turns `[[chunk_id]]` into `[1]`.
+- [Answer.tsx](../web/chat/src/components/Answer.tsx) (172 lines). One answer with its sources. It shows no pictures and no links: a text hidden in a document could use them to send your chat away. [`linkCitations`](../web/chat/src/lib/citations.ts) turns `[[chunk_id]]` into `[1]`, and `answerAsText` is what the copy button copies.
 
 <img src="images/chat-login.png" alt="The login page of the chat, with the form for a one-time code open" width="480">
 

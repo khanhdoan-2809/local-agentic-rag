@@ -1,27 +1,32 @@
 import { useMutation } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { ErrorMessage } from "@/components/ErrorMessage";
+import { notify } from "@/lib/notices";
 import { Button } from "@shared/components/ui/button";
 import { Dialog, DialogFooter } from "@shared/components/ui/dialog";
 
-/** Says what will happen, and stays open with the reason when it doesn't. */
-export function ConfirmDialog({
-  title,
-  action,
-  destructive,
-  run,
-  onClose,
-  children,
-}: {
+interface Question {
   title: string;
   action: string;
   destructive?: boolean;
+  /** Said after the dialog has closed. */
+  done?: string;
   run: () => Promise<unknown>;
-  onClose: () => void;
   children: ReactNode;
-}) {
-  const mutation = useMutation({ mutationFn: run, onSuccess: onClose });
+}
+
+/** Says what will happen, and stays open with the reason when it doesn't. */
+export function ConfirmDialog({ onClose, ...question }: Question & { onClose: () => void }) {
+  // As it was asked: the data behind it changes before the dialog closes.
+  const [{ title, action, destructive, done, run, children }] = useState<Question>(question);
+  const mutation = useMutation({
+    mutationFn: run,
+    onSuccess: () => {
+      if (done) notify(done);
+      onClose();
+    },
+  });
 
   return (
     <Dialog title={title} onClose={onClose} closable={!mutation.isPending}>

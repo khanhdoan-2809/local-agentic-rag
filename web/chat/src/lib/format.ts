@@ -16,3 +16,22 @@ export function timeAgo(timestamp: number, now = Date.now()): string {
   if (minutes < 24 * 60) return ago.format(-Math.floor(minutes / 60), "hour");
   return ago.format(-Math.floor(minutes / (24 * 60)), "day");
 }
+
+const AGES: [label: string, days: number][] = [
+  ["Hôm nay", 0],
+  ["Hôm qua", 1],
+  ["7 ngày qua", 7],
+  ["Cũ hơn", Infinity],
+];
+
+/** In the user's own days: one minute before midnight is yesterday. */
+export function groupByAge<Item extends { updated_at: number }>(items: Item[], now = new Date()) {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const daysAgo = ({ updated_at: time }: Item) =>
+    Math.max(0, Math.ceil((midnight - time * 1000) / 86_400_000));
+
+  return AGES.map(([label, days], index) => ({
+    label,
+    items: items.filter((item) => daysAgo(item) <= days && daysAgo(item) > (AGES[index - 1]?.[1] ?? -1)),
+  })).filter((group) => group.items.length > 0);
+}

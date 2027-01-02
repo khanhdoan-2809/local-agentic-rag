@@ -6,24 +6,40 @@ import { userQuery } from "@/api/users";
 import { Button } from "@shared/components/ui/button";
 import { Input } from "@shared/components/ui/input";
 
-/** Pick a user by email. The API's filters want the ID. */
-export function UserFilter({
-  label,
-  userId,
-  onChange,
-}: {
+interface Props {
   label: string;
-  userId: string | undefined;
   onChange: (userId: string | undefined) => void;
-}) {
+}
+
+/** Pick a user by email. The API's filters want the ID. */
+export function UserFilter({ userId, ...props }: Props & { userId: string | undefined }) {
+  return userId ? <ChosenUser userId={userId} {...props} /> : <UserPicker {...props} />;
+}
+
+function ChosenUser({ label, userId, onChange }: Props & { userId: string }) {
+  const user = useQuery(userQuery(userId));
+
+  return (
+    <div className="grid gap-1">
+      <span className="text-muted-foreground text-xs">{label}</span>
+      <span className="flex h-9 items-center gap-2">
+        <span className="max-w-64 truncate">{user.data?.email ?? "This user"}</span>
+        <Button variant="link" size="inline" onClick={() => onChange(undefined)}>
+          Show everyone
+        </Button>
+      </span>
+    </div>
+  );
+}
+
+function UserPicker({ label, onChange }: Props) {
   const id = useId();
   const [typed, setTyped] = useState("");
-  const chosen = useQuery({ ...userQuery(userId ?? ""), enabled: Boolean(userId) });
   const matches = useQuery({
     queryKey: ["users", "matches", typed],
     queryFn: () =>
       read(api.GET("/api/v1/admin/users", { params: { query: { q: typed, limit: 10 } } })),
-    enabled: !userId && typed.length > 1,
+    enabled: typed.length > 1,
     placeholderData: keepPreviousData,
   });
 
@@ -34,27 +50,6 @@ export function UserFilter({
   useEffect(() => {
     if (match) choose(match);
   }, [match]);
-
-  if (userId) {
-    return (
-      <div className="grid gap-1">
-        <span className="text-muted-foreground text-xs">{label}</span>
-        <span className="flex h-9 items-center gap-2">
-          <span className="max-w-64 truncate">{chosen.data?.email ?? "This user"}</span>
-          <Button
-            variant="link"
-            size="inline"
-            onClick={() => {
-              setTyped("");
-              onChange(undefined);
-            }}
-          >
-            Show everyone
-          </Button>
-        </span>
-      </div>
-    );
-  }
 
   return (
     <div className="grid gap-1">

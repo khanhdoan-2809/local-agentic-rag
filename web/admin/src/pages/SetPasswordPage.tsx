@@ -5,6 +5,7 @@ import { Link, useNavigate } from "react-router";
 
 import { ApiError, api, read } from "@/api/client";
 import { ErrorMessage } from "@/components/ErrorMessage";
+import { PasswordField } from "@/components/PasswordField";
 import { PASSWORD_HINT, newPassword, showFieldErrors } from "@/lib/forms";
 import { Field } from "@shared/components/Field";
 import { SmallPage } from "@shared/components/SmallPage";
@@ -53,9 +54,8 @@ export function SetPasswordPage() {
           error={errors.token?.message}
           {...form.register("token")}
         />
-        <Field
+        <PasswordField
           label="New password"
-          type="password"
           autoComplete="new-password"
           hint={PASSWORD_HINT}
           error={errors.new_password?.message}
