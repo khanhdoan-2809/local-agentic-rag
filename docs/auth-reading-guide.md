@@ -18,7 +18,7 @@ There are two APIs and one accounts database:
 |---|---|---|
 | Who may log in | Every active user | Active admins only |
 | Token audience (`aud`) | `chat` | `admin` |
-| Where the refresh token goes | Response body, kept by the Streamlit server | `HttpOnly` cookie in the browser |
+| Where the refresh token goes | `HttpOnly` cookie for the chat page, response body for scripts | `HttpOnly` cookie in the browser |
 | Database user | `rag_chat` | `rag_admin` |
 | Routes behind a login | Chat, conversations, jobs, ingest, failed jobs | **None yet** (milestone M4) |
 
@@ -99,6 +99,7 @@ Tested by calling every route with no login, as a user and as an admin.
 | `POST /auth/logout`, `POST /auth/logout-all` | 401 | ✅ | ✅ |
 | `POST /chat` | 401 | ✅ own chats | ✅ own chats |
 | `GET /conversations` | 401 | ✅ own | ✅ own |
+| `GET /conversations/{id}`, `DELETE /conversations/{id}` | 401 | ✅ own, else 404 | ✅ own, else 404 |
 | `GET /jobs/{id}` | 401 | ✅ own, else 404 | ✅ own, else 404 |
 | `POST /ingest` | 401 | 403 | ✅ |
 | `GET /failed-jobs`, `POST /failed-jobs/{id}/retry` | 401 | 403 | ✅ everyone's |
@@ -117,7 +118,7 @@ The routes from `/auth` down start with `/api/v1`. The old `/api/...` paths of c
 | 4 | `rag_shared/auth/service.py` | How does a login start, go on and end? | |
 | 5 | `rag_assistant/api/dependencies.py` | How does every route get checked? | |
 | 6 | `rag_assistant/api/routes/` | Who may call what, and whose data is it? | |
-| 7 | `ui/app.py` | What does a client have to do? | |
+| 7 | `web/shared/api/login.ts`, `web/chat/src/conversation.ts` | What does a client have to do? | |
 | 8 | `rag_admin/` | Why is a login in the browser different? | |
 
 **For each step:** read the files in the order given, guess the result of the experiment, run it, then say the "you got it when" line in your own words. Run the experiments from the project root. None of them needs PostgreSQL, Redis or an LLM.
@@ -251,7 +252,7 @@ To see the row lock work, start PostgreSQL and run `experiments/refresh_row_lock
 
 1. [api/dependencies.py](../src/rag_assistant/api/dependencies.py): [`current_principal`](../src/rag_assistant/api/dependencies.py#L144) → [`authenticate`](../src/rag_assistant/api/dependencies.py#L47) → [`require_client`](../src/rag_assistant/api/dependencies.py#L53) → [`require_permission`](../src/rag_assistant/api/dependencies.py#L165).
 2. [application.py, lines 62-72](../src/rag_assistant/application.py#L62): where the engine, the token signer and the cache are built.
-3. [errors.py](../src/rag_shared/api/errors.py): only [`not_logged_in`](../src/rag_shared/api/errors.py#L113) and [`_handle_database_down`](../src/rag_shared/api/errors.py#L239).
+3. [errors.py](../src/rag_shared/api/errors.py): only [`not_logged_in`](../src/rag_shared/api/errors.py#L113) and [`_handle_database_down`](../src/rag_shared/api/errors.py#L265).
 
 **Analogy:** middleware, but each route picks its own. They build on each other:
 
@@ -288,7 +289,7 @@ uv run --no-sync python -c "import uuid; from types import SimpleNamespace as N;
 
 1. [routes/auth.py](../src/rag_assistant/api/routes/auth.py): login, refresh, logout, logout-all. Thin: all the logic is in step 4.
 2. Role checks: [ingest.py, line 31](../src/rag_assistant/api/routes/ingest.py#L31) on one route, [failed_jobs.py, line 26](../src/rag_assistant/api/routes/failed_jobs.py#L26) on the whole router.
-3. Owner checks: [jobs.py, line 91](../src/rag_assistant/api/routes/jobs.py#L91), [conversations.py, line 32](../src/rag_assistant/api/routes/conversations.py#L32), [chat.py, line 65](../src/rag_assistant/api/routes/chat.py#L65).
+3. Owner checks: [jobs.py, line 91](../src/rag_assistant/api/routes/jobs.py#L91), [conversations.py, line 84](../src/rag_assistant/api/routes/conversations.py#L84), [chat.py, line 65](../src/rag_assistant/api/routes/chat.py#L65).
 
 **Notice:**
 - Somebody else's job is a **404**, not a 403. A 403 would confirm that the job exists.
@@ -314,19 +315,20 @@ uv run --no-sync python -c "import json; d = json.load(open('docs/openapi.json',
 
 ### Step 7. The client
 
-Read [ui/app.py](../ui/app.py): [`login_form`](../ui/app.py#L323) → [`call_api`](../ui/app.py#L44) → [`_refresh`](../ui/app.py#L126) → [log out](../ui/app.py#L393).
+1. [login.ts](../web/shared/api/login.ts), which the chat page and the portal share: [`logIn`](../web/shared/api/login.ts#L97) → [`fetchLoggedIn`](../web/shared/api/login.ts#L121) → [`refresh`](../web/shared/api/login.ts#L77) → [`logOut`](../web/shared/api/login.ts#L109).
+2. [conversation.ts](../web/chat/src/conversation.ts): what happens to a question when the login ends ([`send`](../web/chat/src/conversation.ts#L138), then the last lines).
 
 **Notice:**
-- The tokens stay in the Streamlit server's memory. The browser never gets them, so a script in the page can't steal them.
+- The access token is one variable in the page's memory. The refresh token is in a cookie that the page's scripts can't read.
 - On a 401, the page refreshes once and sends the request again. That is safe because the API refused it before doing anything.
-- `tokens.update(...)` changes the dict in place. The comment above it explains the bug this avoids: a lost new token, then the old one used twice, then no login.
+- [`alone`](../web/shared/api/login.ts#L49): all tabs share the cookie, so they take turns. Two refreshes at once with the same token would end the login.
 - Hiding the failed-jobs list from a normal user is only for comfort. The 403 is the real check.
 
-**Think it through.** The Streamlit server restarts. Is anybody still logged in?
+**Think it through.** You reload the page. Are you still logged in?
 
 <details><summary>Answer</summary>
 
-Not in the page: the tokens were only in memory, so everyone sees the login form. In the database those logins stay open for up to 30 days, but nobody has their tokens any more, so they are harmless.
+Yes. The access token is gone with the page's memory, but the cookie is still there. The page starts with a refresh and gets a new access token.
 </details>
 
 **How it breaks:** the answer to a refresh gets lost on the network. The API has already marked the old token as used, so the next try looks like theft and ends the login.
@@ -337,8 +339,8 @@ Not in the page: the tokens were only in memory, so everyone sees the login form
 
 ### Step 8. The admin API
 
-1. [config.py](../src/rag_admin/config.py) and [api/dependencies.py](../src/rag_admin/api/dependencies.py): [`admin_tools`](../src/rag_admin/api/dependencies.py#L27), then [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L46).
-2. [api/routes/browser_auth.py](../src/rag_admin/api/routes/browser_auth.py): [`login`](../src/rag_admin/api/routes/browser_auth.py#L44), [`refresh`](../src/rag_admin/api/routes/browser_auth.py#L60), [the cookie](../src/rag_admin/api/routes/browser_auth.py#L76), [`logout`](../src/rag_admin/api/routes/browser_auth.py#L95).
+1. [config.py](../src/rag_admin/config.py) and [api/dependencies.py](../src/rag_admin/api/dependencies.py): [`admin_tools`](../src/rag_admin/api/dependencies.py#L39), then [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L61).
+2. [api/routes/browser_auth.py](../src/rag_admin/api/routes/browser_auth.py): [`login`](../src/rag_admin/api/routes/browser_auth.py#L30), [`refresh`](../src/rag_admin/api/routes/browser_auth.py#L49), [`logout`](../src/rag_admin/api/routes/browser_auth.py#L66). The cookie and the `Origin` check are in [browser_login.py](../src/rag_shared/api/browser_login.py), because the chat page logs in the same way ([its routes](../src/rag_assistant/api/routes/browser_auth.py)).
 3. [cli.py](../src/rag_admin/cli.py): deletes old logins. It only saves space.
 
 **Why a cookie needs more protection:** a browser sends cookies by itself, so another website could trigger a request in the admin's name (CSRF). A header with a token is never sent by itself.
@@ -355,7 +357,7 @@ The `Origin` check is a second lock behind `SameSite`.
 **Try it.** The same refresh without a cookie, from another website and from the portal:
 
 ```powershell
-uv run --no-sync python -c "from fastapi.testclient import TestClient; from rag_admin import api; from rag_admin.api.dependencies import AdminTools, admin_tools; api.app.dependency_overrides[admin_tools] = lambda: AdminTools(None, None, 'https://admin.example.com'); c = TestClient(api.app); print([c.post('/api/v1/auth/browser/refresh', headers={'Origin': o}).status_code for o in ('https://evil.example', 'https://admin.example.com')])"
+uv run --no-sync python -c "from fastapi.testclient import TestClient; from rag_admin import api; from rag_admin.api.dependencies import AdminTools, admin_tools; from rag_shared.rate_limit import MemoryRateLimiter; api.app.dependency_overrides[admin_tools] = lambda: AdminTools(None, None, 'https://admin.example.com', MemoryRateLimiter(0)); c = TestClient(api.app); print([c.post('/api/v1/auth/browser/refresh', headers={'Origin': o}).status_code for o in ('https://evil.example', 'https://admin.example.com')])"
 ```
 
 <details><summary>Result</summary>
@@ -363,9 +365,9 @@ uv run --no-sync python -c "from fastapi.testclient import TestClient; from rag_
 `[403, 401]`. The other website is refused before the cookie is even looked at. The portal is allowed to ask, but it isn't logged in.
 </details>
 
-**How it breaks:** two tabs of the portal refresh at the same moment with the same cookie. That looks like theft and ends the login. The portal (M6) needs a lock across tabs.
+**How it breaks:** two tabs of the portal refresh at the same moment with the same cookie. That looks like theft and ends the login. So `alone` in step 7 is a lock across tabs.
 
-**You got it when** you can say why the chat API needs no `Origin` check.
+**You got it when** you can say why `/auth/browser/refresh` checks the `Origin`, and `/auth/refresh` in the chat API doesn't.
 
 ## 4. What is missing or weak
 
@@ -377,7 +379,7 @@ Nothing below is fixed. Tested with the real code and a temporary SQLite file, n
 | 2 | **`rag_chat` can add a portal login.** It may insert into `auth_sessions` and `refresh_tokens`, and nothing limits `app` to `chat` | Somebody with the chat server's database password could add an `admin` login with a refresh token they chose, and the admin API accepts it. Separate `JWT_SECRET`s don't help here | Accepted in the [plan, section 4](plans/admin-portal-implementation-plan.md#two-servers-one-codebase): the portal is only reachable from allowed IP addresses. Row-level security (`app = 'chat'` for `rag_chat`) would close it |
 | 3 | **The admin API has no protected route.** Its access token opens nothing, and there is no `current_principal` on that side | None today. M4 must add the check before the first user route | Yes, M4 |
 | 4 | With the login cache on, a removed role or a disabled account keeps working until the copy expires | None by default: the cache is off | By design, in the README |
-| 5 | `/health`, `/ready`, `/metrics`, `/docs` and `/openapi.json` need no login | Shows traffic numbers and model names to anyone who can reach port 8000 | Partly: from M7 only Streamlit can reach the API |
+| 5 | `/health`, `/ready`, `/metrics`, `/docs` and `/openapi.json` need no login | Shows traffic numbers and model names to anyone who can reach port 8000 | Done on the server: Caddy passes on only `/api/v1` |
 
 How sure number 2 is: the admin API accepted such a login in the test, and the rights come from the README. The insert was not tried as `rag_chat` on PostgreSQL, because Docker was off.
 

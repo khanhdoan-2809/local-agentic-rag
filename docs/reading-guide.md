@@ -1,7 +1,7 @@
 # Reading guide
 
 Read this project file by file, in order: 68 files in 11 parts, about 8,700 lines. Tests are left out.
-Written 2026-12-30 from the code at `a6eef8e`. Line numbers move when the code changes.
+Written 2026-12-30 from the code at `a6eef8e`. Files 61, 63 and 64 were updated on 2027-01-02, when the React page replaced Streamlit. Line numbers move when the code changes.
 
 **On this page:** [The project in one minute](#the-project-in-one-minute) · [How to use this guide](#how-to-use-this-guide) · Parts [1](#part-1-data-and-settings), [2](#part-2-from-file-to-index), [3](#part-3-search), [4](#part-4-the-agent), [5](#part-5-cache-and-index-version), [6](#part-6-background-jobs), [7](#part-7-logs-metrics-time), [8](#part-8-login), [9](#part-9-the-http-api), [10](#part-10-the-page-and-the-admin-project), [11](#part-11-measuring-search) · [The whole trip](#the-whole-trip) · [Summary](#summary)
 
@@ -11,9 +11,7 @@ Written 2026-12-30 from the code at `a6eef8e`. Line numbers move when the code c
 
 You ask a question about your documents (today: two Vietnamese banking laws). The assistant answers **only** from passages it found, and shows where they are.
 
-<img src="images/streamlit-ui.png" alt="The chat page: a question, an answer with numbered citations, and the list of sources with page numbers" width="620">
-
-*The picture is a little older: it shows 623 chunks. The code of today makes 658.*
+<img src="images/chat-ui.png" alt="The chat page: a question, an answer with numbered citations, and the list of sources with page numbers" width="620">
 
 - **Two jobs.** *Load documents*: files become a search index. *Ask a question*: search the index, then let a language model (LLM) write the answer.
 - **They meet in one place:** the index in ChromaDB. One job writes it, the other reads it.
@@ -22,12 +20,12 @@ You ask a question about your documents (today: two Vietnamese banking laws). Th
 
 ![The whole system: the browser, the chat page and the chat API at the top. Below, two paths: asking a question goes to the agent and search, loading documents goes to the job queue and the worker. Both meet at ChromaDB](images/reading/01-big-map.svg)
 
-The code is in three packages and one page:
+The code is in three packages and two pages:
 
 - `src/rag_assistant/`: the chat project. API, agent, search, ingest, cache, jobs.
 - `src/rag_shared/`: what both projects need. Login, database, errors, logs, metrics.
-- `src/rag_admin/`: the admin project. So far only a login for a portal that is not built yet.
-- `ui/app.py`: the page in the picture above.
+- `src/rag_admin/`: the admin project. Accounts, audit log and usage. This guide reads only its login.
+- `web/`: the page in the picture above, and the admin portal.
 
 ---
 
@@ -349,30 +347,32 @@ Calls a model on AWS. An adapter: the agent sees no difference.
 - ⚠️ Unlike file 19, it doesn't look at the time left for the request.
 
 ### 21. redis_memory.py
-[src/rag_assistant/agent/redis_memory.py](../src/rag_assistant/agent/redis_memory.py) · 122 lines
+[src/rag_assistant/agent/redis_memory.py](../src/rag_assistant/agent/redis_memory.py) · 180 lines
 
 The chat history, in Redis. The LLM itself remembers nothing: it gets the history again with every call.
 
-- [`append_turn`](../src/rag_assistant/agent/redis_memory.py#L67): adds a turn, keeps the last 10 messages, deletes the chat after 24 hours without use.
+- [`append_turn`](../src/rag_assistant/agent/redis_memory.py#L95): adds a turn, keeps the last 50, deletes the chat after 30 days without use.
+- [`get`](../src/rag_assistant/agent/redis_memory.py#L56) is for the LLM: the last 10 messages. [`turns`](../src/rag_assistant/agent/redis_memory.py#L69) is for the user: all of them, with their sources.
+- [`delete`](../src/rag_assistant/agent/redis_memory.py#L142): an answer takes up to a minute, and the user can delete the chat meanwhile. So `append_turn` can write to an existing chat only. `WATCH` makes the check and the write one step, like a version check in an `UPDATE`.
 - Redis is down? The chat goes on without history.
 
 ### 22. rag_agent.py ⭐
-[src/rag_assistant/agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py) · 893 lines
+[src/rag_assistant/agent/rag_agent.py](../src/rag_assistant/agent/rag_agent.py) · 922 lines
 
 The graph in the drawing. The longest file, so don't read it from top to bottom:
 
-1. [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L412): the table of contents. Compare it with the drawing.
+1. [`_build_graph`](../src/rag_assistant/agent/rag_agent.py#L435): the table of contents. Compare it with the drawing.
 2. [`_State`](../src/rag_assistant/agent/rag_agent.py#L233): what travels through the graph. Fields with `Annotated` are **added to**, the others are **replaced**.
-3. The steps in order: [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L462), [`_check_cache`](../src/rag_assistant/agent/rag_agent.py#L498), [`_first_search`](../src/rag_assistant/agent/rag_agent.py#L537), [`_ask_llm`](../src/rag_assistant/agent/rag_agent.py#L578), [`_run_tools`](../src/rag_assistant/agent/rag_agent.py#L595), [`_force_answer`](../src/rag_assistant/agent/rag_agent.py#L677), [`_check_citations`](../src/rag_assistant/agent/rag_agent.py#L796), [`_remember`](../src/rag_assistant/agent/rag_agent.py#L808).
-4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L857): when may another chat use this answer? Only if no earlier turn can change what the question means.
+3. The steps in order: [`_shortcuts`](../src/rag_assistant/agent/rag_agent.py#L485), [`_check_cache`](../src/rag_assistant/agent/rag_agent.py#L521), [`_first_search`](../src/rag_assistant/agent/rag_agent.py#L560), [`_ask_llm`](../src/rag_assistant/agent/rag_agent.py#L601), [`_run_tools`](../src/rag_assistant/agent/rag_agent.py#L618), [`_force_answer`](../src/rag_assistant/agent/rag_agent.py#L700), [`_check_citations`](../src/rag_assistant/agent/rag_agent.py#L819), [`_remember`](../src/rag_assistant/agent/rag_agent.py#L831).
+4. [`_cache_keys`](../src/rag_assistant/agent/rag_agent.py#L886): when may another chat use this answer? Only if no earlier turn can change what the question means.
 
 Look for these:
 
 - **The code does the first search**, not the model. A small model sometimes skips it and answers from memory.
-- [`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L752) shows this search as if the model had asked for it. That is the format it knows from training.
+- [`_first_messages`](../src/rag_assistant/agent/rag_agent.py#L775) shows this search as if the model had asked for it. That is the format it knows from training.
 - **What ends the loop?** A counter. After 3 searches (the first one counts), the model gets one last call without the tool.
 - ⚠️ [`ANSWER_SETTINGS`](../src/rag_assistant/agent/rag_agent.py#L71): a new setting that can change answers must be added here, or old answers stay in the cache.
-- **Newer than the drawing:** with `ASK_USER=true`, [`_ask_user`](../src/rag_assistant/agent/rag_agent.py#L655) stops the graph with a question for you, and your reply goes back to `first_search`. [paused_questions.py](../src/rag_assistant/agent/paused_questions.py) keeps the stopped graph in PostgreSQL. Off by default: [ADR 0003](adr/0003-pause-and-resume.md) says why.
+- **Newer than the drawing:** with `ASK_USER=true`, [`_ask_user`](../src/rag_assistant/agent/rag_agent.py#L678) stops the graph with a question for you, and your reply goes back to `first_search`. [paused_questions.py](../src/rag_assistant/agent/paused_questions.py) keeps the stopped graph in PostgreSQL. Off by default: [ADR 0003](adr/0003-pause-and-resume.md) says why.
 
 **In short**
 - The model decides one thing: answer now, or search again.
@@ -663,25 +663,25 @@ Builds every object once and connects them. You know all the names here by now.
 - [`warm_up`](../src/rag_assistant/application.py#L203) loads the models in the background, so the first user doesn't wait for that.
 
 ### 46. versioning.py
-[src/rag_shared/api/versioning.py](../src/rag_shared/api/versioning.py) · 50 lines
+[src/rag_shared/api/versioning.py](../src/rag_shared/api/versioning.py) · 16 lines
 
-`/api/v1/...` is the contract. `/api/...` is the old path. It still works, and tells the client to move.
+Every endpoint is under `/api/v1`. `version_prefix` finds that prefix in a request's path, for the metrics and for the `Location` of a job.
 
 ### 47. errors.py
-[src/rag_shared/api/errors.py](../src/rag_shared/api/errors.py) · 248 lines
+[src/rag_shared/api/errors.py](../src/rag_shared/api/errors.py) · 274 lines
 
 One format for every error.
 
-- [`ErrorCode`](../src/rag_shared/api/errors.py#L40): clients look at the `code`, not at the text. A code is never renamed.
+- [`ErrorCode`](../src/rag_shared/api/errors.py#L35): clients look at the `code`, not at the text. A code is never renamed.
 - [`ApiError`](../src/rag_shared/api/errors.py#L99): the only thing that a route raises.
-- [`_handle_database_down`](../src/rag_shared/api/errors.py#L239): PostgreSQL is gone, so the answer is 503 ("try later") and not 401 ("you are logged out").
+- [`_handle_database_down`](../src/rag_shared/api/errors.py#L265): PostgreSQL is gone, so the answer is 503 ("try later") and not 401 ("you are logged out").
 
 ### 48. base.py
-[src/rag_shared/api/base.py](../src/rag_shared/api/base.py) · 140 lines
+[src/rag_shared/api/base.py](../src/rag_shared/api/base.py) · 135 lines
 
 Around every request of both APIs: an ID, one log line, the metrics.
 
-- Read [`log_and_measure_requests`](../src/rag_shared/api/base.py#L72). The rest are its helpers.
+- Read [`log_and_measure_requests`](../src/rag_shared/api/base.py#L70). The rest are its helpers.
 - The metric uses `/api/v1/jobs/{job_id}`, not the real address. Otherwise every job would make a new time series.
 
 ### 49. schemas.py (shared)
@@ -716,11 +716,12 @@ The checks that run before a route. Like middleware, but each route picks its ow
 - ⚠️ Every `ValueError` becomes a 400, "your mistake". The embedder (file 10) raises `ValueError` too, so a fault in the server can look like a bad question.
 
 ### 53. conversations.py
-[src/rag_assistant/api/routes/conversations.py](../src/rag_assistant/api/routes/conversations.py) · 50 lines
+[src/rag_assistant/api/routes/conversations.py](../src/rag_assistant/api/routes/conversations.py) · 127 lines
 
-`GET /conversations`: your own recent chats.
+`GET /conversations`: your own recent chats. `GET /conversations/{session_id}`: one of them, to read again. `DELETE`: remove it.
 
 - It answers 503 when Redis is down. An empty list would look as if your chats were gone.
+- Somebody else's chat is a 404. The user's ID is part of the Redis key, so there is nothing to compare and nothing to forget.
 
 ### 54. jobs.py
 [src/rag_assistant/api/routes/jobs.py](../src/rag_assistant/api/routes/jobs.py) · 94 lines
@@ -758,7 +759,7 @@ For machines: is it alive, is it ready, what are the numbers?
 - `/ready` checks the index, the LLM and the database. With Bedrock it only checks that AWS credentials exist, not that the model answers.
 
 ### 59. main.py
-[src/rag_assistant/api/main.py](../src/rag_assistant/api/main.py) · 192 lines
+[src/rag_assistant/api/main.py](../src/rag_assistant/api/main.py) · 180 lines
 
 Starts and stops the API, and adds the routes.
 
@@ -784,23 +785,20 @@ A 503 with `Retry-After: 5`, at once. By default 8 chats run at the same time in
 
 ## Part 10. The page and the admin project
 
-Two clients, and two ways to keep a token safe.
+A page in the browser and a script: two ways to keep a token safe.
 
-![The chat keeps its tokens on the Streamlit server. The admin portal keeps the refresh token in an HttpOnly cookie, and the admin API checks the Origin header](images/reading/13-two-clients.svg)
+![A page keeps the access token in memory and the refresh token in an HttpOnly cookie, and the API checks the Origin header. A script keeps both tokens itself and sends a header](images/reading/13-two-clients.svg)
 
-**Guess first:** why does the admin API check which website a request comes from, and the chat API doesn't?
+**Guess first:** why does the API check which website a cookie login comes from, and not where a request with a token in a header comes from?
 
-### 61. app.py (the page)
-[ui/app.py](../ui/app.py) · 554 lines
+### 61. The page
+[web/chat/src/](../web/chat/src/) · about 1,000 lines of React. Read three files:
 
-The chat page. It knows the API only over HTTP.
+- [login.ts](../web/shared/api/login.ts) (137 lines, shared with the portal). [`fetchLoggedIn`](../web/shared/api/login.ts#L121): on a 401 it gets a new token and tries once more. [`alone`](../web/shared/api/login.ts#L49): one tab at a time, because a refresh token works once.
+- [conversation.ts](../web/chat/src/conversation.ts) (191 lines). The questions and answers on the page. When the login ends in the middle of a question, the question waits for the same person.
+- [Answer.tsx](../web/chat/src/components/Answer.tsx) (164 lines). One answer with its sources. It shows no pictures and no links: a text hidden in a document could use them to send your chat away. [`linkCitations`](../web/chat/src/lib/citations.ts) turns `[[chunk_id]]` into `[1]`.
 
-- Streamlit runs the whole file again after every click. Only `st.session_state` stays.
-- Start at the end, with [`main`](../ui/app.py#L498), then [`call_api`](../ui/app.py#L48): on a 401 it gets a new token and tries once more.
-- [`ingest_and_wait`](../ui/app.py#L234): asks every second if the job is done.
-- [`number_citations`](../ui/app.py#L174): turns `[[chunk_id]]` into `[1]`.
-
-<img src="images/streamlit-login.png" alt="The login page of the chat, with the form for a one-time code open" width="480">
+<img src="images/chat-login.png" alt="The login page of the chat, with the form for a one-time code open" width="480">
 
 ### 62. config.py (admin)
 [src/rag_admin/config.py](../src/rag_admin/config.py) · 42 lines
@@ -808,18 +806,18 @@ The chat page. It knows the API only over HTTP.
 Four settings. Its own secret for tokens, so neither API can sign tokens for the other.
 
 ### 63. dependencies.py (admin)
-[src/rag_admin/api/dependencies.py](../src/rag_admin/api/dependencies.py) · 57 lines
+[src/rag_admin/api/dependencies.py](../src/rag_admin/api/dependencies.py) · 111 lines
 
 The database, the tokens, and one extra check.
 
-- [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L46): only the portal's own address may use the cookie.
+- [`require_portal_origin`](../src/rag_admin/api/dependencies.py#L61): only the portal's own address may use the cookie.
 
 ### 64. browser_auth.py
-[src/rag_admin/api/routes/browser_auth.py](../src/rag_admin/api/routes/browser_auth.py) · 103 lines
+[src/rag_admin/api/routes/browser_auth.py](../src/rag_admin/api/routes/browser_auth.py) · 72 lines
 
-Login for the portal. The refresh token is only ever in a cookie.
+Login for the portal. The refresh token is only ever in a cookie. The [chat API has the same three routes](../src/rag_assistant/api/routes/browser_auth.py) for its page.
 
-- [`_token_response`](../src/rag_admin/api/routes/browser_auth.py#L76) sets it: `HttpOnly` (scripts can't read it), `Secure` (only HTTPS), `SameSite=Strict` (not for other websites).
+- [`RefreshCookie`](../src/rag_shared/api/browser_login.py#L59), in the shared package, sets it: `HttpOnly` (scripts can't read it), `Secure` (only HTTPS), `SameSite=Strict` (not for other websites).
 - An active user who is not an admin gets the same answer as for a wrong password.
 
 ### 65. main.py (admin)
@@ -833,13 +831,13 @@ Like file 59, but small: no models, no Redis, no worker.
 One command, `local-rag-admin auth cleanup`. It deletes old logins to save space.
 
 **In short**
-- The chat page keeps the tokens on its server. The browser never sees them.
-- The portal uses a cookie, so it needs protection against other websites (CSRF).
-- The admin project is only a beginning: no page, and no route behind the login yet.
+- Both pages keep the short token in memory and the long one in a cookie that scripts can't read.
+- A cookie needs protection against other websites (CSRF).
+- The admin project has more routes than this guide shows: users, audit log and usage.
 
 <details><summary>Answer</summary>
 
-The admin API uses a cookie, and a browser sends cookies by itself, also when another website starts the request. The chat API uses a header, and a browser never adds that by itself.
+A browser sends cookies by itself, also when another website starts the request. It never adds a header with a token by itself.
 </details>
 
 ---

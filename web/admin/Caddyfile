@@ -1,0 +1,31 @@
+# The admin portal and the admin API at one address, so the login cookie is
+# first-party and no CORS is needed.
+#
+# Locally: http://localhost:8080. On the server SITE_ADDRESS is the host name,
+# and CERTIFICATE_IMPORT=dns_certificate, because that server is closed to the
+# internet and Let's Encrypt can only check it over DNS.
+import site.caddy
+
+(dns_certificate) {
+	tls {
+		dns route53 {
+			region {$AWS_REGION:ap-southeast-1}
+			hosted_zone_id {$ROUTE53_ZONE_ID}
+		}
+	}
+}
+
+(no_certificate) {
+}
+
+{$SITE_ADDRESS::8080} {
+	import {$CERTIFICATE_IMPORT:no_certificate}
+	import site
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy {$ADMIN_API:admin-api:8001}
+	}
+}

@@ -9,13 +9,13 @@ Ask questions about your own PDF, DOCX, TXT, and Markdown files, fully on your m
 - **Vector database:** ChromaDB
 - **Cache:** Redis
 - **API:** FastAPI
-- **Chat UI:** Streamlit
+- **Chat page:** React
 - **Admin portal:** React, for user accounts, the audit log and usage
 - **Monitoring:** Prometheus, Loki, Alloy and Grafana
 
 <table>
   <tr>
-    <td rowspan="2" width="50%" valign="top"><a href="#chat-ui">Chat</a>: answers from your documents, with their sources<br><img src="docs/images/streamlit-ui.png" alt="Chat page: a question, its answer with numbered citations, and the list of sources"></td>
+    <td rowspan="2" width="50%" valign="top"><a href="#chat-page">Chat</a>: answers from your documents, with their sources<br><img src="docs/images/chat-ui.png" alt="Chat page: a question, its answer with numbered citations, and the list of sources"></td>
     <td><a href="#admin-portal">Admin portal</a>: accounts and logins<br><img src="docs/images/portal-users.png" alt="Admin portal: the list of users with their role, status and last login"></td>
   </tr>
   <tr>
@@ -121,7 +121,7 @@ The API also needs a login, so it needs two more settings in `.env`:
 
 You add the tables and the first admin by hand: see [User accounts database](#user-accounts-database). That admin adds everyone else in the [admin portal](#admin-portal).
 
-Put your files in `data/documents/`. Then start the [API](#run-the-api) and the [chat UI](#chat-ui), log in as an admin and click **Nạp tài liệu** to index them. Indexing and asking questions work only through the web.
+Put your files in `data/documents/`. Then start the [API](#run-the-api) and the [chat page](#chat-page), log in as an admin and click **Nạp tài liệu** to index them. Indexing and asking questions work only through the web.
 
 For development:
 
@@ -134,7 +134,7 @@ python tools/evaluate.py --compare data/evaluation/baseline.json   # what change
 python tools/evaluate_answers.py --compare data/evaluation/answer-baseline.json   # the answers too: 30 minutes or more on a CPU
 ```
 
-`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. `tests/test_ui.py` needs Streamlit: `uv sync --extra dev --extra ui`. Part of `tests/test_deploy.py` runs only on Linux. The [admin portal](#admin-portal) has its own tests.
+`tests/test_redis_integration.py` runs against a real Redis on `127.0.0.1:6379` (database 15, its own keys only). Without one, those tests are skipped; the others use stand-ins from `tests/fakes.py`. `tests/test_database_integration.py` works the same way with PostgreSQL: `docker compose up -d postgres`. Part of `tests/test_deploy.py` runs only on Linux. The [two pages](#work-on-the-pages) have their own tests.
 
 CI runs all the tests on every pull request, with nothing skipped, but not `tools/evaluate.py` or `tools/evaluate_answers.py`: see [CI](#ci).
 
@@ -157,10 +157,13 @@ Open `http://127.0.0.1:8000/docs`.
 | `GET /api/v1/failed-jobs` | Admin | Every admin's failed ingest jobs, newest first (at most 50). Not rate-limited. See [Failed jobs](#failed-jobs-dead-letter-list) |
 | `POST /api/v1/failed-jobs/{job_id}/retry` | Admin | Queue a new job for the same path. Answers **202** with the new job, like ingest. **404** when the job is not on the list, **503** when the queue is full |
 | `POST /api/v1/chat` | Yes | Ask a question |
-| `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [List conversations](#list-conversations) |
+| `GET /api/v1/conversations` | Yes | Your recent chats, newest first (at most 50). **503** + `Retry-After` when Redis is down. Not rate-limited. See [Old conversations](#old-conversations) |
+| `GET /api/v1/conversations/{session_id}` | Yes | The questions and answers of one of your chats, with their sources. **404** when it has expired or isn't yours. Not rate-limited |
+| `DELETE /api/v1/conversations/{session_id}` | Yes | Delete one of your chats, for good. **204**, or **404** like above. Not rate-limited |
 | `POST /api/v1/auth/login` | No | Email and password for a 15-minute access token and a refresh token. Needs the [accounts database](#user-accounts-database) |
 | `POST /api/v1/auth/refresh` | No | A refresh token for a new pair of tokens. See [Stay logged in](#stay-logged-in) |
 | `POST /api/v1/auth/logout` | Yes | Ends that login |
+| `POST /api/v1/auth/browser/login`, `/refresh`, `/logout` | No | The same for the [chat page](#chat-page): the refresh token is in a cookie that page scripts can't read. **403** unless the `Origin` header is exactly `CHAT_ORIGIN` |
 | `POST /api/v1/auth/logout-all` | Yes | Ends all of your logins: other devices and the admin portal too |
 | `POST /api/v1/auth/password-reset` | No | A one-time code from an admin, for a new password |
 | `GET /api/v1/users/me` | Yes | Your own email, name and role |
@@ -204,7 +207,9 @@ $h = @{ Authorization = "Bearer $($login.access_token)" }
 - **After 5 wrong passwords the account is locked for 15 minutes**, even for the right password. Chat and the portal count separately, so nobody can lock an admin out of the portal by failing in chat. A password reset ends the lock.
 - **The answer to a failed login never says why:** an unknown email, a wrong password, a locked and a disabled account all get the same 401, after the same time. The log line `Login refused` has the user's ID and `locked`.
 
-### List conversations
+### Old conversations
+
+The [chat page](#chat-page) shows them in its sidebar. By script:
 
 ```powershell
 Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | ConvertTo-Json
@@ -223,7 +228,42 @@ Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations -Headers $h | 
 - **`last_question`:** the first 100 characters of the last question.
 - **`updated_at`:** when the chat was last used, in Unix time (seconds).
 
-Each user sees only their own chats. A chat leaves the list after `SESSION_TTL_SECONDS` without use.
+Read one of them:
+
+```powershell
+Invoke-RestMethod -Uri http://localhost:8000/api/v1/conversations/demo-1 -Headers $h | ConvertTo-Json -Depth 5
+```
+
+```json
+{
+  "session_id": "demo-1",
+  "awaiting_reply": false,
+  "turns": [
+    {
+      "question": "Điều kiện vay vốn là gì?",
+      "answer": "... [[3f2a9c0b7d1e4a5f6b8c9d0e]]",
+      "sources": [
+        { "chunk_id": "3f2a9c0b7d1e4a5f6b8c9d0e", "source": "thong-tu-39-2016-cho-vay-hop-nhat-2026.pdf", "page": 8, "score": 3.964 }
+      ]
+    }
+  ]
+}
+```
+
+Delete it:
+
+```powershell
+Invoke-RestMethod -Method Delete -Uri http://localhost:8000/api/v1/conversations/demo-1 -Headers $h
+```
+
+- **Each user sees and deletes only their own chats.** Somebody else's answers 404, like one that never was.
+- **Deleting is for good.** It removes the chat from Redis and a question that waits for a reply from PostgreSQL. An answer that is still being written for this chat is not saved. What stays: the answer cache, which has no user and no question in it, for up to `ANSWER_CACHE_TTL_SECONDS`, and the token counts in `usage_events`.
+- **A chat is deleted after `SESSION_TTL_SECONDS` without use** (default 30 days), and keeps its last 50 turns. The model still reads only the last `MAX_HISTORY_MESSAGES` (default 10) messages.
+- **A chat of 3 turns takes about 4 KB in Redis,** a full one of 50 turns about 62 KB. The 256 MB of Redis would hold about 65,000 chats of 3 turns, but the caches use the same memory. When it is full, Redis deletes roughly what was unused longest, so an old chat can disappear before its 30 days.
+- **The list shows the 50 newest chats.** Older ones are still kept, and can be read by their `session_id`.
+- **Questions that found nothing or failed are missing.** They are not kept, because a small model that reads an earlier "not found" tends to repeat it.
+- **`awaiting_reply`** is true when the last answer is a [question back to the user](#questions-back-to-the-user): your next message is the reply. A chat that so far has only that question is not in the list.
+- Chats from before this endpoint have no sources.
 
 ### Questions back to the user
 
@@ -267,14 +307,13 @@ flowchart TD
 
 - **Branch on `code`**, never on `detail` (its wording may change). One status can have several codes: 503 is `server_busy`, `queue_full`, `queue_unavailable`, `history_unavailable` or `database_unavailable`. For a code you don't know, fall back to `status`. All codes: `ErrorCode` in [errors.py](src/rag_shared/api/errors.py).
 - **`validation_failed` (422)** also has `errors`: one `{field, message}` per bad field.
-- **The old paths** (`/api/chat`, `/api/ingest`, `/api/jobs/{job_id}`) still work, with their old error format, `{"detail": ...}`. They answer with a `Deprecation` header and a `Link` to the new path. Before removing them, check that nobody calls them: `sum by (route) (increase(rag_http_requests_total{route=~"/api/(chat|ingest|jobs.*)"}[7d]))`.
 - **Changing the API:** a test fails when the code and its file differ. For a safe change (a new optional field, a new endpoint), raise the minor number of `CONTRACT_VERSION` in [main.py](src/rag_assistant/api/main.py), or `ADMIN_CONTRACT_VERSION` in [the admin API's main.py](src/rag_admin/api/main.py), run the command below and commit the file. A breaking change (a field removed, renamed or newly required) goes in `/api/v2`.
 
 ```powershell
 python tools/export_openapi.py
 ```
 
-Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login, and [ADR 0003](docs/adr/0003-pause-and-resume.md) for questions back to the user.
+Why it works this way: [ADR 0001](docs/adr/0001-api-contract.md), [ADR 0002](docs/adr/0002-login-replaces-api-keys.md) for login, [ADR 0003](docs/adr/0003-pause-and-resume.md) for questions back to the user, and [ADR 0004](docs/adr/0004-chat-page-in-the-browser.md) for the chat page.
 
 ### Admin API
 
@@ -327,7 +366,7 @@ Use a new terminal, because these settings replace the ones in `.env`. **Give ea
 docker compose up --build
 ```
 
-This starts the API, the ingest worker, Redis, PostgreSQL, the chat UI and the [admin portal](#admin-portal). PostgreSQL is for the [user accounts](#user-accounts-database): add its tables first, or nobody can log in. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
+This starts the API, the ingest worker, Redis, PostgreSQL, the [chat page](#chat-page) and the [admin portal](#admin-portal). PostgreSQL is for the [user accounts](#user-accounts-database): add its tables first, or nobody can log in. Ollama runs on your host by default; to run it in Docker too, add `--profile ollama`.
 
 The Chroma database in Docker starts empty, so [log in](#log-in) as an admin and index the sample documents once. The API answers at once with a job; ask for the job until its `status` is `done`:
 
@@ -395,7 +434,7 @@ Measured on a laptop CPU (AMD Ryzen 7, no GPU), each question in a new chat, ans
 - **Reranking is next, at about 1.4 s.** The cross-encoder scores up to 30 found chunks (`RERANK_CANDIDATES`). A lower number is faster, but the right chunk may then be dropped before it is scored.
 - **Search and context take milliseconds.** Embedding is about 0.2 s, or about 0.1 ms when the question's vector is already in the [embedding cache](#caching).
 
-Where to see the times (for developers; the chat UI and the `/api/v1/chat` response don't show them):
+Where to see the times (for developers; the chat page and the `/api/v1/chat` response don't show them):
 
 - **Logs:** the `Chat completed` line has `timings_ms`, for example `{"embed": 169.4, "dense": 3.5, "bm25": 2.7, "rerank": 1293.7, "context": 0.0, "llm": 7117.7}`. A cache hit or small talk has `{}`, because no step ran.
 - **Grafana:** **Average time per step** lists the steps slowest first, over the selected time range. **p95 step latency** shows them over time (see [Monitoring](#monitoring)). Startup warm-up adds one `llm` call, and a question asked while the models are still loading makes `embed` and `rerank` look slow.
@@ -473,7 +512,7 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 ### How to see it
 
-- **Chat UI:** the status line says **Từ bộ nhớ đệm** instead of **Câu trả lời mới**, and **Activities** shows "Lấy câu trả lời từ bộ nhớ đệm".
+- **Chat page:** the status line says **Từ bộ nhớ đệm** instead of **Câu trả lời mới**, and **Các bước xử lý** shows "Lấy câu trả lời từ bộ nhớ đệm".
 - **Logs:** `Chat completed` has `cache_status`:
 
   | Value | Meaning |
@@ -487,52 +526,55 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 - **Grafana:** the **answer cache hit ratio** panel (see [Monitoring](#monitoring)).
 
-## Chat UI
+## Chat page
 
-Open `http://localhost:8501` and log in with your email and password. A new user first opens **Bạn có mã đặt mật khẩu?** (do you have a code to set a password?) and chooses a password with the one-time code from an admin:
+Open `http://localhost:8501` and log in with your email and password. Use exactly this address: the API refuses a login from any other one, also from `http://127.0.0.1:8501`. A new user first opens **Bạn có mã đặt mật khẩu?** (do you have a code to set a password?) and chooses a password with the one-time code from an admin:
 
-![Login page: the form for email and password, and below it the open form for a one-time code and a new password](docs/images/streamlit-login.png)
+![Login page: the form for email and password, and below it the open form for a one-time code and a new password](docs/images/chat-login.png)
 
 Then chat with your documents. Here, an admin is logged in:
 
-![Chat page for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/streamlit-ui.png)
+![Chat page for an admin: an answer with numbered citations and its sources, and in the sidebar the ingest, new conversation and log out buttons](docs/images/chat-ui.png)
 
 Each answer shows:
-- the answer, with citations numbered `[1]`, `[2]`... that match the **Nguồn tham khảo** (sources) list;
+- the answer, with citations numbered `[1]`, `[2]`... A click on one opens the **Nguồn tham khảo** (sources) list at that source;
 - a status line: **Câu trả lời mới** (fresh answer) or **Từ bộ nhớ đệm** (from the cache), time, searches, sources, and the **Request ID** (paste it into Grafana to see that request's logs);
 - **Các bước xử lý** (activities): what the agent did (searches and their queries, or a direct reply to small talk).
 
-The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. Its controls:
+The sidebar shows whether the API is up, how many chunks are indexed and who is logged in. On a phone it is behind **Menu**. Its controls:
 
 | Control | User | Admin |
 |---|---|---|
-| **Nạp tài liệu** (ingest documents) | Not shown | Indexes `data/documents`. The page waits up to 200 seconds; a longer job goes on in the worker |
-| **Lần nạp bị lỗi** (failed ingests), each with **Thử lại** (retry) | Not shown | Shown only when a job has [failed](#failed-jobs-dead-letter-list). A retry waits for its result like an ingest does |
 | **Cuộc trò chuyện mới** (new conversation) | Yes | Yes |
+| **Gần đây** (recent): the [old conversations](#old-conversations). A click opens one, and the next question continues it. The bin deletes one, after a confirmation | Yes | Yes |
+| **Nạp tài liệu** (ingest documents) | Not shown | Indexes `data/documents`, and shows the result when the job is done. The worker goes on if you close the page |
+| **Lần nạp bị lỗi** (failed ingests), each with **Thử lại** (retry) | Not shown | Shown only when a job has [failed](#failed-jobs-dead-letter-list). A retry waits for its result like an ingest does |
 | **Đổi mật khẩu** (change password) | Yes | Not shown: admins use the [portal](#admin-portal) |
 | **Đăng xuất** (log out) | Yes | Yes |
 
-Below the login form, **Bạn có mã đặt mật khẩu?** takes the one-time code of a new account or a password reset.
+How a question gets to the API:
 
 ```mermaid
 flowchart LR
-    B["Browser"] --> U["Streamlit server<br/>ui, port 8501"]
-    U -->|"Authorization: Bearer token<br/>X-Request-ID: ui-..."| A["API<br/>port 8000"]
+    B["Browser"] --> C["Caddy<br/>ui, port 8501"]
+    C -->|"files"| F["React app"]
+    C -->|"/api/v1/..."| A["Chat API<br/>port 8000"]
 ```
 
-The UI is a small server of its own: the browser only talks to Streamlit, and Streamlit calls the API. **The tokens stay on the Streamlit server and never reach the browser.** Streamlit passes on the browser's address and name (`X-Forwarded-For`, `User-Agent`), for the login limit and the list of logins.
-
-- The page refreshes its login by itself. After 7 days without use, or 30 days in all, the form comes back, and once you log in again, the question you had just asked gets its answer.
-- Each browser tab has its own login, and reloading the page brings the form back.
+- **The access token is only in the page's memory** and lasts 15 minutes. The refresh token is in a cookie that scripts can't read and that goes only to the login endpoints.
+- **The page refreshes its login by itself,** also after a reload, and all tabs share one login. After 7 days without use, or 30 days in all, the form comes back. Once you log in again, the question you had just asked gets its answer.
+- **After a reload the page is empty.** The chat is the first one under **Gần đây**. Opened from there, an answer has its sources, but not its time, request ID and steps.
+- **You can leave a question that is still being answered,** for a new or an old conversation. Its chat is in the list when the answer is ready.
+- **An answer can't load anything or send you anywhere.** The page shows Markdown without HTML, pictures and links, and a strict Content Security Policy allows only the page's own files. Otherwise a text hidden in a document could make the model write a picture whose address carries your chat to another server.
+- **Caddy passes on only `/api/v1/...`,** with bodies of at most 1 MB. It hides `/auth/login` and `/auth/refresh`, which put the refresh token in the answer: those are for scripts, on port 8000.
 - Asking the same question again returns the saved answer in milliseconds, with its sources. See [Caching](#caching) for when that happens.
-- Errors are shown as plain messages: a wrong password (401), an ingest by someone who is not an admin (403), too many requests with the wait time (429), or a timeout (504).
+- Errors are shown as plain messages, chosen by the `code` of the [API's error](#api-contract). A question that failed is sent again only when you click **Hỏi lại** (ask again).
 
-To run the UI without Docker, against the API on your machine:
+| Setting | Default | Meaning |
+|---|---|---|
+| `CHAT_ORIGIN` | none | The address of the page, like `https://chat.example.com`. Docker Compose sets it. Empty: nobody can log in on the page, only scripts |
 
-```powershell
-pip install -e ".[ui]"
-streamlit run ui/app.py
-```
+To change the page, see [Work on the pages](#work-on-the-pages).
 
 ## Admin portal
 
@@ -574,42 +616,57 @@ flowchart LR
 - **Several tabs share one login.** They take turns when they refresh, because each refresh token works once.
 - **A strict Content Security Policy** allows only the app's own scripts and styles, and no other site may show the portal in a frame.
 
-The code is in `admin-ui/`: React, TypeScript, Vite and Tailwind. You need Node 24. For daily work, start the admin API ([on port 8001](#admin-api)) and then:
+## Work on the pages
+
+Both pages are in `web/`: React, TypeScript, Vite and Tailwind, with one list of packages.
+
+| Folder | Is |
+|---|---|
+| `web/chat/` | The [chat page](#chat-page), in Vietnamese |
+| `web/admin/` | The [admin portal](#admin-portal), in English |
+| `web/shared/` | What both use: login and token refresh, the API client, buttons and fields, colours, the web server's rules |
+
+`chat/` and `admin/` never import each other, and `npm run check` fails if they do.
+
+You need Node 24. For daily work, start the [chat API](#run-the-api) on port 8000 with `CHAT_ORIGIN=http://localhost:8501`, or the admin API [on port 8001](#admin-api), and then:
 
 ```powershell
-cd admin-ui
+cd web
 npm ci
-npm run dev        # http://localhost:5173, reloads on every change
-npm run check      # types and lint
-npm test           # unit tests
-npm run e2e        # Chrome against the real admin API; needs PostgreSQL and Chrome
+npm run dev:chat   # or dev:admin. http://localhost:5173, reloads on every change
+npm run check      # types and lint, for both
+npm test           # unit tests, for both
+npm run e2e:chat   # or e2e:admin. Chrome against the real API; needs PostgreSQL and Chrome
 ```
 
-`npm run e2e` serves the portal with Vite. To test the real web server instead, start the image on the same port first, and the tests use it:
+The browser tests start the real API on a new, empty database and delete it afterwards. The chat's models are stand-ins, so no Ollama is needed.
+
+They serve the page with Vite. To test the real web server instead, start the image on the same port first, and the tests use it:
 
 ```powershell
+docker run -d --rm --name chat-e2e -p 127.0.0.1:4174:4174 -e SITE_ADDRESS=:4174 -e CHAT_API=host.docker.internal:8012 local-agentic-rag-ui:dev
 docker run -d --rm --name portal-e2e -p 127.0.0.1:4173:4173 -e SITE_ADDRESS=:4173 -e ADMIN_API=host.docker.internal:8011 local-agentic-rag-admin-ui:dev
 ```
 
-Do that too if the tests suddenly can't connect to `localhost:4173`: on one Windows PC, Vite's process sometimes crashed during a run (Node 24.15.0).
+Do that too if the tests suddenly can't connect to `localhost:4173` or `4174`: on one Windows PC, Vite's process sometimes crashed during a run (Node 24.15.0).
 
-**After a change in the admin API,** run `python tools/export_openapi.py`, then `npm run types`. It writes `src/api/schema.d.ts` from `docs/openapi-admin.json`, so the type check shows every call that no longer fits. CI fails when the file is out of date.
+**After a change in an API,** run `python tools/export_openapi.py`, then `npm run types`. It writes each page's `src/api/schema.d.ts` from `docs/openapi.json` and `docs/openapi-admin.json`, so the type check shows every call that no longer fits. CI fails when a file is out of date.
 
-`npm ci` runs no install scripts, and `npm install` refuses versions younger than 7 days (`admin-ui/.npmrc`): most stolen npm packages are found and removed within days.
+`npm ci` runs no install scripts, and `npm install` refuses versions younger than 7 days (`web/.npmrc`): most stolen npm packages are found and removed within days.
 
-### Browse the vector index
+## Browse the vector index
 
 A read-only page to inspect the local Chroma index (`CHROMA_PATH`): chunks per file, text filter, and each chunk's text, metadata and vector.
 
 ```powershell
-uv run --extra ui streamlit run tools/chroma_browser.py --server.port 8502
+uv run --extra tools streamlit run tools/chroma_browser.py --server.port 8502
 ```
 
 It opens the files directly (Chroma runs embedded, there is no server), so it shows the index of an API that runs on your machine, not the Docker `chroma-data` volume. Press **Reload from disk** after an ingest.
 
 ## Rate limiting
 
-Each user can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` and listing `GET /api/v1/conversations` are not counted. One uncached chat keeps the local model busy for up to a minute, so one user must not be able to fill the queue for everyone.
+Each user can send at most `RATE_LIMIT_PER_MINUTE` requests per minute to `/api/v1/chat` and `/api/v1/ingest` together. Polling `GET /api/v1/jobs/<id>` and reading or deleting `/api/v1/conversations` are not counted. One uncached chat keeps the local model busy for up to a minute, so one user must not be able to fill the queue for everyone.
 
 ```mermaid
 flowchart TD
@@ -652,9 +709,11 @@ Try it with `RATE_LIMIT_PER_MINUTE=3`. An empty message is rejected without call
 
 ### Login limit
 
-Each address can send at most `LOGIN_RATE_LIMIT_PER_MINUTE` (default `10`, `0` = off) requests per minute to each of the login, refresh and password endpoints. It slows down guessing over many accounts; the [login lock](#passwords-and-the-login-lock) protects one account. The chat API counts in Redis. The admin API has no Redis and is one process, so it counts in memory.
+Each address can send at most `LOGIN_RATE_LIMIT_PER_MINUTE` (default `10`, `0` = off) requests per minute to each of the login and password endpoints. It slows down guessing over many accounts; the [login lock](#passwords-and-the-login-lock) protects one account. The chat API counts in Redis. The admin API has no Redis and is one process, so it counts in memory.
 
-**Which address counts:** the one that connected, unless it is listed in `FORWARDED_ALLOW_IPS`. Then the API believes its `X-Forwarded-For`. On the servers that is exactly one container, so a client can't make up an address. Never put `*` there on a server. Without a proxy, as in local Docker, all users of the chat page share the page's address.
+In the chat API, refreshes have their own, higher limit: `REFRESH_RATE_LIMIT_PER_MINUTE` (default `120`, `0` = off). Every opening of the chat page is one refresh, and everyone in an office can have the same address. In the admin API they share the lower one.
+
+**Which address counts:** the one that connected, unless it is listed in `FORWARDED_ALLOW_IPS`. Then the API believes its `X-Forwarded-For`. On the servers that is exactly one container, so a client can't make up an address. Never put `*` there on a server. In local Docker the chat API believes nobody, so all users of the chat page share the address of its web server.
 
 ## Capacity and concurrency
 
@@ -670,7 +729,7 @@ FastAPI runs every `def` endpoint in one pool of **40 threads**. A chat holds it
 | Setting | Default | Meaning |
 |---|---|---|
 | `MAX_CONCURRENT_CHATS` | `8` | Chats running at once. `0` = no limit. Keep it well below 40, and near what the LLM can really serve in parallel (Ollama runs only a few requests at once; the rest wait inside Ollama anyway) |
-| `SESSION_TTL_SECONDS` | `86400` (24 h) | Chat history in Redis is deleted after this long without use |
+| `SESSION_TTL_SECONDS` | `2592000` (30 days) | Chat history in Redis is deleted after this long without use. With `ASK_USER=true`, a question also waits this long for its reply |
 
 ### Load test
 
@@ -712,11 +771,11 @@ More API processes are possible with `INGEST_WORKER=external` (as in `docker-com
 
 ## Background jobs
 
-Indexing can take minutes: every new chunk is embedded. So `POST /api/v1/ingest` does not index. It checks the path, stores a **job**, and answers **202 Accepted** with the job and a `Location: /api/v1/jobs/<id>` header. One **ingest worker** runs the jobs, in order, one at a time. The client (the UI too) asks `GET /api/v1/jobs/<id>` until the job is `done` or `failed`.
+Indexing can take minutes: every new chunk is embedded. So `POST /api/v1/ingest` does not index. It checks the path, stores a **job**, and answers **202 Accepted** with the job and a `Location: /api/v1/jobs/<id>` header. One **ingest worker** runs the jobs, in order, one at a time. The client (the chat page too) asks `GET /api/v1/jobs/<id>` until the job is `done` or `failed`.
 
 ```mermaid
 flowchart LR
-    C["Client / UI"] -->|"POST /api/v1/ingest"| A["API"]
+    C["Client"] -->|"POST /api/v1/ingest"| A["API"]
     A -->|"202 + job ID"| C
     A -->|"store job"| Q[("Queue<br/>Redis")]
     W["Ingest worker<br/>exactly one"] -->|"take the next job"| Q
@@ -791,7 +850,7 @@ docker compose exec redis redis-cli ZRANGE rag:jobs:failed 0 -1 WITHSCORES
 
 A job that **raised an error** or was **given up** (it stopped the worker 3 times) goes on the dead-letter list: failures a human must look at. A job whose file was deleted before it ran (`Document path was not found`) does not: the client already got the error, and retrying cannot bring the file back. The job record and its list entry are saved in one atomic step, so they never disagree.
 
-Admins see them in the sidebar of the [chat page](#chat-ui), under **Lần nạp bị lỗi**, and can retry each one there. The dashboard only counts them. The same through the API (`$h` comes from [Log in](#log-in)):
+Admins see them in the sidebar of the [chat page](#chat-page), under **Lần nạp bị lỗi**, and can retry each one there. The dashboard only counts them. The same through the API (`$h` comes from [Log in](#log-in)):
 
 ```powershell
 $failed = (Invoke-RestMethod -Uri http://localhost:8000/api/v1/failed-jobs -Headers $h).jobs
@@ -948,7 +1007,7 @@ flowchart TD
     A --> D1["Docker build (api)"]
     A --> D2["Docker build (ui)"]
     A --> D3["Docker build (admin-ui)"]
-    A --> PO["Admin portal<br/>types, lint, unit and browser tests"]
+    A --> PO["Chat page and admin portal<br/>types, lint, unit and browser tests"]
     A --> TF["Terraform<br/>fmt, validate, test"]
 ```
 
@@ -956,23 +1015,17 @@ All jobs run at the same time.
 
 | Job | What it checks |
 |---|---|
-| **Lint and type-check** | Installs the versions in `uv.lock`, checks that `ui/requirements.txt` has the same ones, then runs `ruff check .` and `pyright` |
+| **Lint and type-check** | Installs the versions in `uv.lock`, then runs `ruff check .` and `pyright` |
 | **Tests** | Starts an empty PostgreSQL and Redis, creates the database users with `deploy/create-db-users.sql`, then runs `pytest`. If a database can't be reached, the tests fail instead of being skipped. Models are stand-ins: search and answer quality are not tested |
-| **Admin portal** | In `admin-ui/`: the types match `docs/openapi-admin.json`, type check, lint and unit tests. Then a real Chrome uses the built portal against the real admin API and PostgreSQL |
-| **Docker build** | A matrix job: one job per image (`api`, `ui`, `admin-ui`), each running `docker build`. `fail-fast: false`, so one failing image doesn't cancel the others |
+| **Chat page and admin portal** | In `web/`: the types match `docs/openapi.json` and `docs/openapi-admin.json`, type check, lint and unit tests. Then a real Chrome uses both built pages against the real APIs and PostgreSQL |
+| **Docker build** | A matrix job: one job per image (`api`, `ui`, `admin-ui`), each running `docker build`. The two web images also check their Caddy configuration with a server's settings. `fail-fast: false`, so one failing image doesn't cancel the others |
 | **Terraform** | In `infra/`: `terraform fmt -check`, `validate` and `test`. It checks the code only: no state, no AWS login. If it fails on formatting, run `terraform fmt` in `infra/` and commit |
 
 - **CPU-only torch:** the default Linux build of torch pulls several GB of CUDA libraries that CI doesn't need.
-- **Locked:** CI installs the versions in `uv.lock`, like the API image. The UI image installs from `ui/requirements.txt`, which has the same versions plus hashes. To upgrade a dependency, run all three commands and commit both files:
-
-  ```powershell
-  uv lock --upgrade-package <name>
-  uv export --locked --extra dev --extra ui --no-emit-project --no-hashes -q -o $env:TEMP\locked.txt
-  uv pip compile ui/requirements.in -c $env:TEMP\locked.txt --python-version 3.11 --python-platform x86_64-manylinux_2_28 --generate-hashes --no-header --no-annotate -q -o ui/requirements.txt
-  ```
+- **Locked:** CI installs the versions in `uv.lock`, like the API image. To upgrade a dependency, run `uv lock --upgrade-package <name>` and commit the file.
 
   After an upgrade of `transformers`, `sentence-transformers` or `torch`, also compare search before and after with `tools/evaluate.py`, and set `EMBEDDING_CACHE_TTL_SECONDS=0` for both runs. Otherwise the second run reads the old vectors from Redis.
-- **npm:** `admin-ui/package-lock.json` pins every package with its checksum, and CI installs with `npm ci`.
+- **npm:** `web/package-lock.json` pins every package with its checksum, and CI installs with `npm ci`.
 - **Pinned actions:** every GitHub Action is pinned to a commit, because a tag like `v7` can be moved to other code. Dependabot proposes newer versions once a week.
 - **Complexity ratchet:** ruff fails on any function more complex than `max-complexity` in `pyproject.toml`. Lower it as functions get split; never raise it.
 
@@ -1295,8 +1348,8 @@ The server runs the ingest worker as a thread inside the API (`INGEST_WORKER=thr
 | `Another deploy is running` | An earlier deploy still runs on that server. Wait, then re-run the job |
 | `required variable CHAT_HOST is missing` (or `ADMIN_HOST`, `ROUTE53_ZONE_ID`) | The server's `.env` lacks it. Nothing was changed |
 | The portal doesn't open at all | Your address changed: update `my_ip` in `terraform.tfvars`, then `terraform apply` |
-| The browser warns about the certificate | `docker compose logs proxy` (chat) or `admin-ui` (admin). Usual causes: the `A` record is missing or new, or `admin_host` and `route53_zone_id` in Terraform are not the same as in the server's `.env` |
-| The portal answers 403 `origin_not_allowed` | `ADMIN_HOST` is not the name in the address bar |
+| The browser warns about the certificate | `docker compose logs ui` (chat) or `admin-ui` (admin). Usual causes: the `A` record is missing or new, or `admin_host` and `route53_zone_id` in Terraform are not the same as in the server's `.env` |
+| The login answers 403 `origin_not_allowed` | `CHAT_HOST` (or `ADMIN_HOST` for the portal) is not the name in the address bar |
 
 ### Cost
 
@@ -1384,8 +1437,8 @@ One repository, two projects, and the code they share:
 
 | Project | Package | For | Start its API |
 |---|---|---|---|
-| **User** | `rag_assistant`, and the chat page in `ui/` | Everyone who chats | `uvicorn rag_assistant.api:app --port 8000` |
-| **Admin** | `rag_admin`, and the portal in `admin-ui/` | Admins | `uvicorn rag_admin.api:app --port 8001` |
+| **User** | `rag_assistant`, and the chat page in `web/chat/` | Everyone who chats | `uvicorn rag_assistant.api:app --port 8000` |
+| **Admin** | `rag_admin`, and the portal in `web/admin/` | Admins | `uvicorn rag_admin.api:app --port 8001` |
 | Shared | `rag_shared` | Both projects | |
 
 The two projects never import each other. Code that both need goes in `rag_shared`, which imports neither of them. `tests/test_architecture.py` checks this. They are installed together and run from the same Docker image.
@@ -1416,15 +1469,17 @@ src/rag_assistant/  # USER project
 ├── jobs/           # Ingest job queue in Redis, dead-letter list, the ingest worker, queue stats sampler
 └── security/       # Rate limiting, concurrent-chat limit
 src/rag_shared/     # Used by both
-├── api/            # Error format, API versions, login bodies, request logging, the client's address
+├── api/            # Error format, API versions, login bodies, the pages' login cookie, request logging, the client's address
 ├── auth/           # Login: passwords, access and refresh tokens, sessions, login lock, roles
 ├── db/             # PostgreSQL: connection pool, tables, writing the audit log
 ├── observability/  # Request IDs, JSON logs, timings, deadline, metrics
 ├── config.py       # Reads .env; the settings both read the same way
 ├── rate_limit.py   # Requests per minute, counted in memory
 └── interfaces.py   # Protocol: Cache
-ui/                 # Streamlit chat page (own Dockerfile)
-admin-ui/           # Admin portal: React app, its tests, and Caddy, which serves it (own Dockerfile)
+web/                # The two pages: React apps, their tests, and Caddy, which serves them (one Dockerfile, two images)
+├── chat/           # The chat page
+├── admin/          # The admin portal
+└── shared/         # Login, API client, components, colours and the web server's rules, for both
 tools/              # Dev tools: chroma_browser.py (index browser), evaluate.py (retrieval eval), evaluate_answers.py (answer eval), load_test.py, stub_server.py, export_openapi.py
 docs/openapi*.json  # The API contracts: chat and admin (generated, checked by a test)
 docs/adr/           # Why we decided things

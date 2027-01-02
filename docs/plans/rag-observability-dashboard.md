@@ -361,7 +361,7 @@ critical within 5 minutes. If the database itself is down, the portal is too: th
 ### Step 5. Feedback
 
 - [ ] `answer_id` in the chat response, `POST /api/v1/feedback`, contract version up
-- [ ] Thumbs up and down in Streamlit, a reason, and "Send my question and this answer to the admins", **off by default**
+- [ ] Thumbs up and down on the chat page, a reason, and "Send my question and this answer to the admins", **off by default**
 - [ ] Every click adds a row and the last one counts, because `rag_chat` can't read or change them
 - [ ] Ratings count only when the chat belongs to the same user
 

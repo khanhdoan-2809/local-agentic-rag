@@ -1,0 +1,38 @@
+@import "tailwindcss";
+@import "../../shared/theme.css";
+@source "../../shared";
+
+/* The Markdown of an answer. */
+@layer components {
+  .answer {
+    @apply grid gap-3 text-base leading-relaxed wrap-anywhere;
+
+    & :is(h1, h2, h3, h4, h5, h6) {
+      @apply mt-2 font-semibold;
+    }
+    & :is(ul, ol) {
+      @apply grid gap-1 pl-6;
+    }
+    & ul {
+      @apply list-disc;
+    }
+    & ol {
+      @apply list-decimal;
+    }
+    & :is(p, li, td) > code {
+      @apply bg-muted rounded px-1 font-mono text-sm;
+    }
+    & pre {
+      @apply bg-muted overflow-x-auto rounded-md p-3 font-mono text-sm;
+    }
+    & blockquote {
+      @apply text-muted-foreground border-l-2 pl-3;
+    }
+    & table {
+      @apply block overflow-x-auto text-sm;
+    }
+    & :is(th, td) {
+      @apply border px-3 py-1.5 text-left;
+    }
+  }
+}

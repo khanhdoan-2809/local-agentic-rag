@@ -29,9 +29,10 @@ import pytest
 from fakes import FakeEmbedder
 from prometheus_client import REGISTRY
 from redis import Redis
+from redis.client import Pipeline
 from redis.exceptions import RedisError
 
-from rag_assistant.agent import RedisSessionMemory
+from rag_assistant.agent import RedisSessionMemory, redis_memory
 from rag_assistant.cache import (
     CachedEmbedder,
     RedisCache,
@@ -44,7 +45,7 @@ from rag_assistant.cache import (
     load_vector,
 )
 from rag_assistant.jobs import JOB_TTL_SECONDS, QUEUED, RUNNING, Job, QueueStats, RedisJobQueue
-from rag_assistant.models import RetrievedChunk
+from rag_assistant.models import CitedSource, RetrievedChunk, Turn
 from rag_assistant.retrieval import IndexVersionSync
 from rag_assistant.security import RateLimiter
 from rag_assistant.security.rate_limit import KEY_PREFIX
@@ -265,13 +266,34 @@ def test_a_conversation_can_continue_on_another_worker(redis_client, prefix):
     ]
 
 
-def test_history_keeps_only_the_last_messages(redis_client, prefix):
+def test_the_llm_gets_the_last_messages_and_the_user_every_kept_turn(
+    redis_client, prefix, monkeypatch
+):
+    monkeypatch.setattr(redis_memory, "KEPT_TURNS", 3)
     memory = RedisSessionMemory(redis_client, max_messages=4, namespace=prefix)
+    chunk = RetrievedChunk("c1", "the text", "loan.pdf", page=2, score=0.9)
 
-    for turn in range(1, 4):
-        memory.append_turn("s", f"q{turn}", f"a{turn}")
+    for turn in range(1, 5):
+        memory.append_turn("s", f"q{turn}", f"a{turn}", [chunk])
 
-    assert [message["content"] for message in memory.get("s")] == ["q2", "a2", "q3", "a3"]
+    assert memory.get("s") == [
+        {"role": "user", "content": "q3"},
+        {"role": "assistant", "content": "a3"},
+        {"role": "user", "content": "q4"},
+        {"role": "assistant", "content": "a4"},
+    ]
+    cited = [CitedSource("c1", "loan.pdf", page=2, score=0.9)]
+    assert memory.turns("s") == [Turn(f"q{n}", f"a{n}", cited) for n in (2, 3, 4)]
+    assert memory.turns("other") == []
+    assert b"the text" not in b"".join(redis_client.lrange(f"{prefix}:s", 0, -1))
+
+
+def test_turns_of_an_older_release_or_with_a_damaged_message(redis_client, prefix):
+    memory = RedisSessionMemory(redis_client, namespace=prefix)
+    question, reply = '{"role": "user", "content": "q"}', '{"role": "assistant", "content": "a"}'
+    redis_client.rpush(f"{prefix}:s", question, "not json", question, reply)
+
+    assert memory.turns("s") == [Turn("q", "a")]
 
 
 def test_sessions_are_separate_and_expire(redis_client, prefix):
@@ -299,6 +321,35 @@ def test_the_chat_list_is_newest_first_and_only_the_users_own(redis_client, pref
     assert len(memory.list_sessions("alice", limit=1)) == 1
 
 
+def test_a_deleted_chat_does_not_come_back(redis_client, prefix, monkeypatch):
+    memory = RedisSessionMemory(redis_client, namespace=prefix)
+
+    def is_gone() -> bool:
+        return not memory.turns("alice:s1") and not memory.list_sessions("alice")
+
+    memory.append_turn("alice:s1", "q", "a")
+    memory.append_turn("alice:s1", "q2", "a2", only_existing=True)
+    assert len(memory.turns("alice:s1")) == 2
+
+    assert memory.delete("alice:s1")
+    assert not memory.delete("alice:s1")
+    memory.append_turn("alice:s1", "late", "a", only_existing=True)
+    assert is_gone()
+
+    # Deleted between the check and the write.
+    memory.append_turn("alice:s1", "q", "a")
+    exists = Pipeline.exists
+
+    def then_deleted(pipe, key):
+        found = exists(pipe, key)
+        memory.delete("alice:s1")
+        return found
+
+    monkeypatch.setattr(Pipeline, "exists", then_deleted)
+    memory.append_turn("alice:s1", "late", "a", only_existing=True)
+    assert is_gone()
+
+
 def test_session_memory_fails_open_when_redis_is_down():
     down = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
     memory = RedisSessionMemory(down)
@@ -306,6 +357,10 @@ def test_session_memory_fails_open_when_redis_is_down():
     memory.append_turn("s", "q", "a")  # must not raise
 
     assert memory.get("s") == []
+    with pytest.raises(RedisError):
+        memory.turns("s")  # an empty chat would be a lie
+    with pytest.raises(RedisError):
+        memory.delete("s")  # so would "deleted"
 
 
 # ---------- Index sync between two processes ----------

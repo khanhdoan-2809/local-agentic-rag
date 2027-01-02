@@ -43,10 +43,6 @@ def test_status_is_for_people_who_are_logged_in(client, indexed_app):
         "/api/v1/ingest",
         "/api/v1/jobs/{job_id}",
         "/api/v1/chat",
-        # The old paths have their own labels: that shows who still uses them.
-        "/api/ingest",
-        "/api/jobs/{job_id}",
-        "/api/chat",
     ],
 )
 def test_every_route_has_its_own_metrics_label(path):

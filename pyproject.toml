@@ -37,9 +37,8 @@ dev = [
   "pytest-cov>=6.0,<8.0",
   "ruff>=0.8,<1.0",
 ]
-ui = [
-  "requests>=2.31,<3.0",
-  "streamlit>=1.50,<2.0",
+tools = [
+  "streamlit>=1.50,<2.0", # tools/chroma_browser.py
 ]
 
 [project.scripts]

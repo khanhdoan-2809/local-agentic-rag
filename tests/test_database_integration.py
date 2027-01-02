@@ -13,12 +13,13 @@ from typing import Any
 import pytest
 from accounts_database import (
     BROWSER,
-    ORIGIN,
+    CHAT_ORIGIN,
     PASSWORD,
     add_user,
     as_header,
     bearer,
     chats,
+    cookie_name,
     new_login,
     portal_login,
     read,
@@ -398,55 +399,96 @@ def test_a_login_that_ends_early_also_leaves_the_cache(client, clock):
     assert chats(client, as_header(everywhere)) == 401
 
 
-# --- The portal's login: the admin API, with the refresh token in a cookie ---
+# --- Login from a web page: the refresh token is in a cookie ---
 
 
-def test_the_refresh_token_is_only_in_the_cookie(portal):
-    for request in (lambda: portal_login(portal), lambda: portal.post(f"{BROWSER}/refresh")):
+def test_the_refresh_token_is_only_in_the_cookie(page):
+    name = cookie_name(page)
+
+    for request in (lambda: portal_login(page), lambda: page.post(f"{BROWSER}/refresh")):
         response = request()
-        token = portal.cookies["refresh_token"]
+        token = page.cookies[name]
 
         assert response.status_code == 200
         assert set(response.json()) == {"access_token", "token_type", "expires_in"}
         assert token not in response.text
         assert response.headers["Cache-Control"] == "no-store"
         assert response.headers["Set-Cookie"] == (
-            f"refresh_token={token}; HttpOnly; Max-Age=604800; "
+            f"{name}={token}; HttpOnly; Max-Age=604800; "
             "Path=/api/v1/auth/browser; SameSite=strict; Secure"
         )
 
 
-def test_each_portal_refresh_replaces_the_cookie(portal):
-    portal_login(portal)
-    old = portal.cookies["refresh_token"]
-    portal.post(f"{BROWSER}/refresh")
+def test_each_refresh_replaces_the_cookie(page):
+    portal_login(page)
+    name = cookie_name(page)
+    old = page.cookies[name]
+    page.post(f"{BROWSER}/refresh")
 
-    replay = portal.post(f"{BROWSER}/refresh", headers={"Cookie": f"refresh_token={old}"})
+    replay = page.post(f"{BROWSER}/refresh", headers={"Cookie": f"{name}={old}"})
 
     assert (replay.status_code, replay.json()["code"]) == (401, "invalid_token")
-    assert portal.post(f"{BROWSER}/refresh").status_code == 401  # the newer one ended with it
+    assert page.post(f"{BROWSER}/refresh").status_code == 401  # the newer one ended with it
 
 
 @pytest.mark.parametrize("path", ["login", "refresh", "logout"])
-def test_another_website_cannot_use_the_cookie(portal, path):
-    portal_login(portal)
-    del portal.headers["Origin"]
+def test_another_website_cannot_use_the_cookie(page, path):
+    portal_login(page)
+    own = page.headers.pop("Origin")
     body = {"email": "an@example.com", "password": PASSWORD}
 
     for origin in (
         None,
         "null",
         "https://evil.example.com",
-        "http://admin.example.com",
-        f"{ORIGIN}.evil.com",
+        own.replace("https", "http"),
+        f"{own}.evil.com",
     ):
         headers = {"Origin": origin} if origin else {}
-        response = portal.post(f"{BROWSER}/{path}", json=body, headers=headers)
+        response = page.post(f"{BROWSER}/{path}", json=body, headers=headers)
 
         assert (response.status_code, response.json()["code"]) == (403, "origin_not_allowed")
         assert "Set-Cookie" not in response.headers
 
-    assert portal.post(f"{BROWSER}/refresh", headers={"Origin": ORIGIN}).status_code == 200
+    assert page.post(f"{BROWSER}/refresh", headers={"Origin": own}).status_code == 200
+
+
+@pytest.mark.parametrize("origin", ["", CHAT_ORIGIN])
+def test_without_chat_origin_nobody_logs_in_from_a_page(chat_page, indexed_app, origin):
+    indexed_app.settings = replace(indexed_app.settings, chat_origin="")
+
+    response = chat_page.post(f"{BROWSER}/refresh", headers={"Origin": origin})
+
+    assert (response.status_code, response.json()["code"]) == (403, "origin_not_allowed")
+
+
+def test_everyone_can_log_in_to_the_chat_page(chat_page, owner):
+    add_user(owner, email="binh@example.com", password_hash=hash_password(PASSWORD))
+
+    tokens = portal_login(chat_page, email="binh@example.com").json()
+
+    assert chats(chat_page, as_header(tokens)) == 200
+    assert portal_login(chat_page, password="wrong").json()["code"] == "invalid_credentials"
+
+
+def test_the_two_pages_share_a_host_without_ending_each_others_login(portal, chat_page):
+    # As on localhost, where cookies ignore the port.
+    portal_login(portal)
+    portal_login(chat_page)
+    pages = (portal, chat_page)
+    jar = "; ".join(f"{cookie_name(page)}={page.cookies[cookie_name(page)]}" for page in pages)
+
+    for page in pages:
+        assert page.post(f"{BROWSER}/refresh", headers={"Cookie": jar}).status_code == 200
+
+
+def test_logging_out_of_the_chat_page_also_leaves_the_cache(chat_page, clock):
+    headers = as_header(portal_login(chat_page).json())
+    assert chats(chat_page, headers) == 200
+
+    chat_page.post(f"{BROWSER}/logout")
+
+    assert chats(chat_page, headers) == 401
 
 
 def test_only_admins_can_log_in_to_the_portal(portal, owner):
@@ -475,18 +517,19 @@ def test_an_admin_who_loses_the_role_loses_the_portal(portal, owner, admin_db):
     assert portal.post(f"{BROWSER}/refresh").status_code == 401
 
 
-def test_logging_out_of_the_portal_needs_only_the_cookie(portal):
-    portal_login(portal)
-    token = portal.cookies["refresh_token"]
+def test_logging_out_needs_only_the_cookie(page):
+    portal_login(page)
+    name = cookie_name(page)
+    token = page.cookies[name]
 
-    response = portal.post(f"{BROWSER}/logout")
+    response = page.post(f"{BROWSER}/logout")
 
     assert response.status_code == 204
-    assert not portal.cookies
-    again = portal.post(f"{BROWSER}/refresh", headers={"Cookie": f"refresh_token={token}"})
+    assert not page.cookies
+    again = page.post(f"{BROWSER}/refresh", headers={"Cookie": f"{name}={token}"})
     assert again.status_code == 401
-    assert portal.post(f"{BROWSER}/refresh").status_code == 401  # no cookie at all
-    assert portal.post(f"{BROWSER}/logout").status_code == 204
+    assert page.post(f"{BROWSER}/refresh").status_code == 401  # no cookie at all
+    assert page.post(f"{BROWSER}/logout").status_code == 204
 
 
 @pytest.mark.parametrize("admin_secret", ["a" * 32, "s" * 32], ids=["own secret", "same secret"])

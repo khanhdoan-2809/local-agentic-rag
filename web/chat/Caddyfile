@@ -1,0 +1,28 @@
+# The chat page and the chat API at one address, so the login cookie is
+# first-party and no CORS is needed.
+#
+# Locally: http://localhost:8501. On the server SITE_ADDRESS is the host name,
+# and Caddy gets a certificate for it by itself.
+import site.caddy
+
+{$SITE_ADDRESS::8080} {
+	import site
+
+	# These two put the refresh token in the answer, where a page script could
+	# read it. They are for scripts, which reach the API without this server.
+	@for_scripts path /api/v1/auth/login* /api/v1/auth/refresh*
+	handle @for_scripts {
+		respond 404
+	}
+
+	handle /api/v1/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy {$CHAT_API:api:8000}
+	}
+
+	handle /api/* {
+		respond 404
+	}
+}

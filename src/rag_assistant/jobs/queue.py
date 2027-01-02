@@ -7,7 +7,7 @@ same Chroma folder at once.
 
 So the work is split in two, like orders in a restaurant: the API takes the
 order (202 Accepted + a job ID) and returns at once; one worker cooks the
-orders one at a time; the client asks GET /api/jobs/<id> until it is done.
+orders one at a time; the client asks GET /api/v1/jobs/<id> until it is done.
 
 The queue is in Redis, so jobs survive an API restart and a separate worker
 process can take them.

@@ -17,7 +17,7 @@ from rag_shared.observability import timed
 from ..cache import make_key
 from ..config import Settings
 from ..interfaces import ChatClient, PauseStore, Retriever, SessionStore
-from ..models import Activity, AgentResult, RetrievedChunk
+from ..models import Activity, AgentResult, RetrievedChunk, Turn
 from ..usage import current_usage
 from .citations import CITATION_GROUP_RE, _validate_citations
 from .paused_questions import (
@@ -400,12 +400,35 @@ class AgenticRAG:
         )
 
         if INTERRUPT in final:
-            self.paused.save(session_id, dump_checkpoint(checkpointer))
+            deleted = final["history"] and not self.memory.get(session_id)
+            if not deleted:
+                self.paused.save(session_id, dump_checkpoint(checkpointer))
         elif waiting is not None:
             # Not before: when the LLM call failed, the user can send the reply again.
             self.paused.delete(session_id, waiting)
 
         return final
+
+    def waiting_question(self, session_id: str) -> Turn | None:
+        """The question that waits for the user's reply, and what the agent asked back."""
+
+        saved = None if self.paused is None else self.paused.load(session_id)
+        checkpointer = None if saved is None else restore_checkpointer(saved)
+
+        if checkpointer is None:
+            return None
+
+        state = self._graph.copy({"checkpointer": checkpointer}).get_state(THREAD)
+
+        return Turn(question=state.values["question"], answer=state.interrupts[0].value)
+
+    def delete_chat(self, session_id: str) -> bool:
+        """False when there is no such chat."""
+
+        # The pause first: if Redis then fails, the chat is still in the list to try again.
+        had_pause = self.paused is not None and self.paused.discard(session_id)
+
+        return self.memory.delete(session_id) or had_pause
 
     # ---------- The graph ----------
 
@@ -513,7 +536,7 @@ class AgenticRAG:
 
                 answer, cited_sources = cached
 
-                self.memory.append_turn(session_id, question, answer)
+                self.memory.append_turn(session_id, question, answer, cited_sources)
 
                 return {
                     "answer": answer,
@@ -819,12 +842,18 @@ class AgenticRAG:
 
         # Store this turn in the current session. A pause makes it two turns.
         session_id, question = state["session_id"], state["question"]
+        # The user may have deleted the chat while the LLM was working.
+        had_turns = bool(state["history"])
 
         if "reply" in state:
-            self.memory.append_turn(session_id, question, state["asked"])
+            self.memory.append_turn(
+                session_id, question, state["asked"], only_existing=had_turns
+            )
             question = state["reply"]
 
-        self.memory.append_turn(session_id, question, answer)
+        self.memory.append_turn(
+            session_id, question, answer, cited_sources, only_existing=had_turns
+        )
 
         return {}
 

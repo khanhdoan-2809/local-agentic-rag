@@ -103,7 +103,7 @@ flowchart TD
 - **Same image, different start command.** `admin-api` runs the `api` image with `rag_admin.api:app`, as `worker` already reuses it. It never imports the user project, so no model, Chroma or Redis is loaded. The heavy libraries are already imported only when used.
 - **Admin routes exist only on the admin API.** On the chat server `/api/v1/admin/*` is a 404, even for an admin.
 - **They share only the database.** Neither server calls the other, so each keeps working when the other is down. Disabling a user still takes effect on that user's next chat request, because the chat API checks the database every time.
-- **The chat API is not public.** Only Streamlit calls it. To ingest documents or run a script against production, open an SSM tunnel to port 8000 on the chat server. Or log in to the chat page as an admin and use **Nạp tài liệu**.
+- **The chat API is not public.** *(Changed on 2027-01-02: the chat page now runs in the browser and calls `/api/v1` itself, see [ADR 0004](../adr/0004-chat-page-in-the-browser.md).)* Only Streamlit calls it. To ingest documents or run a script against production, open an SSM tunnel to port 8000 on the chat server. Or log in to the chat page as an admin and use **Nạp tài liệu**.
 - **Separate logins.** Each server has its own `JWT_SECRET` and audience, and a session belongs to one of them (`auth_sessions.app`). A token from chat is refused by the admin API, and the other way round.
 - **One origin per site.** The portal and the admin API share a host name, so no CORS is needed. In development, Vite's proxy does the same.
 - **The API enforces every rule.** Hiding a button in the portal is only for convenience.

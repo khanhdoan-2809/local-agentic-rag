@@ -12,6 +12,7 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql://rag_chat:dev-chat@postgres:5432/rag
+      CHAT_ORIGIN: http://localhost:8501
       # Ingest jobs run in the `worker` service, not in the API.
       INGEST_WORKER: external
     volumes:
@@ -56,29 +57,26 @@ services:
     stop_grace_period: 2m
     restart: unless-stopped
 
+  # The chat page: http://localhost:8501. Always open it at this address: the API
+  # accepts its logins only from CHAT_ORIGIN.
   ui:
-    build: ./ui
+    build:
+      context: ./web
+      target: chat
     image: local-agentic-rag-ui:dev
     ports:
-      - "127.0.0.1:8501:8501"
-    environment:
-      API_URL: http://api:8000
-      UI_TIMEOUT_SECONDS: ${UI_TIMEOUT_SECONDS:-200}
+      - "127.0.0.1:8501:8080"
     depends_on:
       api:
         condition: service_healthy
-    healthcheck:
-      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)" ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
     restart: unless-stopped
 
   # The admin portal: http://localhost:8080. Neither service needs the chat API,
   # Redis or a model.
   admin-ui:
-    build: ./admin-ui
+    build:
+      context: ./web
+      target: admin
     image: local-agentic-rag-admin-ui:dev
     ports:
       - "127.0.0.1:8080:8080"
@@ -92,7 +90,7 @@ services:
     image: local-agentic-rag:dev
     command: [ "uvicorn", "rag_admin.api:app", "--host", "0.0.0.0", "--port", "8001" ]
     ports:
-      - "127.0.0.1:8001:8001" # for `npm run dev`
+      - "127.0.0.1:8001:8001" # for `npm run dev:admin`
     environment: # no env_file: the chat's secrets are not for this service
       DATABASE_URL: postgresql://rag_admin:dev-admin@postgres:5432/rag
       ADMIN_ORIGIN: http://localhost:8080

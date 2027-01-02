@@ -1,23 +1,31 @@
 """Module 8: the API contract.
 
 What clients may rely on: versioned paths (/api/v1), one error format with a
-stable `code`, and an OpenAPI file that matches the code. The old /api/...
-paths must keep answering exactly as before.
+stable `code`, and an OpenAPI file that matches the code.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fakes import ScriptedLLM, cite_first_evidence, make_limiter, search_call
+from fakes import (
+    FakePauses,
+    ScriptedLLM,
+    ask_user_call,
+    cite_first_evidence,
+    make_limiter,
+    search_call,
+)
 from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 
 from rag_admin import api as admin_api
 from rag_assistant import api
-from rag_assistant.agent import InvalidQuestion
+from rag_assistant.agent import AgenticRAG, InvalidQuestion
 from rag_assistant.security import ConcurrencyLimit
 from rag_shared.auth.tokens import AccessTokens
 from rag_shared.db import create_db_engine
@@ -64,6 +72,9 @@ PUBLIC = {
     "/health",
     "/ready",
     "/metrics",
+    "/api/v1/auth/browser/login",
+    "/api/v1/auth/browser/logout",
+    "/api/v1/auth/browser/refresh",
     "/api/v1/auth/login",
     "/api/v1/auth/password-reset",
     "/api/v1/auth/refresh",
@@ -77,17 +88,17 @@ def test_every_route_needs_a_login(client, real_login):
         if path.startswith(("/docs", "/redoc", "/openapi")):
             continue
 
-        for method in ("GET", "POST"):
-            response = client.request(method, path.replace("{job_id}", "0" * 32), json={})
+        for method in ("GET", "POST", "DELETE"):
+            response = client.request(method, re.sub(r"{\w+}", "0" * 32, path), json={})
 
             if response.status_code != 405:
                 assert response.status_code == 401, f"{method} {path}"
                 assert response.headers["WWW-Authenticate"] == "Bearer"
                 closed += 1
 
-    # chat, conversations, ingest, jobs on both prefixes; logout, logout-all, status,
-    # users/me, its password and the two failed-jobs routes on v1 only
-    assert closed == 15
+    # chat, three for conversations, ingest, jobs, logout, logout-all, status,
+    # users/me, its password and the two failed-jobs routes
+    assert closed == 13
 
 
 def test_missing_or_forged_token(client, real_login):
@@ -102,7 +113,6 @@ def test_only_admins_ingest(client, indexed_app):
     response = client.post("/api/v1/ingest", json={}, headers=headers)
 
     assert_problem(response, 403, "permission_denied")
-    assert client.post("/api/ingest", json={}, headers=headers).status_code == 403
     assert indexed_app.job_queue.queued_count() == 0
     assert indexed_app.ingest_audit.rows == []
 
@@ -185,6 +195,23 @@ def test_bad_ingest_paths(client, path, status, code):
     assert_problem(response, status, code)
 
 
+def test_history_unavailable(client, monkeypatch, indexed_app):
+    def down(*args):
+        raise RedisError("down")
+
+    monkeypatch.setattr(indexed_app.agent.memory, "list_sessions", down)
+    monkeypatch.setattr(indexed_app.agent.memory, "turns", down)
+    monkeypatch.setattr(indexed_app.agent.memory, "delete", down)
+
+    for response in (
+        client.get("/api/v1/conversations"),
+        client.get("/api/v1/conversations/s1"),
+        client.delete("/api/v1/conversations/s1"),
+    ):
+        assert_problem(response, 503, "history_unavailable")
+        assert response.headers["Retry-After"] == "10"
+
+
 def test_unknown_job(client):
     assert_problem(client.get("/api/v1/jobs/nope"), 404, "job_not_found")
 
@@ -243,7 +270,7 @@ def test_a_crash_is_a_problem_too(monkeypatch, indexed_app):
     assert "secret detail" not in response.text
 
 
-# --- Versions: v1 is current, the old paths still work unchanged ---
+# --- Versions: v1 is the only one ---
 
 
 def test_v1_job_flow(client):
@@ -254,60 +281,97 @@ def test_v1_job_flow(client):
     assert submitted.headers["Location"] == f"/api/v1/jobs/{job['id']}"
     assert client.get(submitted.headers["Location"]).json()["id"] == job["id"]
     assert "client" not in job
-    assert "Deprecation" not in submitted.headers
 
 
-def test_old_job_flow_stays_on_the_old_paths(client):
-    submitted = client.post("/api/ingest", json={})
-    job = submitted.json()
+def test_chat_returns_the_documented_fields(client, indexed_app):
+    indexed_app.agent.llm = ScriptedLLM(
+        [search_call("loan-to-value"), cite_first_evidence("80% [[{chunk_id}]]")]
+    )
 
-    assert submitted.status_code == 202
-    assert submitted.headers["Location"] == f"/api/jobs/{job['id']}"
+    body = client.post("/api/v1/chat", json={"message": "Max LTV?"}).json()
 
-    polled = client.get(submitted.headers["Location"])
-    assert polled.json() == job
-    assert polled.headers["Link"] == f'</api/v1/jobs/{job["id"]}>; rel="successor-version"'
-
-
-def test_old_and_new_chat_return_the_same_fields(client, indexed_app):
-    bodies = []
-
-    for path in ("/api/chat", "/api/v1/chat"):
-        indexed_app.agent.llm = ScriptedLLM(
-            [search_call("loan-to-value"), cite_first_evidence("80% [[{chunk_id}]]")]
-        )
-        bodies.append(client.post(path, json={"message": "Max LTV?", "session_id": path}).json())
-
-    old, new = bodies
-    assert set(old) == set(new) == {
-        "answer", "session_id", "awaiting_reply", "activities", "sources",
-    }  # fmt: skip
-    assert set(old["sources"][0]) == {"chunk_id", "source", "page", "score"}
-    assert set(old["activities"][0]) == {"action", "query", "result_count", "detail"}
-    assert old["sources"] == new["sources"]
+    assert set(body) == {"answer", "session_id", "awaiting_reply", "activities", "sources"}
+    assert set(body["sources"][0]) == {"chunk_id", "source", "page", "score"}
+    assert set(body["activities"][0]) == {"action", "query", "result_count", "detail"}
 
 
-def test_old_errors_keep_the_old_shape(client):
-    missing = client.post("/api/ingest", json={"relative_path": "missing.md"})
-    assert missing.status_code == 404
-    assert missing.headers["content-type"] == "application/json"
-    assert missing.json() == {"detail": "Document path was not found"}
+def test_an_old_conversation_can_be_read_again_by_its_user_only(client, indexed_app):
+    indexed_app.agent.llm = ScriptedLLM([cite_first_evidence("80% [[{chunk_id}]]")])
+    answered = client.post("/api/v1/chat", json={"message": "Max LTV?"}).json()
+    client.post("/api/v1/chat", json={"message": "hi", "session_id": answered["session_id"]})
 
-    invalid = client.post("/api/chat", json={"message": ""})
-    assert invalid.status_code == 422
-    assert invalid.json()["detail"][0]["loc"] == ["body", "message"]
+    [listed] = client.get("/api/v1/conversations").json()["conversations"]
+    path = f"/api/v1/conversations/{listed['session_id']}"
+    body = client.get(path).json()
+
+    assert (body["session_id"], body["awaiting_reply"]) == (answered["session_id"], False)
+    assert body["turns"][0] == {
+        "question": "Max LTV?",
+        "answer": answered["answer"],
+        "sources": answered["sources"],
+    }
+    assert [(turn["question"], turn["sources"]) for turn in body["turns"][1:]] == [("hi", [])]
+
+    bob = {"Authorization": "Bearer bob"}
+    assert client.get("/api/v1/conversations", headers=bob).json() == {"conversations": []}
+    others = assert_problem(client.get(path, headers=bob), 404, "conversation_not_found")
+    unknown = assert_problem(
+        client.get("/api/v1/conversations/nope"), 404, "conversation_not_found"
+    )
+    assert others["detail"] == unknown["detail"]
 
 
-def test_old_paths_announce_their_replacement_even_on_errors(client):
-    response = client.post("/api/chat", json={"message": ""})
+def test_only_its_user_can_delete_a_conversation(client):
+    for session_id in ("s1", "s2"):
+        client.post("/api/v1/chat", json={"message": "hi", "session_id": session_id})
+    path = "/api/v1/conversations/s1"
 
-    # RFC 9745: "@" + the Unix time the path became deprecated (2026-12-24 UTC).
-    assert response.headers["Deprecation"] == "@1798070400"
-    assert response.headers["Link"] == '</api/v1/chat>; rel="successor-version"'
+    others = client.delete(path, headers={"Authorization": "Bearer bob"})
+    assert_problem(others, 404, "conversation_not_found")
+    assert client.get(path).status_code == 200
+
+    deleted = client.delete(path)
+    assert (deleted.status_code, deleted.content) == (204, b"")
+
+    assert_problem(client.get(path), 404, "conversation_not_found")
+    assert_problem(client.delete(path), 404, "conversation_not_found")
+    left = client.get("/api/v1/conversations").json()["conversations"]
+    assert [chat["session_id"] for chat in left] == ["s2"]
 
 
-def test_a_path_that_never_existed_is_not_called_deprecated(client):
-    assert "Deprecation" not in client.get("/api/nope").headers
+def test_a_conversation_shows_the_question_that_waits_for_a_reply(client, indexed_app):
+    indexed_app.agent = AgenticRAG(
+        settings=replace(indexed_app.settings, ask_user=True),
+        retriever=indexed_app.retriever,
+        llm=ScriptedLLM([ask_user_call("For a house?")]),
+        memory=indexed_app.agent.memory,
+        paused=FakePauses(),
+    )
+    chat = {"session_id": "s1"}
+    client.post("/api/v1/chat", json={"message": "hi", **chat})
+    client.post("/api/v1/chat", json={"message": "Max LTV?", **chat})
+
+    body = client.get("/api/v1/conversations/s1").json()
+
+    assert body["awaiting_reply"] is True
+    assert [turn["question"] for turn in body["turns"]] == ["hi", "Max LTV?"]
+    assert body["turns"][-1]["answer"] == "For a house?"
+
+    assert client.delete("/api/v1/conversations/s1").status_code == 204
+    assert client.get("/api/v1/conversations/s1").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/chat"),
+        ("POST", "/api/ingest"),
+        ("GET", "/api/conversations"),
+        ("GET", f"/api/jobs/{'0' * 32}"),
+    ],
+)
+def test_paths_without_a_version_are_gone(client, method, path):
+    assert_problem(client.request(method, path), 404, "not_found")
 
 
 # --- OpenAPI: the written contract matches the code ---
@@ -328,6 +392,9 @@ def test_openapi_describes_v1_only():
     paths = api.app.openapi()["paths"]
 
     assert {path for path in paths if path.startswith("/api/")} == {
+        "/api/v1/auth/browser/login",
+        "/api/v1/auth/browser/logout",
+        "/api/v1/auth/browser/refresh",
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
         "/api/v1/auth/logout-all",
@@ -335,6 +402,7 @@ def test_openapi_describes_v1_only():
         "/api/v1/auth/refresh",
         "/api/v1/chat",
         "/api/v1/conversations",
+        "/api/v1/conversations/{session_id}",
         "/api/v1/failed-jobs",
         "/api/v1/failed-jobs/{job_id}/retry",
         "/api/v1/ingest",

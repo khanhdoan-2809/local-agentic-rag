@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ CREATE_TABLES = Path(__file__).parent.parent / "deploy" / "create-tables.sql"
 
 PASSWORD = "a long password"
 ORIGIN = "https://admin.example.com"
+CHAT_ORIGIN = "https://chat.example.com"
 BROWSER = "/api/v1/auth/browser"
 
 
@@ -173,6 +175,14 @@ def chat_client(monkeypatch, admin_account, chat_db, indexed_app) -> TestClient:
     return TestClient(api.app)
 
 
+@pytest.fixture
+def chat_page(chat_client, indexed_app) -> TestClient:
+    """The chat page in a browser: it keeps cookies and sends its Origin."""
+
+    indexed_app.settings = replace(indexed_app.settings, chat_origin=CHAT_ORIGIN)
+    return TestClient(api.app, base_url=CHAT_ORIGIN, headers={"Origin": CHAT_ORIGIN})
+
+
 def try_login(client: TestClient, email: str = "an@example.com", password: str = PASSWORD):
     return client.post("/api/v1/auth/login", json={"email": email, "password": password})
 
@@ -218,7 +228,18 @@ def portal(admin_account, admin_db) -> Iterator[TestClient]:
 
 
 def portal_login(portal: TestClient, email: str = "an@example.com", password: str = PASSWORD):
+    """Also for the chat page: both log in the same way."""
+
     return portal.post(f"{BROWSER}/login", json={"email": email, "password": password})
+
+
+@pytest.fixture(params=["portal", "chat_page"])
+def page(request) -> TestClient:
+    return request.getfixturevalue(request.param)
+
+
+def cookie_name(page: TestClient) -> str:
+    return "chat_refresh_token" if str(page.base_url) == CHAT_ORIGIN else "refresh_token"
 
 
 @pytest.fixture

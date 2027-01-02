@@ -20,7 +20,7 @@ from ..observability import (
     start_request,
 )
 from .errors import use_problem_media_type
-from .versioning import deprecation_headers, is_legacy, version_prefix
+from .versioning import version_prefix
 
 logger = logging.getLogger("rag_shared.api")
 
@@ -63,9 +63,7 @@ def _route_template(request: Request) -> str | None:
     if path is None:
         return None
 
-    # The route object knows only "/jobs/{job_id}". Without the prefix, old and
-    # new paths would share one metrics label, and nobody could see whether the
-    # old ones are still used.
+    # The route object knows only "/jobs/{job_id}".
     return version_prefix(request.url.path) + path
 
 
@@ -91,7 +89,6 @@ def log_and_measure_requests(app: FastAPI, known_routes: Callable[[], frozenset[
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
         request_id = clean_request_id(request.headers.get("X-Request-ID"))
-        # For the crash handler, which runs after end_request() below.
         request.state.request_id = request_id
         tokens = start_request(request_id)
         started = time.perf_counter()
@@ -114,9 +111,6 @@ def log_and_measure_requests(app: FastAPI, known_routes: Callable[[], frozenset[
 
         else:
             response.headers["X-Request-ID"] = request_id
-
-            if is_legacy(request.url.path) and _route_template(request):
-                response.headers.update(deprecation_headers(request.url.path))
 
             record_metrics(request, response.status_code, started)
 

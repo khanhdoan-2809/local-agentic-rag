@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class LoginRequest(BaseModel):
-    # PostgreSQL text can't hold a NUL character.
     email: str = Field(min_length=1, max_length=254, pattern=r"^[^\x00]+$")
     password: str = Field(min_length=1, max_length=1024)
 

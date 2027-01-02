@@ -12,11 +12,12 @@ class (`llm: OllamaChatClient`). The caller then depends only on what it uses.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 import numpy as np
 
-from .models import Conversation, RetrievedChunk
+from .models import Conversation, RetrievedChunk, Turn
 
 
 class ChatClient(Protocol):
@@ -87,9 +88,26 @@ class Retriever(Protocol):
 class SessionStore(Protocol):
 
     def get(self, session_id: str) -> list[dict[str, str]]:
+        """The last messages, for the LLM."""
         ...
 
-    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
+    def turns(self, session_id: str) -> list[Turn]:
+        """The whole chat, for the user."""
+        ...
+
+    def append_turn(
+        self,
+        session_id: str,
+        user: str,
+        assistant: str,
+        sources: Sequence[RetrievedChunk] = (),
+        only_existing: bool = False,
+    ) -> None:
+        """With `only_existing`, a chat that was deleted meanwhile stays deleted."""
+        ...
+
+    def delete(self, session_id: str) -> bool:
+        """False when there is no such chat."""
         ...
 
     def list_sessions(self, client: str, limit: int=50) -> list[Conversation]:
@@ -105,4 +123,8 @@ class PauseStore(Protocol):
 
     def delete(self, session_id: str, state: bytes) -> None:
         """Only if `state` is still the one that waits."""
+        ...
+
+    def discard(self, session_id: str) -> bool:
+        """Whatever waits, because the user deletes the chat. False when nothing did."""
         ...

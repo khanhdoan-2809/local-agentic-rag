@@ -6,8 +6,6 @@ One error format for every failure: RFC 9457 "problem details".
 
 Clients branch on `code`, which is part of the contract: never rename one.
 `detail` is for people: its wording may change at any time.
-
-The old /api/... paths keep FastAPI's own format, {"detail": ...}.
 """
 
 from __future__ import annotations
@@ -19,12 +17,8 @@ from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.exception_handlers import (
-    http_exception_handler,
-    request_validation_exception_handler,
-)
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -32,7 +26,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..auth.passwords import PasswordNotAllowed, PasswordsBusy
 from ..rate_limit import RateLimitResult
-from .versioning import is_legacy
 
 logger = logging.getLogger("rag_shared.api")
 
@@ -56,6 +49,7 @@ class ErrorCode(StrEnum):
     CHAT_FAILED = "chat_failed"
 
     HISTORY_UNAVAILABLE = "history_unavailable"
+    CONVERSATION_NOT_FOUND = "conversation_not_found"
 
     # Raised by the framework, not by an endpoint.
     NOT_FOUND = "not_found"
@@ -201,9 +195,6 @@ def _problem(
 async def _handle_http_error(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, StarletteHTTPException)
 
-    if is_legacy(request.url.path):
-        return await http_exception_handler(request, exc)
-
     code = (
         exc.code
         if isinstance(exc, ApiError)
@@ -215,9 +206,6 @@ async def _handle_http_error(request: Request, exc: Exception) -> Response:
 
 async def _handle_validation_error(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, RequestValidationError)
-
-    if is_legacy(request.url.path):
-        return await request_validation_exception_handler(request, exc)
 
     # Field and message only. Pydantic's errors also hold the rejected input,
     # which can be the user's question: don't send it back or let it be logged.
@@ -237,9 +225,6 @@ async def _handle_validation_error(request: Request, exc: Exception) -> Response
 
 async def _handle_crash(request: Request, exc: Exception) -> Response:
     """A bug. The middleware logged it; the caller gets the ID to find that log."""
-
-    if is_legacy(request.url.path):
-        return PlainTextResponse("Internal Server Error", status_code=500)
 
     # This handler runs outside the logging middleware, which adds the header
     # to every other response.

@@ -32,7 +32,7 @@ ERRORS = error_responses(
     }
 )
 
-LIMITED_LOGIN = [Depends(dependencies.limit_logins("login"))]
+LIMITED_LOGIN = [Depends(dependencies.limit_logins)]
 
 
 def _limited_errors(unauthorized: ErrorCode) -> dict:
@@ -66,7 +66,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
 @router.post(
     "/refresh",
     response_model=LoginResponse,
-    dependencies=[Depends(dependencies.limit_logins("refresh"))],
+    dependencies=[Depends(dependencies.limit_refreshes)],
     responses=error_responses(
         {
             401: [ErrorCode.INVALID_TOKEN],
@@ -127,8 +127,6 @@ def logout(principal: CurrentPrincipal) -> None:
 
 @router.post("/logout-all", status_code=204, responses=ERRORS)
 def logout_all(principal: CurrentPrincipal) -> None:
-    """End all of the caller's logins: this one, other devices and the admin portal."""
-
     engine, tokens = dependencies.login_tools()
 
     ended = log_out_everywhere(engine, principal.user_id)

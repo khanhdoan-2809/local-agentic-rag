@@ -35,7 +35,7 @@ from rag_assistant.agent.prompts import (
 from rag_assistant.agent.rag_agent import _State
 from rag_assistant.application import Application
 from rag_assistant.config import Settings
-from rag_assistant.models import Conversation, RetrievedChunk
+from rag_assistant.models import Conversation, RetrievedChunk, Turn
 from rag_shared.auth.passwords import hash_password
 
 QUESTION = "Tôi được sở hữu bao nhiêu phần trăm cổ phần?"
@@ -121,6 +121,46 @@ def test_the_reply_goes_on_with_the_question_in_another_process(tmp_path):
 
     # Only the steps of this request.
     assert [item.action for item in result.activities] == ["user_replied", "search_documents"]
+
+
+def test_what_waits_can_be_read_until_the_reply(tmp_path):
+    chat = Chat(tmp_path, ask_user_call(ASKED), cited)
+    agent = AgenticRAG(**chat.parts)
+    assert agent.waiting_question("s") is None
+
+    chat.send(QUESTION)
+    assert agent.waiting_question("s") == Turn(QUESTION, ASKED)
+    assert agent.waiting_question("other") is None
+
+    chat.send(REPLY)
+    assert agent.waiting_question("s") is None
+
+    chat.pauses.states["s"] = b"not a state"
+    assert agent.waiting_question("s") is None
+
+
+@pytest.mark.parametrize("step", [cited, ask_user_call(ASKED)], ids=["answer", "pause"])
+def test_a_chat_deleted_while_the_model_works_stays_deleted(tmp_path, step):
+    def delete_first(messages):
+        assert AgenticRAG(**chat.parts).delete_chat("s")
+        return step(messages) if callable(step) else step
+
+    chat = Chat(tmp_path, delete_first)
+    chat.memory.append_turn("s", "earlier", "answer")
+
+    chat.send(QUESTION)
+
+    assert (chat.memory.sessions, chat.pauses.states) == ({}, {})
+
+
+def test_deleting_a_chat_that_only_waits(tmp_path):
+    chat = Chat(tmp_path, ask_user_call(ASKED))
+    chat.send(QUESTION)
+    agent = AgenticRAG(**chat.parts)
+
+    assert agent.delete_chat("s")
+    assert agent.waiting_question("s") is None
+    assert not agent.delete_chat("s")
 
 
 def test_the_new_passages_replace_the_old_ones(tmp_path):
@@ -420,6 +460,20 @@ def test_an_expired_pause_is_not_continued_and_the_next_pause_removes_it(
 
     pauses.save(f"{session_id}-other", b"new")
     assert read(owner, "SELECT chat_id FROM paused_questions") == [{"chat_id": "chat-1-other"}]
+
+
+@pytest.mark.integration
+def test_deleting_a_chat_removes_its_pause_of_any_release(monkeypatch, chat_db, session_id):
+    pauses = PausedQuestions(chat_db, ttl_seconds=60)
+    other = f"{session_id}-other"
+    pauses.save(other, b"stays")
+    monkeypatch.setattr(paused_questions, "STATE_VERSION", "0/older")
+    pauses.save(session_id, b"goes")
+    monkeypatch.undo()
+
+    assert pauses.discard(session_id)
+    assert not pauses.discard(session_id)
+    assert pauses.load(other) == b"stays"
 
 
 @pytest.mark.integration

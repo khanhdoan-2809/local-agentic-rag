@@ -32,5 +32,5 @@ data/evaluation/runs/
 docs/videos/
 
 # Admin portal
-admin-ui/node_modules/
-admin-ui/test-results/
+web/node_modules/
+web/*/test-results/

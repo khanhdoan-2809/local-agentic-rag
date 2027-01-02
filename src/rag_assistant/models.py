@@ -64,3 +64,18 @@ class Conversation:
     session_id: str
     last_question: str
     updated_at: float
+
+@dataclass(slots=True)
+class CitedSource:
+    """A RetrievedChunk without its text."""
+
+    chunk_id: str
+    source: str
+    page: int
+    score: float
+
+@dataclass(slots=True)
+class Turn:
+    question: str
+    answer: str
+    sources: list[CitedSource] = field(default_factory=list)

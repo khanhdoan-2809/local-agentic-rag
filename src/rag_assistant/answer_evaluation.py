@@ -6,7 +6,7 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ from .evaluation import (
     normalize_for_match,
     score_search,
 )
-from .models import AgentResult, Conversation, RetrievedChunk
+from .models import AgentResult, Conversation, RetrievedChunk, Turn
 
 ANSWERED = "answered"
 NOT_FOUND = "not_found"
@@ -125,8 +125,21 @@ class NoHistory:
     def get(self, session_id: str) -> list[dict[str, str]]:
         return []
 
-    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
+    def turns(self, session_id: str) -> list[Turn]:
+        return []
+
+    def append_turn(
+        self,
+        session_id: str,
+        user: str,
+        assistant: str,
+        sources: Sequence[RetrievedChunk] = (),
+        only_existing: bool = False,
+    ) -> None:
         pass
+
+    def delete(self, session_id: str) -> bool:
+        return False
 
     def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
         return []
@@ -143,6 +156,9 @@ class NoPauses:
 
     def delete(self, session_id: str, state: bytes) -> None:
         pass
+
+    def discard(self, session_id: str) -> bool:
+        return False
 
 
 def evaluate_answers(

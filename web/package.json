@@ -1,0 +1,48 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev:chat": "vite chat",
+    "dev:admin": "vite admin",
+    "build:chat": "vite build chat",
+    "build:admin": "vite build admin",
+    "types": "openapi-typescript ../docs/openapi.json -o chat/src/api/schema.d.ts && openapi-typescript ../docs/openapi-admin.json -o admin/src/api/schema.d.ts",
+    "check": "tsc -p chat && tsc -p admin && oxlint --deny-warnings .",
+    "test": "vitest run",
+    "e2e:chat": "playwright test -c chat",
+    "e2e:admin": "playwright test -c admin"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "7.0.26",
+    "@tanstack/react-query": "5.108.9",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "openapi-fetch": "0.17.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-hook-form": "7.94.0",
+    "react-markdown": "10.1.0",
+    "react-router": "8.5.5",
+    "remark-gfm": "4.0.1",
+    "tailwind-merge": "3.7.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "openapi-typescript": "7.13.0",
+    "oxlint": "1.99.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  }
+}

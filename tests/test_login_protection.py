@@ -139,6 +139,17 @@ def test_logins_are_limited_per_address(chat_client, indexed_app):
 
 
 @integration
+def test_page_loads_have_a_higher_limit_than_logins(chat_page, indexed_app):
+    portal_login(chat_page)
+    indexed_app.login_rate_limiter = make_limiter(1)
+    indexed_app.refresh_rate_limiter = make_limiter(3)
+
+    answers = [chat_page.post(f"{BROWSER}/refresh").status_code for _ in range(4)]
+
+    assert answers == [200, 200, 200, 429]
+
+
+@integration
 def test_portal_logins_are_limited_too(portal):
     tools = replace(
         admin_api.app.dependency_overrides[admin_tools](), login_limiter=MemoryRateLimiter(1)

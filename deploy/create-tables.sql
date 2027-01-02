@@ -1,9 +1,3 @@
--- The tables, the two password functions and the rights of rag_chat and rag_admin.
---
--- Run it by hand as rag_owner, after create-db-users.sql. The app never runs it.
--- Safe to run again: it adds what is missing and sets the rights anew. It never
--- changes a column that exists.
-
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS users (

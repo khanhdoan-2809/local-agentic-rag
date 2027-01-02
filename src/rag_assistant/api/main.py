@@ -19,14 +19,25 @@ from fastapi import FastAPI
 
 from rag_shared.api.base import RagAPI, log_and_measure_requests, route_paths
 from rag_shared.api.errors import install_error_handlers
-from rag_shared.api.versioning import LEGACY_PREFIX, V1_PREFIX
+from rag_shared.api.versioning import V1_PREFIX
 from rag_shared.observability import log_fields, setup_logging
 
 from ..application import Application
 from ..config import Settings
 from ..jobs import QueueStatsSampler
 from . import dependencies
-from .routes import auth, chat, conversations, failed_jobs, health, ingest, jobs, status, users
+from .routes import (
+    auth,
+    browser_auth,
+    chat,
+    conversations,
+    failed_jobs,
+    health,
+    ingest,
+    jobs,
+    status,
+    users,
+)
 
 # One logger name for the whole HTTP layer, as before the split into files:
 # tests capture the API's logs by this name.
@@ -97,7 +108,6 @@ async def lifespan(app: FastAPI):
 
 
 def _api_processes() -> int:
-    """How many API processes uvicorn starts (it reads WEB_CONCURRENCY)."""
     try:
         return int(os.getenv("WEB_CONCURRENCY", "1"))
     except ValueError:
@@ -137,7 +147,7 @@ def _start_ingest_worker(
 
 # The version of the CONTRACT (docs/openapi.json), not of the app: raise the
 # minor number when something is added. A breaking change is a new URL prefix.
-CONTRACT_VERSION = "1.7.0"
+CONTRACT_VERSION = "1.10.0"
 
 app = RagAPI(
     title="Local Agentic RAG API",
@@ -149,25 +159,21 @@ app = RagAPI(
     lifespan=lifespan,
 )
 
-# How FastAPI runs endpoints, and why it matters here:
-# - `async def` runs on the event loop: no thread needed, but it must never
-#   block (no slow I/O, no model calls).
-# - `def` runs in a shared pool of 40 threads. Chat must be `def`: the agent
-#   makes blocking LLM calls. A long chat holds its thread the whole time.
-# So /health and /metrics are `async def` and do no blocking work: they keep
-# answering even when every thread is busy with chats.
-API_ROUTERS = (ingest.router, jobs.router, chat.router, conversations.router)
-V1_ONLY_ROUTERS = (auth.router, users.router, failed_jobs.router, status.router)
+ROUTERS = (
+    ingest.router,
+    jobs.router,
+    chat.router,
+    conversations.router,
+    auth.router,
+    browser_auth.router,
+    users.router,
+    failed_jobs.router,
+    status.router,
+)
 
-# Probes and scrapes have no version: Docker and Prometheus call fixed paths.
 app.include_router(health.router)
 
-for router in API_ROUTERS:
-    app.include_router(router, prefix=V1_PREFIX)
-    # The old paths: still served, but not in the contract for new clients.
-    app.include_router(router, prefix=LEGACY_PREFIX, include_in_schema=False)
-
-for router in V1_ONLY_ROUTERS:
+for router in ROUTERS:
     app.include_router(router, prefix=V1_PREFIX)
 
 install_error_handlers(app)
@@ -179,14 +185,7 @@ def _known_routes() -> frozenset[str]:
     # its paths, so read them from the routers as well. Missing here, a route's
     # metrics would all be labelled "other".
     paths = route_paths(app) | route_paths(health.router)
-
-    for router in API_ROUTERS:
-        paths |= route_paths(router, V1_PREFIX) | route_paths(router, LEGACY_PREFIX)
-
-    for router in V1_ONLY_ROUTERS:
-        paths |= route_paths(router, V1_PREFIX)
-
-    return frozenset(paths)
+    return frozenset(paths.union(*(route_paths(r, V1_PREFIX) for r in ROUTERS)))
 
 
 log_and_measure_requests(app, _known_routes)

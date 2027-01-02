@@ -170,6 +170,10 @@ class Application:
             self.settings.login_rate_limit_per_minute,
             redis=self.redis,
         )
+        self.refresh_rate_limiter = RateLimiter(
+            self.settings.refresh_rate_limit_per_minute,
+            redis=self.redis,
+        )
 
         # Per process on purpose: it protects THIS process's thread pool.
         self.chat_slots = ConcurrencyLimit(self.settings.max_concurrent_chats)

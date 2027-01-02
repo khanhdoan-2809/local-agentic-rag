@@ -89,6 +89,21 @@ class ConversationListResponse(BaseModel):
     conversations: list[ConversationResponse]
 
 
+class TurnResponse(BaseModel):
+    question: str
+    answer: str
+    sources: list[SourceResponse]
+
+
+class ConversationTurnsResponse(BaseModel):
+    session_id: str = Field(description="Send it to POST /chat to continue the conversation")
+    awaiting_reply: bool = Field(
+        description="True when the last `answer` is a question to the user: the next message "
+        "with this session_id is taken as the reply",
+    )
+    turns: list[TurnResponse] = Field(description="Oldest first, at most the last 50")
+
+
 class LoginResponse(AccessTokenResponse):
     refresh_token: str = Field(
         description="Trade it at POST /auth/refresh for a new pair. Works once: "

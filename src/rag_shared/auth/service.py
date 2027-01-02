@@ -177,7 +177,6 @@ def refresh_login(
             RefreshToken.token_hash == hash_refresh_token(refresh_token),
             AuthSession.app == tokens.audience,
         )
-        # Of two requests at once, the second waits here and then sees used_at.
         .with_for_update(of=RefreshToken)
     )
 
@@ -308,15 +307,17 @@ def log_out_everywhere(engine: Engine, user_id: uuid.UUID) -> list[uuid.UUID]:
         return end_sessions(db, AuthSession.user_id == user_id, EndReason.LOGOUT_ALL)
 
 
-def log_out_with_refresh_token(engine: Engine, tokens: AccessTokens, refresh_token: str) -> None:
-    """For the portal, whose access token may be long expired at logout."""
+def log_out_with_refresh_token(
+    engine: Engine, tokens: AccessTokens, refresh_token: str
+) -> list[uuid.UUID]:
+    """For a web page, whose access token may be long expired at logout."""
 
     login = select(RefreshToken.session_id).where(
         RefreshToken.token_hash == hash_refresh_token(refresh_token)
     )
 
     with Session(engine) as db, db.begin():
-        end_sessions(
+        return end_sessions(
             db,
             and_(AuthSession.id.in_(login), AuthSession.app == tokens.audience),
             EndReason.LOGOUT,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,6 +20,20 @@ def log_level_from_env(default: str = "INFO") -> str:
     if value not in LOG_LEVELS:
         raise ValueError(
             f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; received {value!r}"
+        )
+
+    return value
+
+
+def origin_from_env(name: str) -> str:
+    """Exactly what a browser sends as `Origin`: no path, and no slash at the end."""
+
+    value = os.getenv(name, "").strip().lower()
+
+    if value and not re.fullmatch(r"https?://[^/?#\s]+", value):
+        raise ValueError(
+            f"{name} must be a scheme and a host, like https://chat.example.com; "
+            f"received {value!r}"
         )
 
     return value

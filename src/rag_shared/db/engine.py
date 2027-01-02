@@ -20,11 +20,9 @@ def create_db_engine(database_url: str) -> Engine | None:
         database_url,
         pool_size=5,
         max_overflow=5,
-        # Seconds. A request fails fast instead of queueing behind a dead database.
         pool_timeout=5,
         connect_args={"connect_timeout": 3},
-        pool_pre_ping=True,
-        # Keeps emails and password hashes out of error messages and logs.
+        pool_pre_ping=True, # checks whether a database connection is still alive
         hide_parameters=True,
     )
 

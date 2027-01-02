@@ -15,6 +15,7 @@ from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 
+from rag_shared.api.browser_login import require_origin
 from rag_shared.api.clients import check_permission, client_info, limit_by_address
 from rag_shared.api.errors import ApiError, ErrorCode, not_logged_in, too_many_requests
 from rag_shared.auth.permissions import Permission, Principal
@@ -34,14 +35,6 @@ BUSY_RETRY_AFTER_SECONDS = 5
 
 @lru_cache(maxsize=1)
 def get_application() -> Application:
-    """
-    The one Application of this process, built on first use.
-
-    Tests and tools/stub_server.py replace this function on THIS module. So
-    call it as `dependencies.get_application()`, never through
-    `from .dependencies import get_application`: that copies the name, and
-    the copy keeps pointing at the real Application.
-    """
 
     return Application()
 
@@ -55,17 +48,9 @@ def authenticate(principal: CurrentPrincipal) -> str:
 def require_client(
     client: str = Depends(authenticate),
 ) -> str:
-    """
-    Authenticate the caller, then apply the per-client rate limit.
-
-    Returns the user's ID (used to scope chat sessions and jobs).
-    Runs before the endpoint, like middleware for selected routes:
-    /health, /ready and /metrics never reach it, so they are never limited.
-    """
 
     application = get_application()
 
-    # After auth: bad tokens get a 401 and are never counted.
     limit = application.rate_limiter.check(client)
 
     if not limit.allowed:
@@ -166,13 +151,20 @@ def require_permission(permission: Permission) -> Callable[[Principal], None]:
     return check
 
 
-def limit_logins(action: str) -> Callable[[Request], None]:
-    """At most LOGIN_RATE_LIMIT_PER_MINUTE of this action per address."""
+def limit_logins(request: Request) -> None:
+    """At most LOGIN_RATE_LIMIT_PER_MINUTE per address."""
 
-    def check(request: Request) -> None:
-        limit_by_address(get_application().login_rate_limiter, action, request)
+    limit_by_address(get_application().login_rate_limiter, "login", request)
 
-    return check
+
+def limit_refreshes(request: Request) -> None:
+    """Its own count, so failed logins can't use up the refreshes."""
+
+    limit_by_address(get_application().refresh_rate_limiter, "refresh", request)
+
+
+def require_chat_origin(request: Request) -> None:
+    require_origin(request, get_application().settings.chat_origin)
 
 
 def current_actor(request: Request, principal: CurrentPrincipal) -> Actor:

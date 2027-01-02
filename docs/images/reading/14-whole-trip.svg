@@ -19,14 +19,14 @@
 <text class="s" x="230.0" y="61" text-anchor="middle">browser</text>
 <path class="a" d="M230 74 L230 96" marker-end="url(#e)"/>
 <rect class="do" x="60" y="98" width="340" height="54" rx="10"/>
-<text class="t" x="230.0" y="121" text-anchor="middle">call_api()</text>
-<text class="s" x="230.0" y="139" text-anchor="middle">ui/app.py (61)</text>
-<text class="l" x="430" y="130" text-anchor="start">adds the token and a request ID</text>
+<text class="t" x="230.0" y="121" text-anchor="middle">fetchLoggedIn()</text>
+<text class="s" x="230.0" y="139" text-anchor="middle">login.ts (61)</text>
+<text class="l" x="430" y="130" text-anchor="start">adds the token</text>
 <path class="a" d="M230 152 L230 174" marker-end="url(#e)"/>
 <rect class="do" x="60" y="176" width="340" height="54" rx="10"/>
 <text class="t" x="230.0" y="199" text-anchor="middle">log_requests()</text>
 <text class="s" x="230.0" y="217" text-anchor="middle">base.py (48)</text>
-<text class="l" x="430" y="208" text-anchor="start">starts the timer</text>
+<text class="l" x="430" y="208" text-anchor="start">makes a request ID, starts the timer</text>
 <path class="a" d="M230 230 L230 252" marker-end="url(#e)"/>
 <rect class="do" x="60" y="254" width="340" height="54" rx="10"/>
 <text class="t" x="230.0" y="277" text-anchor="middle">current_principal(), limits</text>
@@ -65,5 +65,5 @@
 <path class="a" d="M230 776 L230 798" marker-end="url(#e)"/>
 <rect class="in" x="60" y="800" width="340" height="54" rx="10"/>
 <text class="t" x="230.0" y="823" text-anchor="middle">You see the answer</text>
-<text class="s" x="230.0" y="841" text-anchor="middle">show_answer() in ui/app.py (61)</text>
+<text class="s" x="230.0" y="841" text-anchor="middle">Answer.tsx (61)</text>
 <text class="l" x="430" y="832" text-anchor="start">[[chunk_id]] became [1], [2]</text></svg>

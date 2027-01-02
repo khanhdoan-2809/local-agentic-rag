@@ -31,8 +31,6 @@ def client_info(request: Request) -> ClientInfo:
 
 
 def limit_by_address(limiter: RateLimit, action: str, request: Request) -> None:
-    """Each action has its own count, so failed logins can't use up the refreshes."""
-
     ip = client_info(request).ip
     limit = limiter.check(f"{action}:{ip}")
 

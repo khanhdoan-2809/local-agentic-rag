@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,15 +28,36 @@ def services(name: str) -> dict:
     return yaml.safe_load((DEPLOY / name).read_text(encoding="utf-8"))["services"]
 
 
-def test_the_chat_server_opens_only_the_proxy():
+def test_the_chat_server_opens_only_the_page():
     chat = services("compose.prod.yml")
 
     assert {name: service.get("ports") for name, service in chat.items()} == {
-        "proxy": ["80:80", "443:443"],
+        "ui": ["80:80", "443:443"],
         "api": ["127.0.0.1:8000:8000"],
-        "ui": None,
         "redis": None,
     }
+
+
+def test_the_page_logs_in_at_its_own_address():
+    chat = services("compose.prod.yml")
+    host = chat["ui"]["environment"]["SITE_ADDRESS"]
+
+    assert host.startswith("${CHAT_HOST:?")
+    assert chat["api"]["environment"]["CHAT_ORIGIN"] == f"https://{host}"
+
+
+def test_the_internet_reaches_only_the_contract_of_the_chat_api():
+    """Not the logins that answer with a refresh token, nor /docs or /metrics."""
+
+    caddyfile = (DEPLOY.parent / "web" / "chat" / "Caddyfile").read_text(encoding="utf-8")
+    handlers = re.findall(r"^\thandle (.+) \{\n\t\t(\w+)", caddyfile, re.MULTILINE)
+
+    assert "@for_scripts path /api/v1/auth/login* /api/v1/auth/refresh*\n" in caddyfile
+    assert handlers == [
+        ("@for_scripts", "respond"),
+        ("/api/v1/*", "request_body"),
+        ("/api/*", "respond"),
+    ]
 
 
 def test_the_admin_api_is_only_open_to_its_own_server():

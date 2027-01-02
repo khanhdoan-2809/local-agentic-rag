@@ -12,8 +12,9 @@ from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 
+from rag_shared.api.browser_login import require_origin
 from rag_shared.api.clients import check_permission, client_info, limit_by_address
-from rag_shared.api.errors import ApiError, ErrorCode, not_logged_in
+from rag_shared.api.errors import ErrorCode, not_logged_in
 from rag_shared.auth.permissions import Permission, Principal
 from rag_shared.auth.service import find_principal
 from rag_shared.auth.tokens import AccessTokens
@@ -58,17 +59,7 @@ Tools = Annotated[AdminTools, Depends(admin_tools)]
 
 
 def require_portal_origin(request: Request, tools: Tools) -> None:
-    """
-    For the routes that use the cookie. Browsers send it by themselves, so
-    another website could otherwise use them in the admin's name.
-    """
-
-    if request.headers.get("Origin") != tools.origin:
-        raise ApiError(
-            status_code=403,
-            code=ErrorCode.ORIGIN_NOT_ALLOWED,
-            detail="Only the admin portal may call this",
-        )
+    require_origin(request, tools.origin)
 
 
 def limit_logins(action: str) -> Callable[[Request, AdminTools], None]:

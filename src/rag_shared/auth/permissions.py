@@ -24,15 +24,13 @@ _USER_PERMISSIONS = frozenset(
     {Permission.CHAT_USE, Permission.CONVERSATIONS_OWN, Permission.JOBS_OWN}
 )
 
+_ADMIN_PERMISSIONS = frozenset(
+    {Permission.CORPUS_MANAGE, Permission.USERS_MANAGE, Permission.AUDIT_READ, Permission.USAGE_READ}
+)
+
 ROLE_PERMISSIONS = {
     Role.USER: _USER_PERMISSIONS,
-    Role.ADMIN: _USER_PERMISSIONS
-    | {
-        Permission.CORPUS_MANAGE,
-        Permission.USERS_MANAGE,
-        Permission.AUDIT_READ,
-        Permission.USAGE_READ,
-    },
+    Role.ADMIN: _USER_PERMISSIONS | _ADMIN_PERMISSIONS,
 }
 
 

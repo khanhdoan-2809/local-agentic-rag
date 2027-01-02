@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ from rag_assistant.agent import AgenticRAG
 from rag_assistant.config import Settings
 from rag_assistant.ingestion import DocumentLoader, IngestionPipeline
 from rag_assistant.jobs import QUEUED, IngestWorker, Job, QueueStats
-from rag_assistant.models import Conversation, RetrievedChunk
+from rag_assistant.models import CitedSource, Conversation, RetrievedChunk, Turn
 from rag_assistant.retrieval import ChromaStore, HybridRetriever, IndexVersionSync, tokenize
 from rag_assistant.security import ConcurrencyLimit, RateLimiter
 from rag_assistant.usage import UsageLog
@@ -233,16 +233,39 @@ class FakeMemory:
 
     def __init__(self, max_messages: int = 10) -> None:
         self.max_messages = max_messages
-        self.sessions: dict[str, list[dict[str, str]]] = {}
+        self.sessions: dict[str, list[Turn]] = {}
         self.updated_at: dict[str, float] = {}
 
     def get(self, session_id: str) -> list[dict[str, str]]:
-        return [dict(message) for message in self.sessions.get(session_id, [])]
+        return [
+            message
+            for turn in self.turns(session_id)
+            for message in (
+                {"role": "user", "content": turn.question},
+                {"role": "assistant", "content": turn.answer},
+            )
+        ][-self.max_messages :]
 
-    def append_turn(self, session_id: str, user: str, assistant: str) -> None:
-        turn = [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
-        self.sessions[session_id] = [*self.get(session_id), *turn][-self.max_messages :]
+    def turns(self, session_id: str) -> list[Turn]:
+        return list(self.sessions.get(session_id, []))
+
+    def append_turn(
+        self,
+        session_id: str,
+        user: str,
+        assistant: str,
+        sources: Sequence[RetrievedChunk] = (),
+        only_existing: bool = False,
+    ) -> None:
+        if only_existing and session_id not in self.sessions:
+            return
+
+        cited = [CitedSource(s.chunk_id, s.source, s.page, s.score) for s in sources]
+        self.sessions.setdefault(session_id, []).append(Turn(user, assistant, cited))
         self.updated_at[session_id] = time.time()
+
+    def delete(self, session_id: str) -> bool:
+        return self.sessions.pop(session_id, None) is not None
 
     def list_sessions(self, client: str, limit: int = 50) -> list[Conversation]:
         mine = [key for key in self.sessions if key.startswith(f"{client}:")]
@@ -250,7 +273,7 @@ class FakeMemory:
         return [
             Conversation(
                 session_id=key.removeprefix(f"{client}:"),
-                last_question=self.sessions[key][-2]["content"],
+                last_question=self.sessions[key][-1].question,
                 updated_at=self.updated_at[key],
             )
             for key in mine[:limit]
@@ -272,6 +295,9 @@ class FakePauses:
     def delete(self, session_id: str, state: bytes) -> None:
         if self.states.get(session_id) == state:
             del self.states[session_id]
+
+    def discard(self, session_id: str) -> bool:
+        return self.states.pop(session_id, None) is not None
 
 
 class FakeJobQueue:
@@ -484,6 +510,7 @@ def build_app(settings: Settings, llm: ScriptedLLM | None = None) -> SimpleNames
         agent=agent,
         rate_limiter=make_limiter(settings.rate_limit_per_minute),
         login_rate_limiter=make_limiter(settings.login_rate_limit_per_minute),
+        refresh_rate_limiter=make_limiter(settings.refresh_rate_limit_per_minute),
         ingest_audit=FakeIngestAudit(),
         usage_log=UsageLog(None),
         chat_slots=ConcurrencyLimit(settings.max_concurrent_chats),

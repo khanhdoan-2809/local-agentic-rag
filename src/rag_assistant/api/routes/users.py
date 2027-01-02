@@ -29,7 +29,7 @@ def profile(principal: CurrentPrincipal) -> User:
 @router.post(
     "/password",
     status_code=204,
-    dependencies=[Depends(dependencies.limit_logins("login"))],
+    dependencies=[Depends(dependencies.limit_logins)],
     responses=error_responses(
         {
             400: [ErrorCode.INVALID_CREDENTIALS],

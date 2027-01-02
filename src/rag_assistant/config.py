@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rag_shared.config import PROJECT_ROOT, log_level_from_env
+from rag_shared.config import PROJECT_ROOT, log_level_from_env, origin_from_env
 from rag_shared.config import int_from_env as _int_from_env
 
 LLM_PROVIDERS = ("ollama", "bedrock")
@@ -122,7 +122,7 @@ class Settings:
     # Keep uvicorn workers x threads <= cores, or threads fight each other.
     embedding_threads: int = 0
 
-    # Whole-request time budget for /api/chat (all LLM calls together).
+    # Whole-request time budget for /api/v1/chat (all LLM calls together).
     request_timeout_seconds: int = 180
 
     # How long Ollama keeps the chat model in memory after each request,
@@ -141,21 +141,25 @@ class Settings:
     # Safe to keep long: the key changes when the documents, models, prompt or search settings change.
     answer_cache_ttl_seconds: int = 7 * 24 * 3600
     # Chat history. A session nobody used for this long is deleted.
-    session_ttl_seconds: int = 24 * 3600
+    session_ttl_seconds: int = 30 * 24 * 3600
     # Login checks. Off by default: every request asks PostgreSQL.
     auth_cache_ttl_seconds: int = 0
 
     database_url: str = field(default="", repr=False)
     # Each API has its own, so neither can sign tokens for the other.
     jwt_secret: str = field(default="", repr=False)
+    # The chat page's address. Empty: nobody can log in from a browser.
+    chat_origin: str = ""
 
     # The agent may pause and ask the user one question. The paused question,
     # with its chat history, waits in PostgreSQL for SESSION_TTL_SECONDS.
     ask_user: bool = False
 
     rate_limit_per_minute: int = 0
-    # Per address, for POST /auth/login, /auth/refresh and the password endpoints. 0 = off.
+    # Per address, for the login and password endpoints. 0 = off.
     login_rate_limit_per_minute: int = 10
+    # Per address too, but higher: opening the page is one refresh, and an office shares an address.
+    refresh_rate_limit_per_minute: int = 120
 
     # Capacity. Chats running at once in THIS process; one more gets a fast
     # 503 instead of waiting. Keeps long LLM calls from taking every thread in
@@ -242,14 +246,20 @@ class Settings:
             answer_cache_ttl_seconds=_int_from_env(
                 "ANSWER_CACHE_TTL_SECONDS", 7 * 24 * 3600, minimum=0
             ),
-            session_ttl_seconds=_int_from_env("SESSION_TTL_SECONDS", 24 * 3600, minimum=60),
+            session_ttl_seconds=_int_from_env(
+                "SESSION_TTL_SECONDS", 30 * 24 * 3600, minimum=60
+            ),
             auth_cache_ttl_seconds=_int_from_env("AUTH_CACHE_TTL_SECONDS", 0, minimum=0),
             database_url=database_url,
             jwt_secret=os.getenv("JWT_SECRET", "").strip(),
+            chat_origin=origin_from_env("CHAT_ORIGIN"),
             ask_user=ask_user,
             rate_limit_per_minute=_int_from_env("RATE_LIMIT_PER_MINUTE", 0, minimum=0),
             login_rate_limit_per_minute=_int_from_env(
                 "LOGIN_RATE_LIMIT_PER_MINUTE", 10, minimum=0
+            ),
+            refresh_rate_limit_per_minute=_int_from_env(
+                "REFRESH_RATE_LIMIT_PER_MINUTE", 120, minimum=0
             ),
             max_concurrent_chats=_int_from_env("MAX_CONCURRENT_CHATS", 8, minimum=0),
             max_queued_jobs=_int_from_env("MAX_QUEUED_JOBS", 20, minimum=0),

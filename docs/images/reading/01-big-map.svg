@@ -19,7 +19,7 @@
 <text class="s" x="430.0" y="61" text-anchor="middle">in the browser</text>
 <rect class="do" x="310" y="108" width="240" height="54" rx="10"/>
 <text class="t" x="430.0" y="131" text-anchor="middle">Chat page</text>
-<text class="s" x="430.0" y="149" text-anchor="middle">ui/app.py (Streamlit)</text>
+<text class="s" x="430.0" y="149" text-anchor="middle">web/chat (React)</text>
 <rect class="do" x="310" y="196" width="240" height="54" rx="10"/>
 <text class="t" x="430.0" y="219" text-anchor="middle">Chat API</text>
 <text class="s" x="430.0" y="237" text-anchor="middle">login, limits, routes</text>

@@ -26,9 +26,7 @@ flock -n 9 || { echo "Another deploy is running" >&2; exit 1; }
 start() {
     # The API first: the old UI works with a new API, and stays up until then.
     docker compose up -d --wait --wait-timeout 300 "$API" &&
-        docker compose up -d --wait --wait-timeout 180 --remove-orphans &&
-        # Compose doesn't notice a change of only the Caddyfile inside its file.
-        { [ "$SERVER" = admin ] || docker compose up -d --wait --no-deps --force-recreate proxy; }
+        docker compose up -d --wait --wait-timeout 180 --remove-orphans
 }
 
 # --- Until the swap nothing changes for the users ---

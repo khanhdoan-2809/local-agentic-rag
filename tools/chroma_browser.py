@@ -1,7 +1,7 @@
 """Read-only browser for the local Chroma index.
 
 Run from the project root:
-    uv run streamlit run tools/chroma_browser.py
+    uv run --extra tools streamlit run tools/chroma_browser.py --server.port 8502
 
 Chroma runs embedded here (a local folder, no server), so this page opens
 CHROMA_PATH directly, like a SQL client opening a SQLite file. It only reads:
@@ -73,7 +73,7 @@ if st.sidebar.button("Reload from disk", help="Read again after an ingest"):
 # Opening a missing path would create an empty index, so check first.
 if not (Path(path) / "chroma.sqlite3").exists():
     st.info(
-        f"No Chroma index at `{path}` yet. Ingest documents in the chat UI "
+        f"No Chroma index at `{path}` yet. Ingest documents on the chat page "
         "(**Nạp tài liệu**), then press **Reload from disk**."
     )
     st.stop()
