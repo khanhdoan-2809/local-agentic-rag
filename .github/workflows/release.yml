@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"] # not v1.2.3rc1: every tag here is deployed
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 concurrency:
   group: release-${{ github.ref }}
@@ -12,19 +12,16 @@ permissions:
   contents: read
 
 jobs:
-  # Gate 1: the code at this tag must pass the full CI
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # Gate 2: the tag must be on master and match the version in pyproject.toml.
-  # Every publish and deploy job needs this one, so a failed check stops them all.
   check-version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0 # full history and all branches, for the master check
+          fetch-depth: 0
       # OIDC cannot check this: for a tag, the token only says refs/tags/v1.2.3,
       # not which branch the commit is on.
       - name: Tag is on master
@@ -61,16 +58,16 @@ jobs:
             context: web
             target: admin
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: ${{ matrix.context }}
           target: ${{ matrix.target }}
@@ -86,34 +83,30 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
-  # The chat server first. If it fails, the admin server is not updated.
   deploy:
     needs: [publish-images]
     runs-on: ubuntu-latest
-    # Longer than both servers together can take, 61 minutes each (see the
-    # script): a job that gives up earlier lets the next deploy overlap.
     timeout-minutes: 130
-    # One deploy at a time, whatever the tag: a rollback waits for a running deploy.
     concurrency:
       group: deploy-production
       cancel-in-progress: false
     permissions:
-      id-token: write # lets this job get the OIDC token for AWS
+      id-token: write
       contents: read
     env:
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Log in to AWS (OIDC, no stored keys)
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -123,7 +116,6 @@ jobs:
         env:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
 
-      # Its own login: the first one lasts an hour.
       - name: Log in to AWS again
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:

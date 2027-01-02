@@ -528,7 +528,7 @@ An `.env` copied from an older `.env.example` may still have `ANSWER_CACHE_TTL_S
 
 ## Chat page
 
-Open `http://localhost:8501` and log in with your email and password. Use exactly this address: the API refuses a login from any other one, also from `http://127.0.0.1:8501`. A new user first opens **Bạn có mã đặt mật khẩu?** (do you have a code to set a password?) and chooses a password with the one-time code from an admin:
+Open `http://localhost:8501` and log in with your email and password. The API refuses a login from any other address, so the page sends `http://127.0.0.1:8501` on to this one. A new user first opens **Bạn có mã đặt mật khẩu?** (do you have a code to set a password?) and chooses a password with the one-time code from an admin:
 
 ![Login page: the form for email and password, and below it the open form for a one-time code and a new password](docs/images/chat-login.png)
 
@@ -583,7 +583,7 @@ To change the page, see [Work on the pages](#work-on-the-pages).
 
 ## Admin portal
 
-A separate web app where admins manage the accounts. With Docker, open `http://localhost:8080` and log in with an admin account.
+A separate web app where admins manage the accounts. With Docker, open `http://localhost:8080` and log in with an admin account. `http://127.0.0.1:8080` leads there too.
 
 The accounts and numbers in these pictures are made up.
 

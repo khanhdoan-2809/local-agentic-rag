@@ -11,6 +11,10 @@
 }
 
 (site) {
+	# Locally, the APIs accept a login only from http://localhost.
+	@ip_address host 127.0.0.1
+	redir @ip_address http://localhost:{port}{uri} 307
+
 	header {
 		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		X-Content-Type-Options nosniff
